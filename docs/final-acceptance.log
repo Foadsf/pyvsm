@@ -1,0 +1,207 @@
+RC_CORPUS engine=libngspice expected=0.632120559 measured=0.632120406 wrong_cap=0.0951625368 control=REJECTED
+.RC_CORPUS engine=ngspice-cli expected=0.632120559 measured=0.632120406 wrong_cap=0.0951625368 control=REJECTED
+.RL engine=libngspice expected=0.00316060279 measured=0.00316068346 seam_difference=1.51621755e-07
+.RL engine=ngspice-cli expected=0.00316060279 measured=0.00316068346 seam_difference=1.51621755e-07
+.RC_PARAM engine=libngspice before=1.9674132 after=1.19327026 expected_after=1.19329642
+.RC_PARAM engine=ngspice-cli before=1.9674132 after=1.19327026 expected_after=1.19329642
+.....INVALID_DECK engine=libngspice control=REJECTED detail=ngspice analysis failed:
+ngspice analysis failed:
+stdout Note: No compatibility mode selected!
+stderr warning, can't find model 'nonsense' from line
+stderr r1 in 0 nonsense
+stdout Circuit: * control
+stderr Error on line 3 or its substitute:
+stderr r1 in 0 nonsense
+stderr unknown parameter (nonsense) 
+stderr Error: circuit not parsed.
+.INVALID_DECK engine=ngspice-cli control=REJECTED detail=ngspice exited 1:
+ngspice exited 1:
+
+Note: No compatibility mode selected!
+
+
+Circuit: * control
+
+warning, can't find model 'nonsense' from line
+    r1 in 0 nonsense
+Error on line 3 or its substitute:
+  r1 in 0 nonsense
+  unknown parameter (nonsense) 
+    Simulation interrupted due to error!
+
+Error: incomplete or empty netlist
+       or no ".plot", ".print", or ".fourier" lines in batch mode;
+no simulations run!
+
+.BJT_GRAPH engine=libngspice saturated_collector=0.0738734934 off_collector=4.99999999
+.BJT_GRAPH engine=ngspice-cli saturated_collector=0.0738734934 off_collector=4.99999999
+..................................MEASUREMENT baseline pc=0x016 cycle=48830 t=0.120830000 GP0=2.773900467V LED0=2.260995327mA; swapped latch=0x02 GP1=2.773900467V
+VERDICT PASS native HEX drives GPIO and analog LED; changed HEX fails baseline latch control
+.MEASUREMENT GP3 LOW gives latch=0x04; GP3 rise at 100ms gives latch=0x01; 1kohm LED0=0.975061519mA
+VERDICT PASS native stimulus and load affect captured results
+.MEASUREMENT valid HEX accepted; corrupted checksum rejected before native launch
+VERDICT PASS malformed HEX negative control
+.MEASUREMENT explicit nonexistent DLL raises FirmwareError
+VERDICT PASS missing runtime control
+.MEASUREMENT wrong native executable exits nonzero; run raises and cleans staging
+VERDICT PASS execution failure control
+....MEASUREMENT Qt Run executes native worker; six pin traces, three current traces, actual PC table; missing HEX clears capture and displays failure
+VERDICT PASS dialog background execution and failure control
+...AVR_ON
+0x00000000 in ?? ()
+Breakpoint 1 at 0xa
+Note: automatically using hardware breakpoints for read-only addresses.
+
+Breakpoint 1, 0x0000000a in ?? ()
+pc             0x5                 0xa
+PYVSM_PINB=32
+PYVSM_DDRB=32
+PYVSM_PORTB=32
+PYVSM_PINC=0
+PYVSM_DDRC=0
+PYVSM_PORTC=0
+PYVSM_PIND=0
+PYVSM_DDRD=0
+PYVSM_PORTD=0
+warning: No executable has been specified and target does not support
+determining executable automatically.  Try using the "file" command.
+
+PYVSM_PID=404
+Loaded 1 section of ihex
+Load HEX flash 00000000, 12
+avr_gdb_init listening on port 1234
+gdb_network_handler connection opened
+gdb_network_handler connection closed
+
+AVR_OFF_CONTROL
+0x00000000 in ?? ()
+Breakpoint 1 at 0xa
+Note: automatically using hardware breakpoints for read-only addresses.
+
+Breakpoint 1, 0x0000000a in ?? ()
+pc             0x5                 0xa
+PYVSM_PINB=0
+PYVSM_DDRB=32
+PYVSM_PORTB=0
+PYVSM_PINC=0
+PYVSM_DDRC=0
+PYVSM_PORTC=0
+PYVSM_PIND=0
+PYVSM_DDRD=0
+PYVSM_PORTD=0
+warning: No executable has been specified and target does not support
+determining executable automatically.  Try using the "file" command.
+
+PYVSM_PID=420
+Loaded 1 section of ihex
+Load HEX flash 00000000, 12
+avr_gdb_init listening on port 1234
+gdb_network_handler connection opened
+gdb_network_handler connection closed
+
+.PIC18_ON
+not using gui
+
+gpsim - the GNUPIC simulator
+version: Release 0.32.1
+
+
+type help for help
+/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/_local/backends/root/usr/bin/gpsim -i -E -p p18f452 /mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_pic18f452_hex_changes_gpi0/pic18f452_high.hex -c /mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18__702iz9x/run.stc 
+**gpsim> load p18f452 "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_pic18f452_hex_changes_gpi0/pic18f452_high.hex"
+
+SetProcessorByType FIXME 
+ 18c442 create 
+Extended linear address 0 0
+Leaving pic_processor::LoadProgramFile
+load c "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18__702iz9x/run.stc"
+directory is "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18__702iz9x"
+file_name is "run.stc"
+**gpsim> break e 0xa
+break c 10000
+run
+running...
+Hit a Breakpoint!
+0: p18f452 Execution at line_000a(0xa)
+  BREAK: #150994944
+0x0000000000000004 p18f452 0x0008 0x6E8A movwf	latb
+  Read: 0x0020 from W(0x0FE8)
+  Wrote: 0x0020 to latb(0x0F8A) was 0x0000
+**gpsim> portb
+portb = 0x20
+latb
+latb = 0x20
+trisb
+trisb = 0x0
+pc
+pc = 0xa
+W
+W = 0x20
+break
+0: p18f452 Execution at line_000a(0xa)
+1: cycle 0x2710  = 10000
+Internal Cycle counter break points
+Current Cycle 0000000000000005
+Next scheduled cycle break 0000000000002710
+internal cycle break  0000000000002710 does not have callback
+internal cycle break  0000000000015f90 WDT has callback, ID = 2
+
+quit
+Exiting gpsim
+
+PIC18_OFF_CONTROL
+not using gui
+
+gpsim - the GNUPIC simulator
+version: Release 0.32.1
+
+
+type help for help
+/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/_local/backends/root/usr/bin/gpsim -i -E -p p18f452 /mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_pic18f452_hex_changes_gpi0/pic18f452_low.hex -c /mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18_825es770/run.stc 
+**gpsim> load p18f452 "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_pic18f452_hex_changes_gpi0/pic18f452_low.hex"
+
+SetProcessorByType FIXME 
+ 18c442 create 
+Extended linear address 0 0
+Leaving pic_processor::LoadProgramFile
+load c "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18_825es770/run.stc"
+directory is "/mnt/c/Users/<user>/Downloads/20261014/VSM_Python/pyvsm_replica/.tmp/pyvsm_pic18_825es770"
+file_name is "run.stc"
+**gpsim> break e 0xa
+break c 10000
+run
+running...
+Hit a Breakpoint!
+0: p18f452 Execution at line_000a(0xa)
+  BREAK: #150994944
+0x0000000000000004 p18f452 0x0008 0x6E8A movwf	latb
+  Read: 0x0000 from W(0x0FE8)
+  Wrote: 0x0000 to latb(0x0F8A) was 0x0000
+**gpsim> portb
+portb = 0x0
+latb
+latb = 0x0
+trisb
+trisb = 0x0
+pc
+pc = 0xa
+W
+W = 0x0
+break
+0: p18f452 Execution at line_000a(0xa)
+1: cycle 0x2710  = 10000
+Internal Cycle counter break points
+Current Cycle 0000000000000005
+Next scheduled cycle break 0000000000002710
+internal cycle break  0000000000002710 does not have callback
+internal cycle break  0000000000015f90 WDT has callback, ID = 2
+
+quit
+Exiting gpsim
+
+...DIALOG_SUCCESS target=ATmega328P observed_stop=True gpio=0x20
+DIALOG_MISSING_FILE_CONTROL target=ATmega328P unavailable=True stale_success=False
+.DIALOG_SUCCESS target=PIC18F452 observed_stop=True gpio=0x20
+DIALOG_MISSING_FILE_CONTROL target=PIC18F452 unavailable=True stale_success=False
+....................................................................
+131 passed in 66.01s (0:01:06)

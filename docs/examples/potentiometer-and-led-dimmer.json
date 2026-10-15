@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5"
+      }
+    },
+    {
+      "ref": "POT1",
+      "kind": "POTENTIOMETER",
+      "grid_pos": [
+        12,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "10k",
+        "alpha": 0.5
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        18,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "330"
+      }
+    },
+    {
+      "ref": "LED1",
+      "kind": "LED",
+      "grid_pos": [
+        24,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        12,
+        13
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND2",
+      "kind": "GND",
+      "grid_pos": [
+        26,
+        13
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        7
+      ],
+      "end": [
+        4,
+        5
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        5
+      ],
+      "end": [
+        12,
+        5
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        12,
+        5
+      ],
+      "end": [
+        12,
+        7
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        14,
+        9
+      ],
+      "end": [
+        16,
+        9
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        20,
+        9
+      ],
+      "end": [
+        22,
+        9
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        26,
+        9
+      ],
+      "end": [
+        26,
+        13
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        12,
+        11
+      ],
+      "end": [
+        12,
+        13
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        4,
+        11
+      ],
+      "end": [
+        4,
+        13
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        4,
+        13
+      ],
+      "end": [
+        12,
+        13
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "WIPER",
+      "grid_pos": [
+        15,
+        9
+      ]
+    }
+  ],
+  "wire_counter": 9
+}

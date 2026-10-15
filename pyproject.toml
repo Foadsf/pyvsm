@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyvsm"
+version = "0.1.0"
+description = "PyVSM - schematic circuit simulator with ngspice and real firmware workbenches"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Foad S. Farimani" }]
+requires-python = ">=3.10"
+dependencies = ["PySide6>=6.6", "numpy", "pyqtgraph"]
+
+[project.urls]
+Homepage = "https://github.com/Foadsf/pyvsm"
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+pyvsm = "pyvsm.__main__:main"
+
+# Explicit package list: the folder also holds legacy single-file prototypes
+# (pyvsm.py etc.) that must not be picked up by auto-discovery.
+[tool.setuptools.packages.find]
+include = ["pyvsm*"]
+
+[tool.setuptools.package-data]
+"pyvsm" = ["examples/pdf_mwes/*.json", "examples/pdf_mwes/*/*.asm", "examples/pdf_mwes/*/*.hex"]
+"pyvsm.backends" = ["examples/*.S", "examples/*.asm"]
+"pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"
+markers = ["ngspice: needs a real ngspice engine (fails, not skips, when absent unless NGSPICE_OPTIONAL=1)"]

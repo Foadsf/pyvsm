@@ -1,0 +1,112 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+FE                                                                       [100%]
+=================================== ERRORS ====================================
+_________ ERROR at teardown of test_palette_mouse_edit_save_roundtrip _________
+
+app = <PySide6.QtWidgets.QApplication(0x1a4ca250a60) at 0x000001A4CCCC3C00>
+
+    @pytest.fixture
+    def win(app):
+        w = MainWindow(circuit=CircuitGraph())
+        w.suppress_dialogs = True
+        w.show()
+        app.processEvents()
+        yield w
+>       w.close()
+
+tests\test_ui_workflow.py:26: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+pyvsm\ui\main_window.py:276: in closeEvent
+    if self._confirm_discard():
+       ^^^^^^^^^^^^^^^^^^^^^^^
+pyvsm\ui\main_window.py:267: in _confirm_discard
+    if not self.is_dirty or self.suppress_dialogs:
+           ^^^^^^^^^^^^^
+pyvsm\ui\main_window.py:260: in is_dirty
+    return self.circuit.to_dict() != self._saved_snapshot
+           ^^^^^^^^^^^^^^^^^^^^^^
+pyvsm\model\circuit.py:38: in to_dict
+    "components": [c.to_dict() for c in self.components.values()],
+                   ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = ComponentInstance(ref='R1', kind='RESISTOR', grid_pos=(10, 8), rotation_deg=0, params={'value': '1k'})
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ref": self.ref,
+>           "kind": self.kind.value,
+                    ^^^^^^^^^^^^^^^
+            "grid_pos": list(self.grid_pos),
+            "rotation_deg": self.rotation_deg,
+            "params": dict(self.params),
+        }
+E       AttributeError: Error calling Python override of QMainWindow::closeEvent(): 'str' object has no attribute 'value'
+
+pyvsm\model\types.py:73: AttributeError
+================================== FAILURES ===================================
+___________________ test_palette_mouse_edit_save_roundtrip ____________________
+
+win = <pyvsm.ui.main_window.MainWindow(0x1a4a7375e40) at 0x000001A4CCCC3F00>
+tmp_path = WindowsPath('%USERPROFILE%/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_ui_negative/test_palette_mouse_edit_save_r0')
+app = <PySide6.QtWidgets.QApplication(0x1a4ca250a60) at 0x000001A4CCCC3C00>
+
+    def test_palette_mouse_edit_save_roundtrip(win, tmp_path, app):
+        win.palette.search.setText("resistor")
+        visible = [win.palette.list.item(i) for i in range(win.palette.list.count())
+                   if not win.palette.list.item(i).isHidden()]
+        assert len(visible) == 1
+        QTest.keyClick(win.palette.search, Qt.Key_Return)
+        assert win.scene.placing == K.RESISTOR
+>       click_grid(win, (10, 8))
+
+tests\test_ui_workflow.py:53: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_ui_workflow.py:32: in click_grid
+    QTest.mouseClick(win.view.viewport(), Qt.LeftButton, pos=point)
+pyvsm\ui\canvas_view.py:76: in mousePressEvent
+    super().mousePressEvent(ev)
+pyvsm\ui\canvas_scene.py:264: in mousePressEvent
+    self._commit_placement(pt)
+pyvsm\ui\canvas_scene.py:299: in _commit_placement
+    self.circuit.add_component(self.placing, pt, self.place_rotation)
+pyvsm\model\circuit.py:116: in add_component
+    self._notify()
+pyvsm\model\circuit.py:33: in _notify
+    fn()
+pyvsm\ui\main_window.py:375: in _on_circuit_changed
+    self._update_title()
+pyvsm\ui\main_window.py:263: in _update_title
+    self.setWindowTitle(f"{'* ' if self.is_dirty else ''}{self.project_name} - PyVSM {__version__}")
+                                   ^^^^^^^^^^^^^
+pyvsm\ui\main_window.py:260: in is_dirty
+    return self.circuit.to_dict() != self._saved_snapshot
+           ^^^^^^^^^^^^^^^^^^^^^^
+pyvsm\model\circuit.py:38: in to_dict
+    "components": [c.to_dict() for c in self.components.values()],
+                   ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = ComponentInstance(ref='R1', kind='RESISTOR', grid_pos=(10, 8), rotation_deg=0, params={'value': '1k'})
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ref": self.ref,
+>           "kind": self.kind.value,
+                    ^^^^^^^^^^^^^^^
+            "grid_pos": list(self.grid_pos),
+            "rotation_deg": self.rotation_deg,
+            "params": dict(self.params),
+        }
+E       AttributeError: Error calling Python override of QGraphicsView::mousePressEvent(): Error calling Python override of QGraphicsScene::mousePressEvent(): 'str' object has no attribute 'value'
+
+pyvsm\model\types.py:73: AttributeError
+=========================== short test summary info ===========================
+FAILED tests/test_ui_workflow.py::test_palette_mouse_edit_save_roundtrip - At...
+ERROR tests/test_ui_workflow.py::test_palette_mouse_edit_save_roundtrip - Att...
+1 failed, 1 error in 9.27s
+NEGATIVE_CONTROL pytest exit: 1
+Exception ignored in: <function Console.__del__ at 0x000001A4CC8C54E0>
+Traceback (most recent call last):
+  File "%USERPROFILE%\scoop\apps\miniconda3\current\Lib\site-packages\pyreadline3\console\console.py", line 254, in __del__
+OSError: [WinError -1073741816] Windows Error 0xc0000008

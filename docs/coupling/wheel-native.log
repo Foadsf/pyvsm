@@ -1,0 +1,5 @@
+Imported installed wheel: %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\_local\coupled-wheel\pyvsm\__init__.py
+Captured 468 samples with ngspice XSPICE d_cosim PIC12F629; wrote %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\docs\coupling\wheel-PIC12F629.json
+Captured 4 samples with libsimavr + libngspice, sampled GPIO feedback; wrote %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\docs\coupling\wheel-ATMEGA328P.json
+Captured 4 samples with gpsim + libngspice, sampled GPIO feedback; wrote %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\docs\coupling\wheel-PIC18F452.json
+INSTALLED WHEEL: all three real MCU circuits captured

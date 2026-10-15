@@ -1,0 +1,162 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5"
+      }
+    },
+    {
+      "ref": "SW1",
+      "kind": "SWITCH",
+      "grid_pos": [
+        10,
+        4
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "closed": false
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        16,
+        4
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "10k"
+      }
+    },
+    {
+      "ref": "C1",
+      "kind": "CAPACITOR",
+      "grid_pos": [
+        18,
+        8
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "10u"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        18,
+        12
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        7
+      ],
+      "end": [
+        4,
+        4
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        4
+      ],
+      "end": [
+        8,
+        4
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        12,
+        4
+      ],
+      "end": [
+        14,
+        4
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        18,
+        4
+      ],
+      "end": [
+        18,
+        6
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        18,
+        10
+      ],
+      "end": [
+        18,
+        12
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        4,
+        11
+      ],
+      "end": [
+        4,
+        12
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        4,
+        12
+      ],
+      "end": [
+        18,
+        12
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "VC",
+      "grid_pos": [
+        18,
+        5
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "VIN",
+      "grid_pos": [
+        6,
+        4
+      ]
+    }
+  ],
+  "wire_counter": 7
+}

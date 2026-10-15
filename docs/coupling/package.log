@@ -1,0 +1,10 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+Processing %USERPROFILE%\downloads\20261014\vsm_python\pyvsm_replica
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: pyvsm
+  Building wheel for pyvsm (pyproject.toml): started
+  Building wheel for pyvsm (pyproject.toml): finished with status 'done'
+  Created wheel for pyvsm: filename=pyvsm-0.1.0-py3-none-any.whl size=107441 sha256=2a5181d02ee4bf4f14e62e37a95372e63a7de3de6ee2d72fef0bf01ea9b7cce4
+  Stored in directory: %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\.tmp\pip-ephem-wheel-cache-683ovq9m\wheels\53\dc\66\d5b07ef164c687f6228f2d873afca854ff3c1b44dffa61df49
+Successfully built pyvsm

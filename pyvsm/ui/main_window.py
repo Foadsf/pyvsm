@@ -1,0 +1,891 @@
+"""Main window: menus, toolbars, docks, simulation controller and the missing-ngspice dialog."""
+
+from __future__ import annotations
+
+import bisect
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QSize, QTimer, Qt
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox, QSlider,
+                               QToolBar, QStyle, QVBoxLayout, QWidget)
+
+from .. import __version__
+from ..engine import SimulationCoordinator, SimulationEngine, SimulationError, best_engine
+from ..model import MCU_KINDS, CircuitGraph, ComponentKind, format_si, load_project, save_project
+from ..model.demos import DEMOS
+from ..netlist import NetlistCompiler
+from .canvas_scene import PROBE, CircuitScene
+from .canvas_view import CircuitView
+from .graph_dock import GraphDock
+from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
+from .palette_dock import PaletteDock, edit_component
+from .icons import tool_icon
+
+SLICE_DT = 1e-3        # simulated seconds per slice
+TICK_MS = 30           # wall-clock pause between slices while playing
+
+STYLE = """
+QMainWindow, QDockWidget, QDialog { background:#e9ecee; color:#27363e; }
+QWidget { color:#27363e; font-family:"Segoe UI"; font-size:9pt; }
+QListWidget, QLineEdit, QComboBox { background:white; border:1px solid #b4bdc3; padding:4px; }
+QListWidget::item { padding:4px; }
+QListWidget::item:selected { background:#d0e1ee; color:#173750; }
+QToolBar { background:#eef0f2; border:1px solid #c9ced1; spacing:2px; padding:2px; }
+QToolButton { padding:4px; border:1px solid transparent; }
+QToolButton:hover { background:#deebf4; border-color:#98b8cd; }
+QToolButton:checked { background:#c6deed; border-color:#6c9bb9; }
+QToolButton:disabled { color:#92999d; }
+QMenuBar, QMenu { background:#f3f4f5; color:#27363e; }
+QMenu::item:selected { background:#d0e1ee; }
+QStatusBar { background:#e3e7ea; border-top:1px solid #bbc3c9; }
+QDockWidget::title { background:#d9e0e5; padding:5px; font-weight:bold; }
+QPushButton { background:#edf0f2; border:1px solid #a9b4bc; padding:5px 12px; }
+QPushButton:hover { background:#deebf4; }
+QLabel#SheetHeader { background:#dbe6ee; padding:6px 10px; color:#254660; font-weight:bold; }
+"""
+
+
+def install_instructions() -> str:
+    common = "After installing, restart PyVSM. You can also point NGSPICE_EXE / NGSPICE_LIBRARY_PATH at your copy.\n"
+    if sys.platform == "win32":
+        return ("Windows:\n  - Download ngspice (shared library build) from https://ngspice.sourceforge.io/download.html\n"
+                "    and unzip it, then add its bin folder to PATH, or\n  - scoop install ngspice  /  choco install ngspice\n"
+                "  - KiCad and Qucs-S already bundle ngspice and are detected automatically.\n\n" + common)
+    if sys.platform == "darwin":
+        return "macOS:\n  brew install ngspice\n\n" + common
+    return "Linux:\n  Debian/Ubuntu: sudo apt install ngspice libngspice0-dev\n  Fedora: sudo dnf install ngspice\n\n" + common
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle(f"PyVSM {__version__}")
+        self.resize(1400, 900)
+        self.setStyleSheet(STYLE)
+        self.circuit = circuit if circuit is not None else DEMOS["Voltage Divider"]()
+        self._saved_snapshot = self.circuit.to_dict()
+        self.project_name = "Untitled" if circuit is not None else "Voltage Divider"
+        self.engine = engine if engine is not None else best_engine()
+        self.compiler = NetlistCompiler()
+        self.coordinator = SimulationCoordinator(self.engine) if self.engine else None
+        self.project_path: Path | None = None
+        self.sim_state = "stopped"          # stopped | running | paused
+        self.suppress_dialogs = False       # tests set this to avoid modal boxes
+        self._capture_worker = None
+        self._close_after_capture = False
+        self.last_capture = None
+
+        self.scene = CircuitScene(self.circuit)
+        self.view = CircuitView(self.scene)
+        sheet = QWidget()
+        layout = QVBoxLayout(sheet)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.sheet_header = QLabel("ROOT SHEET 1    /    Voltage Divider")
+        self.sheet_header.setObjectName("SheetHeader")
+        layout.addWidget(self.sheet_header)
+        layout.addWidget(self.view)
+        self.setCentralWidget(sheet)
+        self.palette = PaletteDock(self, self.view)
+        self.graph = GraphDock(self)
+        self.scope = OscilloscopeDock(self)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.graph)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.scope)
+        self.scope.hide()
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+        self.palette.kind_selected.connect(self._on_palette)
+        self.scene.status_message.connect(self._set_hint)
+        self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
+        self.scene.placement_finished.connect(self.select_mode)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+        self.sim_label = QLabel("STOPPED")
+        self.selection_label = QLabel("0 selected")
+        self.scene.selection_refs_changed.connect(lambda refs: self.selection_label.setText(f"{len(refs)} selected"))
+        self.statusBar().addPermanentWidget(self.selection_label)
+        self.engine_label = QLabel("")
+        self.cursor_label = QLabel("X 0  Y 0  |  100%")
+        self.statusBar().addPermanentWidget(self.cursor_label)
+        self.statusBar().addPermanentWidget(self.engine_label)
+        self.statusBar().addPermanentWidget(self.sim_label)
+        self._build_actions()
+        self._sync_capture_controls()
+        self.view.cursor_moved.connect(self._cursor_metrics)
+        self.view.viewport_changed.connect(self._cursor_metrics)
+        self._update_engine_label()
+        self.circuit.add_listener(self._on_circuit_changed)
+        self._update_actions()
+        self._update_title()
+        self.resizeDocks([self.palette], [230], Qt.Horizontal)
+        self.resizeDocks([self.graph], [245], Qt.Vertical)
+        QTimer.singleShot(0, self.view.fit_all)
+        self._set_hint("Ready. F12 runs; select a device to place; click a pin to wire.")
+
+    # --------------------------------------------------------------- actions
+    def _act(self, text, slot, shortcut=None, checkable=False) -> QAction:
+        a = QAction(text, self)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        a.setCheckable(checkable)
+        a.triggered.connect(slot)
+        self.addAction(a)
+        return a
+
+    def _build_actions(self) -> None:
+        self.act_new = self._act("New", self.new_project, "Ctrl+N")
+        self.act_open = self._act("Open...", self.open_dialog, "Ctrl+O")
+        self.act_save = self._act("Save", self.save_dialog, "Ctrl+S")
+        self.act_save_as = self._act("Save As...", lambda: self.save_dialog(True), "Ctrl+Shift+S")
+        self.act_export = self._act("Export SPICE Netlist...", self.export_dialog, "Ctrl+E")
+        self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
+        self.act_undo = self._act("Undo", self.undo, "Ctrl+Z")
+        self.act_redo = self._act("Redo", self.redo, "Ctrl+Y")
+        self.act_rotate = self._act("Rotate", self.scene.rotate_selection, "R")
+        self.act_delete = self._act("Delete", self.scene.delete_selection, "Delete")
+        self.act_zoom_in = self._act("Zoom In", self.view.zoom_in, "F6")
+        self.act_zoom_out = self._act("Zoom Out", self.view.zoom_out, "F7")
+        self.act_fit = self._act("Fit Sheet", self.view.fit_all, "F8")
+        self.act_center = self._act("Center at Cursor", self.view.center_on_cursor, "F5")
+        self.act_play = self._act("Run", self.play, "F12")
+        self.act_pause = self._act("Pause", self.pause, "Shift+F12")
+        self.act_step = self._act("Step", self.step, "F10")
+        self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
+        self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
+        self.act_current_probe = self._act("Add current probe...", self.add_current_probe_dialog)
+        self.act_differential_probe = self._act("Add differential voltage probe...", self.add_differential_probe_dialog)
+        self.act_select = self._act("Select", self.select_mode, "Esc", True)
+        self.act_device = self._act("Devices", self.pick_device, "P", True)
+        self.act_ground = self._act("Ground terminal", lambda: self._on_palette(ComponentKind.GND), None, True)
+        self.act_probe = self._act("Voltage probe", lambda: self._on_palette(PROBE), None, True)
+        self.mode_actions = (self.act_select, self.act_device, self.act_ground, self.act_probe)
+        self.act_select.setChecked(True)
+        for action, name in ((self.act_play, "run"), (self.act_pause, "pause"), (self.act_step, "step"),
+                             (self.act_stop, "stop"), (self.act_select, "select"), (self.act_device, "device"),
+                             (self.act_ground, "ground"), (self.act_probe, "probe")):
+            action.setIcon(tool_icon(name))
+        for action, icon in ((self.act_new, QStyle.SP_FileIcon), (self.act_open, QStyle.SP_DialogOpenButton),
+                             (self.act_save, QStyle.SP_DialogSaveButton), (self.act_undo, QStyle.SP_ArrowBack),
+                             (self.act_redo, QStyle.SP_ArrowForward)):
+            action.setIcon(self.style().standardIcon(icon))
+
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        for a in (self.act_new, self.act_open, self.act_save, self.act_save_as, None, self.act_export, None, self.act_quit):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Edit")
+        for a in (self.act_undo, self.act_redo, None, self.act_rotate, self.act_delete):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&View")
+        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_center):
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.palette.toggleViewAction())
+        m.addAction(self.graph.toggleViewAction())
+        m.addAction(self.scope.toggleViewAction())
+        m = mb.addMenu("&Simulate")
+        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None, self.act_check):
+            m.addSeparator() if a is None else m.addAction(a)
+        m.addAction(self.act_current_probe)
+        m.addAction(self.act_differential_probe)
+        m = mb.addMenu("&Firmware")
+        self.act_pic_firmware = self._act("PIC12F629 circuit transient...", self.open_pic_firmware)
+        self.act_mcu_backends = self._act("AVR / PIC18 firmware debugger...", self.open_mcu_backends)
+        m.addAction(self.act_pic_firmware)
+        m.addAction(self.act_mcu_backends)
+        m = mb.addMenu("&Demos")
+        for name in DEMOS:
+            act = QAction(name, self)
+            act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
+            m.addAction(act)
+        m.addSeparator()
+        for kind in (ComponentKind.PIC12F629, ComponentKind.ATMEGA328P, ComponentKind.PIC18F452):
+            act = QAction(f"{kind.value} firmware + LED", self)
+            act.triggered.connect(lambda _=False, k=kind: self.load_mcu_demo(k))
+            m.addAction(act)
+        from ..model.pdf_mwes import PDF_MWES
+        m.addSeparator()
+        for name in PDF_MWES:
+            act = QAction(name, self)
+            act.triggered.connect(lambda _=False, n=name: self.load_pdf_mwe(n))
+            m.addAction(act)
+        mb.addMenu("&Help").addAction(self._act("About ngspice setup...", self.show_install_help))
+
+        tb = QToolBar("File and editing")
+        tb.setObjectName("EditToolbar")
+        tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        for a in (self.act_new, self.act_open, self.act_save):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (self.act_undo, self.act_redo, self.act_rotate, self.act_delete):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit):
+            tb.addAction(a)
+        self.addToolBar(tb)
+        modes = QToolBar("Schematic modes")
+        modes.setObjectName("ModesToolbar")
+        modes.setMovable(False)
+        modes.setIconSize(QSize(24, 24))
+        for a in self.mode_actions:
+            modes.addAction(a)
+        self.addToolBar(Qt.LeftToolBarArea, modes)
+        simulation = QToolBar("Simulation controls")
+        simulation.setObjectName("SimToolbar")
+        simulation.setMovable(False)
+        simulation.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop):
+            simulation.addAction(a)
+        simulation.addSeparator()
+        simulation.addWidget(QLabel("Capture:"))
+        self.capture_duration = QDoubleSpinBox()
+        self.capture_duration.setObjectName("captureDurationMs")
+        self.capture_duration.setRange(.001, 60000)
+        self.capture_duration.setDecimals(3)
+        self.capture_duration.setValue(150)
+        self.capture_duration.setSuffix(" ms")
+        self.capture_duration.setToolTip("Full native transient duration; firmware captures are limited to 2000 ms")
+        simulation.addWidget(self.capture_duration)
+        self.capture_step = QDoubleSpinBox()
+        self.capture_step.setObjectName("captureStepUs")
+        self.capture_step.setDecimals(3)
+        self.capture_step.setRange(.001, 1000000)
+        self.capture_step.setValue(1000)
+        self.capture_step.setSuffix(" us step")
+        self.capture_step.setToolTip("Maximum native transient step / firmware coupling interval")
+        simulation.addWidget(self.capture_step)
+        self.capture_duration.valueChanged.connect(self._capture_options_changed)
+        self.capture_step.valueChanged.connect(self._capture_options_changed)
+        # Capture timeline: replays a finished batch capture on the schematic (wire colours,
+        # LED glow, probe readouts), so blinking LEDs and toggling nets are visible.
+        simulation.addSeparator()
+        # Bound to `toggled`, not `triggered`: keyboard and UI Automation toggles of a
+        # checkable tool button change its state without emitting `triggered`.
+        self.act_animate = QAction("Animate", self)
+        self.act_animate.setCheckable(True)
+        self.act_animate.toggled.connect(self.toggle_animation)
+        self.addAction(self.act_animate)
+        self.act_animate.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
+        self.act_animate.setToolTip("Replay the completed capture on the schematic")
+        simulation.addAction(self.act_animate)
+        self.timeline = QSlider(Qt.Horizontal)
+        self.timeline.setObjectName("captureTimeline")
+        self.timeline.setMinimumWidth(240)
+        self.timeline.setToolTip("Capture instant shown on the schematic")
+        self.timeline.setAccessibleName("Capture timeline")
+        self.timeline.valueChanged.connect(self._show_instant)
+        simulation.addWidget(self.timeline)
+        self.timeline_label = QLabel("t = --")
+        self.timeline_label.setObjectName("captureTimelineLabel")
+        self.timeline_label.setMinimumWidth(110)
+        simulation.addWidget(self.timeline_label)
+        self._animation = QTimer(self)
+        self._animation.setInterval(30)
+        self._animation.timeout.connect(self._animate_tick)
+        self.addToolBar(Qt.BottomToolBarArea, simulation)
+        self._reset_timeline()
+
+    def _has_real_mcu(self) -> bool:
+        return any(component.kind in MCU_KINDS for component in self.circuit.components.values())
+
+    def _has_batch_capture(self):
+        from ..engine.capture import requires_full_transient
+        return self._has_real_mcu() or requires_full_transient(self.circuit)
+
+    def _capture_label(self):
+        return "MCU transient capture" if self._has_real_mcu() else "Transient capture"
+
+    def _sync_capture_controls(self):
+        for widget, key, factor, default in ((self.capture_duration, "duration_s", 1000, .15),
+                                              (self.capture_step, "max_step_s", 1e6, .001)):
+            widget.blockSignals(True)
+            widget.setValue(self.circuit.simulation.get(key, default) * factor)
+            widget.blockSignals(False)
+
+    def _capture_options_changed(self):
+        if self._has_batch_capture() and self._capture_worker is None:
+            self.circuit.set_simulation(duration_s=self.capture_duration.value() / 1000,
+                                         max_step_s=self.capture_step.value() / 1e6)
+
+    def _update_actions(self) -> None:
+        busy = self._capture_worker is not None
+        self.act_undo.setEnabled(self.circuit.can_undo and not busy)
+        self.act_redo.setEnabled(self.circuit.can_redo and not busy)
+        self.act_play.setEnabled(self.sim_state != "running" and not busy)
+        self.act_pause.setEnabled(self.sim_state == "running" and not self._has_batch_capture())
+        self.act_step.setEnabled(not self._has_batch_capture() and not busy)
+        self.act_step.setToolTip("Run a full native transient capture with Run (F12)" if self._has_batch_capture()
+                                 else "Advance one analog simulation slice")
+        self.act_stop.setEnabled(self.sim_state != "stopped" or busy)
+        for action in (self.act_new, self.act_open, self.act_rotate, self.act_delete, self.act_export,
+                       self.act_pic_firmware, self.act_mcu_backends, *self.mode_actions):
+            action.setEnabled(not busy)
+        self.palette.setEnabled(not busy)
+        self.view.setInteractive(not busy)
+        self.view.setEnabled(not busy)
+        self.capture_duration.setEnabled(not busy)
+        self.capture_step.setEnabled(not busy)
+        self.act_current_probe.setEnabled(not busy)
+        self.act_differential_probe.setEnabled(not busy)
+        if self._has_real_mcu() and not self.graph._traces:
+            self.graph.capture_status.setText("MCU transient capture - Run (F12); Stop cancels the batch")
+
+    def _update_engine_label(self) -> None:
+        self.engine_label.setText(f"engine: {self.engine.name}" if self.engine else "engine: none (edit-only)")
+
+    def _set_hint(self, text: str) -> None:
+        self.statusBar().showMessage(text, 0)
+
+    # --------------------------------------------------------------- palette
+    def _on_palette(self, what) -> None:
+        selected = self.act_probe if what == PROBE else self.act_ground if what == ComponentKind.GND else self.act_device
+        for action in self.mode_actions:
+            action.setChecked(action is selected)
+        self.scene.begin_placement(what)
+        self.view.setFocus()
+
+    def select_mode(self) -> None:
+        self.scene.begin_placement(None)
+        self.palette.clear_selection()
+        for action in self.mode_actions:
+            action.setChecked(action is self.act_select)
+        self.view.setFocus()
+        self._set_hint("Select / move. Click a pin to wire; double-click a device for properties.")
+
+    def pick_device(self) -> None:
+        self.select_mode()
+        self.palette.show()
+        self.palette.search.setFocus()
+        self.palette.search.selectAll()
+
+    def _cursor_metrics(self, pos=None) -> None:
+        if pos is not None:
+            self._cursor_pos = self.scene.snap(pos)
+        x, y = getattr(self, "_cursor_pos", (0, 0))
+        self.cursor_label.setText(f"X {x}  Y {y}  |  {self.view.transform().m11() * 100:.0f}%")
+
+    @property
+    def is_dirty(self) -> bool:
+        return self.circuit.to_dict() != self._saved_snapshot
+
+    def _update_title(self) -> None:
+        self.setWindowTitle(f"{'* ' if self.is_dirty else ''}{self.project_name} - PyVSM {__version__}")
+        self.sheet_header.setText(f"ROOT SHEET 1    /    {self.project_name}{'  [modified]' if self.is_dirty else ''}")
+
+    def _confirm_discard(self) -> bool:
+        if not self.is_dirty or self.suppress_dialogs:
+            return True
+        answer = QMessageBox.question(self, "Unsaved schematic", "Save your schematic before continuing?",
+                                      QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if answer == QMessageBox.Save:
+            return self.save_dialog()
+        return answer == QMessageBox.Discard
+
+    def closeEvent(self, event) -> None:
+        if self._capture_worker is not None:
+            self._close_after_capture = True
+            self.stop()
+            event.ignore()
+            return
+        if self._confirm_discard():
+            self.stop()
+            event.accept()
+        else:
+            event.ignore()
+
+    # ------------------------------------------------------------------ files
+    def new_project(self) -> None:
+        if self._capture_worker is not None:
+            return
+        if not self._confirm_discard():
+            return
+        self.stop()
+        self.select_mode()
+        self.circuit.clear()
+        self.project_path = None
+        self.project_name = "Untitled"
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._sync_capture_controls()
+
+    def load_demo(self, name: str) -> None:
+        if self._capture_worker is not None:
+            return
+        if not self._confirm_discard():
+            return
+        self.stop()
+        self.select_mode()
+        demo = DEMOS[name]()
+        self.circuit.load_dict(demo.to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = None
+        self.project_name = name
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._clear_plots()
+        self._sync_capture_controls()
+
+    def open_project(self, path: str | Path) -> None:
+        if self._capture_worker is not None:
+            return
+        loaded = load_project(path)
+        if not self._confirm_discard():
+            return
+        self.stop()
+        self.select_mode()
+        self.circuit.load_dict(loaded.to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = Path(path)
+        self.project_name = Path(path).name
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._sync_capture_controls()
+
+    def load_mcu_demo(self, kind) -> None:
+        if self._capture_worker is not None or not self._confirm_discard():
+            return
+        path = Path(__file__).resolve().parents[1] / "mcu" / "examples" / kind.value / "high.json"
+        loaded = load_project(path)
+        self.stop()
+        self.select_mode()
+        self.circuit.load_dict(loaded.to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = None
+        self.project_name = f"{kind.value} firmware + LED"
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._sync_capture_controls()
+
+    def load_pdf_mwe(self, name):
+        if self._capture_worker is not None or not self._confirm_discard():
+            return
+        from ..model.pdf_mwes import PDF_MWES
+        self.stop()
+        self.select_mode()
+        self.circuit.load_dict(PDF_MWES[name]().to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = None
+        self.project_name = name
+        self._saved_snapshot = self.circuit.to_dict()
+        self._sync_capture_controls()
+        self._update_title()
+        self.view.fit_all()
+
+    def add_current_probe_dialog(self):
+        eligible = [c.ref for c in self.circuit.components.values() if c.kind in
+                    (ComponentKind.RESISTOR, ComponentKind.V_SOURCE, ComponentKind.LED, ComponentKind.INDUCTOR)]
+        if not eligible:
+            self._set_hint("Place a resistor, source, LED or inductor before adding a current probe.")
+            return
+        ref, ok = QInputDialog.getItem(self, "Current probe", "Branch component:", eligible, 0, False)
+        if not ok:
+            return
+        direction, ok = QInputDialog.getItem(self, "Current probe direction",
+                "+ to - for voltage sources; A to B for passive parts:", ["Forward", "Reverse"], 0, False)
+        if ok:
+            try:
+                self.circuit.add_current_probe(ref, direction=1 if direction == "Forward" else -1)
+            except ValueError as exc:
+                self._set_hint(str(exc))
+
+    def add_differential_probe_dialog(self):
+        pins = {f"{c.ref}.{name}": point for c in self.circuit.components.values()
+                for name, point in c.world_pins().items()}
+        if not pins:
+            return
+        positive, ok = QInputDialog.getItem(self, "Differential voltage probe", "Positive terminal:", list(pins), 0, False)
+        if not ok:
+            return
+        negative, ok = QInputDialog.getItem(self, "Differential voltage probe", "Reference terminal:", list(pins), 0, False)
+        if ok:
+            try:
+                self.circuit.add_probe(pins[positive], reference=pins[negative])
+            except ValueError as exc:
+                self._set_hint(str(exc))
+
+    def save_project(self, path: str | Path) -> None:
+        save_project(self.circuit, path)
+        self.project_path = Path(path)
+        self.project_name = self.project_path.name
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.statusBar().showMessage(f"Saved {path}", 4000)
+
+    def export_spice(self, path: str | Path) -> None:
+        ext = self.compiler.extract(self.circuit)
+        Path(path).write_text(self.compiler.to_spice(self.circuit, ext, ".op"), encoding="utf-8")
+        self.statusBar().showMessage(f"Exported {path}", 4000)
+
+    def open_dialog(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Open project", "", "PyVSM projects (*.json)")
+        if p:
+            try:
+                self.open_project(p)
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(self, "Cannot open project", str(exc))
+
+    def save_dialog(self, save_as: bool = False) -> bool:
+        if self.project_path is None or save_as:
+            p, _ = QFileDialog.getSaveFileName(self, "Save project", "circuit.json", "PyVSM projects (*.json)")
+            if not p:
+                return False
+        else:
+            p = self.project_path
+        try:
+            self.save_project(p)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot save project", str(exc))
+            return False
+        return True
+
+    def export_dialog(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "Export SPICE netlist", "circuit.cir", "SPICE netlist (*.cir *.sp)")
+        if p:
+            try:
+                self.export_spice(p)
+            except (ValueError, OSError) as exc:
+                self._set_hint(f"Cannot export SPICE: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Cannot export SPICE", str(exc))
+
+    # ------------------------------------------------------------------- edit
+    def undo(self) -> None:
+        self.circuit.undo()
+
+    def redo(self) -> None:
+        self.circuit.redo()
+
+    def _on_circuit_changed(self) -> None:
+        self._update_actions()
+        self._update_title()
+        if self.last_capture is not None:
+            self.last_capture = None
+            self.scene.clear_results()
+            self._clear_plots()
+            if self.coordinator:
+                self.coordinator.reset()
+            self._update_engine_label()
+            self.sim_label.setText("Edited - Run to capture again")
+        if (not self._has_batch_capture() and self.sim_state != "stopped"
+                and self.circuit.last_change == "structure"):
+            self.scene.clear_results()
+            self._clear_plots()
+            self.sim_label.setText("Edited - next step recompiles")
+
+    # ------------------------------------------------------------ diagnostics
+    def show_erc(self) -> bool:
+        """Returns True when the circuit has no blocking errors."""
+        ext = self.compiler.extract(self.circuit)
+        if not ext.diagnostics:
+            self.statusBar().showMessage("ERC: no problems found", 4000)
+            return True
+        text = "\n".join(f"[{d.severity.upper()}] {d.message}" for d in ext.diagnostics)
+        if not self.suppress_dialogs:
+            QMessageBox.warning(self, "Circuit check", text)
+        self.statusBar().showMessage(text.splitlines()[0], 6000)
+        return not ext.has_errors
+
+    def show_install_help(self) -> None:
+        if not self.suppress_dialogs:
+            current = f"Selected backend: {self.engine.name}." if self.engine else "ngspice is unavailable; the workspace is in edit-only mode."
+            QMessageBox.information(self, "Simulation backend setup", current + "\n\n"
+                                    + install_instructions())
+
+    def open_pic_firmware(self) -> None:
+        self.pause()
+        from .firmware_dialog import FirmwareDialog
+        FirmwareDialog(self).exec()
+
+    def open_mcu_backends(self) -> None:
+        self.pause()
+        from .target_dialog import BackendDialog
+        BackendDialog(self).exec()
+
+    # ------------------------------------------------------------- simulation
+    def _ensure_engine(self) -> bool:
+        if self.engine is None:
+            self.engine = best_engine()
+            self.coordinator = SimulationCoordinator(self.engine) if self.engine else None
+            self._update_engine_label()
+        if self.engine is None:
+            self.show_install_help()
+            return False
+        return True
+
+    def play(self) -> None:
+        if self._has_batch_capture():
+            self._start_mcu_capture()
+            return
+        if not self._ensure_engine():
+            return
+        if self.sim_state == "stopped" and not self.show_erc():
+            return
+        self.sim_state = "running"
+        self.select_mode()
+        self.scene.set_interactive(True)
+        self._update_actions()
+        self._timer.start(TICK_MS)
+
+    def pause(self) -> None:
+        if self._capture_worker is not None:
+            self._set_hint("This is a batch transient. Stop cancels the capture.")
+            return
+        self._timer.stop()
+        if self.sim_state == "running":
+            self.sim_state = "paused"
+        self._update_actions()
+
+    def step(self) -> None:
+        if self._has_batch_capture():
+            self._set_hint("Run (F12) captures the full native transient. F10 does not step a batch capture.")
+            return
+        if not self._ensure_engine():
+            return
+        if self.sim_state == "stopped" and not self.show_erc():
+            return
+        if self.sim_state != "running":
+            self.sim_state = "paused"
+        self.scene.set_interactive(True)
+        self._advance()
+        self._update_actions()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        if self._capture_worker is not None:
+            self._capture_worker.cancel()
+            self.sim_label.setText(f"{self._capture_label()}: cancelling...")
+            self._set_hint("Cancellation requested; waiting for the circuit backend to finish safely.")
+            return
+        self.sim_state = "stopped"
+        if self.coordinator:
+            self.coordinator.reset()
+        self.scene.set_interactive(False)
+        self.scene.clear_results()
+        self._clear_plots()
+        self.last_capture = None
+        self.sim_label.setText("STOPPED")
+        self._update_engine_label()
+        self._update_actions()
+
+    def _start_mcu_capture(self) -> None:
+        if self._capture_worker is not None:
+            return
+        from .schematic_run_worker import SchematicRunWorker
+        self._timer.stop()
+        self.select_mode()
+        self.scene.set_interactive(False)
+        self.scene.clear_results()
+        self._clear_plots()
+        self.last_capture = None
+        if self.coordinator:
+            self.coordinator.reset()
+        self.sim_state = "running"
+        self.sim_label.setText(f"{self._capture_label()}: starting...")
+        worker = SchematicRunWorker(self.circuit, self.capture_duration.value() / 1000, self,
+                                    max_step_s=self.capture_step.value() / 1e6)
+        self._capture_worker = worker
+        worker.progress_message.connect(self._capture_progress)
+        worker.captured.connect(self._capture_complete)
+        worker.failed.connect(self._capture_error)
+        worker.finished.connect(self._capture_finished)
+        self._update_actions()
+        worker.start()
+
+    def _capture_progress(self, message: str) -> None:
+        self._set_hint(f"{self._capture_label()}: {message}")
+
+    def _capture_complete(self, result) -> None:
+        if self._capture_worker is None or self._capture_worker.cancel_event.is_set():
+            return
+        if self.circuit.to_dict() != self._capture_worker.snapshot:
+            self._capture_error("Circuit changed during capture; result discarded. Run again.")
+            return
+        try:
+            if self.coordinator is None:
+                # The firmware runner owns its backend; publishing needs no analog engine.
+                self.coordinator = SimulationCoordinator(self.engine)
+            self.coordinator.publish_capture(self.circuit, result.simulation, result.extracted)
+            co = self.coordinator
+            self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
+            series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
+            currents = {p.label: co.current_probe_series(self.circuit, p.probe_id)
+                        for p in self.circuit.current_probes.values()}
+            self.graph.set_data(co.history_t, series, currents)
+            self._update_scope()
+            self._arm_timeline()
+            self.graph.capture_status.setText(
+                f"{self._capture_label()} | {result.backend} | {len(co.history_t)} samples | {len(series)} voltage, {len(currents)} current probes")
+            self.last_capture = result
+            self.sim_state = "paused"
+            self.engine_label.setText(f"engine: {result.backend}")
+            self.sim_label.setText(f"{self._capture_label()}: {co.current_time_s * 1000:.1f} ms COMPLETE")
+            self._set_hint(f"{self._capture_label()} complete using {result.backend}")
+        except Exception as exc:
+            self._capture_error(str(exc))
+
+    def _capture_error(self, message: str) -> None:
+        self.sim_state = "stopped"
+        self.last_capture = None
+        if self.coordinator:
+            self.coordinator.reset()
+        self.scene.clear_results()
+        self._clear_plots()
+        prefix = "MCU capture" if self._has_real_mcu() else "Transient capture"
+        self.sim_label.setText(f"{prefix} FAILED")
+        self._set_hint(f"{prefix} error: {message}")
+        if not self.suppress_dialogs:
+            QMessageBox.critical(self, "MCU capture error", message)
+
+    def _capture_finished(self) -> None:
+        worker = self._capture_worker
+        self._capture_worker = None
+        if worker.cancel_event.is_set():
+            self.sim_state = "stopped"
+            self.last_capture = None
+            if self.coordinator:
+                self.coordinator.reset()
+            self.scene.clear_results()
+            self._clear_plots()
+            self._update_engine_label()
+            self.sim_label.setText(f"{'MCU capture' if self._has_real_mcu() else 'Transient capture'} CANCELLED")
+            self._set_hint(f"{self._capture_label()} cancelled")
+        worker.deleteLater()
+        self._update_actions()
+        if self._close_after_capture:
+            self._close_after_capture = False
+            QTimer.singleShot(0, self.close)
+
+    def _tick(self) -> None:
+        if self.sim_state != "running":
+            return
+        if self._advance():
+            self._timer.start(TICK_MS)   # next slice only after this one finished: natural throttling
+
+    def _advance(self) -> bool:
+        """Run one slice and refresh all views. Returns False (and pauses) on engine errors."""
+        assert self.coordinator is not None
+        try:
+            self.coordinator.step_slice(self.circuit, SLICE_DT)
+        except SimulationError as exc:
+            self.pause()
+            self.scene.clear_results()
+            self._clear_plots()
+            self.statusBar().showMessage(f"Simulation error: {exc}", 8000)
+            if not self.suppress_dialogs:
+                QMessageBox.critical(self, "Simulation error", str(exc))
+            return False
+        co = self.coordinator
+        self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
+        series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
+        self.graph.set_data(co.history_t, series,
+                {p.label: co.current_probe_series(self.circuit, p.probe_id) for p in self.circuit.current_probes.values()})
+        self._update_scope()
+        self.sim_label.setText(f"t = {co.current_time_s * 1e3:.1f} ms   {self.sim_state.upper()}")
+        return True
+
+    # ------------------------------------------------------------ instruments
+    def _clear_plots(self) -> None:
+        self._reset_timeline()
+        self.graph.clear()
+        self.scope.clear()
+
+    # ---------------------------------------------------------- capture replay
+    def _reset_timeline(self) -> None:
+        self._animation.stop()
+        self.act_animate.setChecked(False)
+        self.act_animate.setEnabled(False)
+        self.timeline.blockSignals(True)
+        self.timeline.setRange(0, 0)
+        self.timeline.blockSignals(False)
+        self.timeline.setEnabled(False)
+        self.timeline_label.setText("t = --")
+        self.graph.set_playhead(None)
+
+    def _arm_timeline(self) -> None:
+        samples = len(self.coordinator.history_t) if self.coordinator else 0
+        if samples < 2:
+            return
+        self.timeline.blockSignals(True)
+        self.timeline.setRange(0, samples - 1)
+        self.timeline.setValue(samples - 1)
+        self.timeline.blockSignals(False)
+        self.timeline.setEnabled(True)
+        self.act_animate.setEnabled(True)
+        self.timeline_label.setText(f"t = {format_si(self.coordinator.history_t[-1], 's')}")
+
+    def _show_instant(self, index: int) -> None:
+        co = self.coordinator
+        if co is None or co.extracted is None or not 0 <= index < len(co.history_t):
+            return
+        volts = {node: values[index] for node, values in co.history_v.items()}
+        volts["0"] = 0.0
+        currents = {name: values[index] for name, values in co.history_i.items()}
+        self.scene.apply_results(co.extracted, volts, currents)
+        self.graph.set_playhead(co.history_t[index])
+        self.timeline_label.setText(f"t = {format_si(co.history_t[index], 's')}")
+
+    def toggle_animation(self, on: bool) -> None:
+        co = self.coordinator
+        if not on or co is None or len(co.history_t) < 2:
+            self._animation.stop()
+            self.act_animate.setChecked(False)
+            return
+        if self.timeline.value() >= self.timeline.maximum():
+            self.timeline.setValue(0)
+        duration = co.history_t[-1] - co.history_t[0]
+        # Real time for captures of a second or more; shorter ones are slowed to about 4 s.
+        self._animation_speed = 1.0 if duration >= 1.0 else duration / 4.0
+        self._animation_origin = (time.monotonic(), co.history_t[self.timeline.value()])
+        self._animation.start()
+
+    def _animate_tick(self) -> None:
+        co = self.coordinator
+        if co is None or len(co.history_t) < 2:
+            self.toggle_animation(False)
+            return
+        wall, start = self._animation_origin
+        target = start + (time.monotonic() - wall) * self._animation_speed
+        index = min(bisect.bisect_left(co.history_t, target), len(co.history_t) - 1)
+        self.timeline.setValue(index)
+        if index >= len(co.history_t) - 1:
+            self.toggle_animation(False)
+
+    def _update_scope(self) -> None:
+        """Feed the first OSCILLOSCOPE part's A-D nets from the published capture."""
+        scopes = [c for c in self.circuit.components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
+        co = self.coordinator
+        if not scopes or co is None or co.extracted is None:
+            return
+        comp, ext = scopes[0], co.extracted
+        nodes = ext.pin_to_node
+        shared = {}
+        for node in nodes.values():
+            shared[node] = shared.get(node, 0) + 1
+        channels, nets = {}, {}
+        for c in SCOPE_CHANNELS:
+            node = nodes[f"{comp.ref}.{c}"]
+            # A net reaching only this input is an unconnected channel.
+            connected = shared[node] > 1
+            channels[c] = co._node_series(node) if connected else None
+            nets[c] = node if connected else None
+        self.scope.set_capture(comp.ref, co.history_t, channels, nets)
+        self.scope.show()
+        self.scope.raise_()
+
+
+__all__ = ["MainWindow", "install_instructions", "PROBE"]

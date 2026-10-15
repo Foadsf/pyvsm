@@ -1,0 +1,14 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+Obtaining file:///%USERPROFILE%/Downloads/20261014/VSM_Python/pyvsm_replica
+  Checking if build backend supports build_editable: started
+  Checking if build backend supports build_editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: pyvsm
+  Building editable for pyvsm (pyproject.toml): started
+  Building editable for pyvsm (pyproject.toml): finished with status 'done'
+  Created wheel for pyvsm: filename=pyvsm-0.1.0-0.editable-py3-none-any.whl size=3009 sha256=098a3105c6ec73c0229076ee64feb213bcb2a35dde81662a93c5f4b42a2cfa02
+  Stored in directory: %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\.tmp\pip-ephem-wheel-cache-2m_4k4m6\wheels\53\dc\66\d5b07ef164c687f6228f2d873afca854ff3c1b44dffa61df49
+Successfully built pyvsm
+Installing collected packages: pyvsm
+Successfully installed pyvsm-0.1.0

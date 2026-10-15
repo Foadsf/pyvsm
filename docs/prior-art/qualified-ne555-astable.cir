@@ -1,0 +1,14 @@
+* ne555-astable: transistor-level NE555 (Qucs-S library), DIP-8, astable at 5 V
+* Ra=1k Rb=10k C=10n: T = ln2*(Ra+2Rb)*C = 145.56 us, t_high = ln2*(Ra+Rb)*C (derive.py)
+VCC vcc 0 DC 5
+RA vcc dis 1k
+RB dis thr 10k
+C1 thr 0 10n
+C2 ctl 0 10n
+X1 0 thr out vcc ctl thr dis vcc NE555
+RL out 0 10k
+.include models/ne555_qucs.lib
+.tran 0.1u 1m 0 0.1u
+.meas tran period TRIG v(out) VAL=2.5 RISE=3 TARG v(out) VAL=2.5 RISE=4
+.meas tran thigh TRIG v(out) VAL=2.5 RISE=3 TARG v(out) VAL=2.5 FALL=3
+.end

@@ -1,0 +1,7 @@
+* tran-rc-tau: 1 V step into R=1k, C=1u; tau = 1 ms (derive.py)
+V1 in 0 PULSE(0 1 0 1n 1n 1 2)
+R1 in out 1k
+C1 out 0 1u
+.tran 1u 5m 0 1u
+.meas tran tau WHEN v(out)=0.6321205588 RISE=1
+.end

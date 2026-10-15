@@ -1,0 +1,350 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        16,
+        14
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "0",
+        "waveform": "SIN",
+        "offset": "0",
+        "amplitude": "6",
+        "frequency": "50",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "V2",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        16,
+        22
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "0",
+        "waveform": "SIN",
+        "offset": "0",
+        "amplitude": "6",
+        "frequency": "50",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "D1",
+      "kind": "DIODE",
+      "grid_pos": [
+        22,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "D2",
+      "kind": "DIODE",
+      "grid_pos": [
+        22,
+        26
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "D3",
+      "kind": "DIODE",
+      "grid_pos": [
+        10,
+        26
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "D4",
+      "kind": "DIODE",
+      "grid_pos": [
+        10,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "RLOAD",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        40,
+        18
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "24"
+      }
+    },
+    {
+      "ref": "C1",
+      "kind": "CAPACITOR",
+      "grid_pos": [
+        32,
+        28
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "500u"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        16,
+        18
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        12,
+        10
+      ],
+      "end": [
+        20,
+        10
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        16,
+        10
+      ],
+      "end": [
+        16,
+        12
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        16,
+        16
+      ],
+      "end": [
+        16,
+        20
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        16,
+        24
+      ],
+      "end": [
+        16,
+        26
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        12,
+        26
+      ],
+      "end": [
+        20,
+        26
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        24,
+        10
+      ],
+      "end": [
+        32,
+        10
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        32,
+        10
+      ],
+      "end": [
+        32,
+        26
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        32,
+        26
+      ],
+      "end": [
+        24,
+        26
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        8,
+        10
+      ],
+      "end": [
+        4,
+        10
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        4,
+        10
+      ],
+      "end": [
+        4,
+        34
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        4,
+        34
+      ],
+      "end": [
+        40,
+        34
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        40,
+        34
+      ],
+      "end": [
+        40,
+        20
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        8,
+        26
+      ],
+      "end": [
+        4,
+        26
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        32,
+        30
+      ],
+      "end": [
+        32,
+        34
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        32,
+        14
+      ],
+      "end": [
+        40,
+        14
+      ]
+    },
+    {
+      "wire_id": "W16",
+      "start": [
+        40,
+        14
+      ],
+      "end": [
+        40,
+        16
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "AC_TOP",
+      "grid_pos": [
+        16,
+        10
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "AC_BOTTOM",
+      "grid_pos": [
+        16,
+        26
+      ]
+    },
+    {
+      "probe_id": "P3",
+      "label": "VOUT",
+      "grid_pos": [
+        32,
+        18
+      ],
+      "reference": [
+        4,
+        18
+      ]
+    }
+  ],
+  "current_probes": [
+    {
+      "probe_id": "IP1",
+      "label": "LOAD",
+      "component_ref": "RLOAD",
+      "direction": 1
+    }
+  ],
+  "simulation": {
+    "duration_s": 0.2,
+    "max_step_s": 5e-05,
+    "uic": false
+  },
+  "wire_counter": 16
+}

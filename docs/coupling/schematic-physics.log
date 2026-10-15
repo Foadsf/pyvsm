@@ -1,0 +1,8 @@
+SCHEMATIC PIC12F629 LED=0.00287473642941 A changed_HEX=-2.56706170106e-97 A input_LOW=-1.72209973661e-93 A wire_OPEN=-6.2634678239e-40 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+.SCHEMATIC ATMEGA328P LED=0.0298638423921 A changed_HEX=-5.37671621804e-48 A input_LOW=-5.37671621804e-48 A wire_OPEN=-1.19369388552e-33 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+.SCHEMATIC PIC18F452 LED=0.0298638423921 A changed_HEX=-5.37671621804e-48 A input_LOW=-5.37671621804e-48 A wire_OPEN=-1.19369388552e-33 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+..
+4 passed in 18.88s

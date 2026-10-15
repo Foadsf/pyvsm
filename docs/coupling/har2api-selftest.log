@@ -1,0 +1,78 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+note: no terminal input here -- this capture ends when a browser window closes, or after 30s.
+note: no terminal input here -- this capture ends when a browser window closes, or after 30s.
+note: no terminal input here -- this capture ends when a browser window closes, or after 0s.
+note: no terminal input here -- this capture ends when a browser window closes, or after 0s.
+warning: could not close page before HAR flush: RuntimeError: already closed
+note: 1 page(s) yielded no parseable structure:
+  - /plain (no repeated block, no table)
+wrote fetchers but NO parsers: nothing in this capture had a repeated block or a table. The reader can retrieve these pages; what to pull out of them is still yours to decide.
+no server-rendered pages found either. Run `endpoints` to see what IS in this archive -- an empty capture and a site with no API look the same from here, and they are not the same thing.
+{
+  "reader": "%USERPROFILE%\\Downloads\\20261014\\VSM_Python\\pyvsm_replica\\.tmp\\tmp3hbdmjgz\\x_test_reader.py",
+  "readme": "%USERPROFILE%\\Downloads\\20261014\\VSM_Python\\pyvsm_replica\\.tmp\\tmp3hbdmjgz\\README.md",
+  "pages": 1,
+  "pages_with_structure": 1,
+  "env_vars": [
+    "HAR2API_COOKIE"
+  ]
+}
+{
+  "reader": "%USERPROFILE%\\Downloads\\20261014\\VSM_Python\\pyvsm_replica\\.tmp\\tmpek7kweju\\y_test_reader.py",
+  "readme": "%USERPROFILE%\\Downloads\\20261014\\VSM_Python\\pyvsm_replica\\.tmp\\tmpek7kweju\\README.md",
+  "pages": 1,
+  "pages_with_structure": 0,
+  "env_vars": [
+    "HAR2API_COOKIE"
+  ]
+}
+ok    operator closes the site window -> window-closed
+ok    browser exits -> browser-gone (not a traceback)
+ok    deadline is honoured -> timeout
+ok    a keeper window is required for the window-closed signal
+ok    flush_har reports a failed teardown instead of raising
+ok    one unclosable page does not abort the HAR flush
+ok    keeper page names the host
+ok    a rebuilt HAR has every exchange
+ok    endpoints reads a rebuilt HAR
+ok    the response shape survives the rebuild
+ok    query keys survive the rebuild
+ok    the auth header survives the rebuild
+ok    collect_pages reads a rebuilt HAR
+ok    redact still finds the secrets in a rebuilt HAR
+ok    a half-written final line costs one entry, not the archive
+ok    an HTML response is a document
+ok    a JSON response is not a document
+ok    a 404 page is not a document worth reading
+ok    dom_shape parses without an error
+ok    finds the repeated record block
+ok    a layout wrapper does not beat the record it contains
+ok    navigation is marked as navigation, not dropped
+ok    a nav class is never a landmark -- it is on the login page too
+ok    ignores layout and generated class names
+ok    reads table column names
+ok    reads form field names
+ok    marks a secret-looking form field instead of passing it on
+ok    counts internal link targets
+ok    keeps NO cell values -- structure, not content
+ok    landmarks are offered for the signed-out check
+ok    one occurrence is not a repeating record
+ok    pages group by path, not by query string
+ok    query keys are recorded
+ok    the auth header is noticed
+ok    scaffold --mode html writes a reader
+ok    the generated reader is valid Python
+ok    it fetches with requests and parses with BeautifulSoup
+ok    it selects the block observed in the capture
+ok    no page CONTENT is copied into the generated code
+ok    no captured secret value is copied into the generated code
+ok    the cookie becomes an environment lookup
+ok    signed-out is a distinct failure from no-records
+ok    a page with no structure exits 8 rather than claiming a parser
+ok    an archive with no documents is not silently scaffolded
+ok    generated reader returns a parsed page on the happy path
+ok    a login redirect is caught even though it answers 200
+ok    a page missing every landmark is not read as 'no records'
+ok    an empty result is still an empty result, not an error
+
+48/48 passed

@@ -1,0 +1,4 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+Processing %USERPROFILE%\downloads\20261014\vsm_python\pyvsm_replica\dist\pyvsm-0.1.0-py3-none-any.whl
+Installing collected packages: pyvsm
+Successfully installed pyvsm-0.1.0

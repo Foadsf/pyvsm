@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.pytest_tmp/
+.pytest_*/
+.tmp/
+_local/
+build/
+dist/
+.venv/
+
+# gpasm listing/debug outputs embed Microchip's copyrighted device headers; only .asm and .hex are shipped
+*.lst
+*.cod

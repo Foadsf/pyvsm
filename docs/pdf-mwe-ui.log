@@ -1,0 +1,15 @@
+MEASURE scope A=1.99992Vpp f=1000Hz B/A=0.166666; R2=10k B/A=0.499998
+CONTROL invalid voltage probe rejected; graph and capture cleared
+.MEASURE timer samples=30405, period=1.21642s, half-C period=0.609481s
+CONTROL invalid voltage probe rejected; graph and capture cleared
+.MEASURE bridge samples=4011, VOUTmax=9.62432, source crossings=20
+CONTROL invalid voltage probe rejected; graph and capture cleared
+.MEASURE pic16f84a samples=1000 edges=[0.592 1.184 1.776] LEDmax=0.002941A; 8MHz edges=[0.296 0.592 0.888 1.184 1.48  1.776]
+CONTROL invalid voltage probe rejected; graph and capture cleared
+.MEASURE amplifier samples=4450, swing=0.120412, edited swing=0.0624842
+CONTROL invalid voltage probe rejected; graph and capture cleared
+.MEASURE reverse voltage-source current equals -native branch current; floating differential equals VOUT; cursor ΔI uses A
+.CONTROL Stop QAction cancelled running Qt worker and discarded results
+.CONTROL parameter dialog rejected negative capacitance and preserved value
+.
+8 passed in 108.81s (0:01:48)

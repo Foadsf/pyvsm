@@ -1,0 +1,287 @@
+"""CircuitGraph: components, wires, probes and a snapshot-based undo/redo command stack."""
+
+from __future__ import annotations
+
+import copy
+import math
+from typing import Any, Callable
+
+from .catalog import SPECS, create_component, validate_param
+from .current_probe import CurrentProbe
+from .types import (ComponentInstance, ComponentKind, Point, VoltageProbe, WireSegment,
+                    rotate_point)
+
+_MAX_UNDO = 200
+
+
+def _simulation_settings(data):
+    result = dict(data)
+    for key, value in result.items():
+        if key not in ("duration_s", "max_step_s", "uic"):
+            raise ValueError(f"unknown simulation setting: {key}")
+        if key == "uic":
+            if not isinstance(value, bool):
+                raise ValueError("uic must be boolean")
+        elif type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+    return result
+
+
+class CircuitGraph:
+    def __init__(self) -> None:
+        self.components: dict[str, ComponentInstance] = {}
+        self.wires: dict[str, WireSegment] = {}
+        self.probes: dict[str, VoltageProbe] = {}
+        self.current_probes: dict[str, CurrentProbe] = {}
+        self.simulation: dict[str, Any] = {}
+        self._undo: list[tuple[str, dict[str, Any]]] = []
+        self._redo: list[tuple[str, dict[str, Any]]] = []
+        self._listeners: list[Callable[[], None]] = []
+        self._wire_counter = 0
+        self.last_change = "structure"   # "live" = interactive param tweak: views update in place, no rebuild
+
+    # ------------------------------------------------------------ listeners
+    def add_listener(self, fn: Callable[[], None]) -> None:
+        self._listeners.append(fn)
+
+    def _notify(self, live: bool = False) -> None:
+        self.last_change = "live" if live else "structure"
+        for fn in list(self._listeners):
+            fn()
+
+    # ------------------------------------------------------------- snapshot
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "components": [c.to_dict() for c in self.components.values()],
+            "wires": [w.to_dict() for w in self.wires.values()],
+            "probes": [p.to_dict() for p in self.probes.values()],
+            "current_probes": [p.to_dict() for p in self.current_probes.values()],
+            "simulation": dict(self.simulation),
+            "wire_counter": self._wire_counter,
+        }
+
+    def load_dict(self, d: dict[str, Any]) -> None:
+        components = [ComponentInstance.from_dict(c) for c in d.get("components", [])]
+        wires = [WireSegment.from_dict(w) for w in d.get("wires", [])]
+        probes = [VoltageProbe.from_dict(p) for p in d.get("probes", [])]
+        currents = [CurrentProbe.from_dict(p) for p in d.get("current_probes", [])]
+        simulation = _simulation_settings(d.get("simulation", {}))
+        known_refs = {c.ref for c in components}
+        if any(p.component_ref not in known_refs for p in currents):
+            raise ValueError("current probe references a missing component")
+        kinds = {c.ref: c.kind for c in components}
+        if any(kinds[p.component_ref] not in (ComponentKind.RESISTOR, ComponentKind.V_SOURCE,
+                                             ComponentKind.LED, ComponentKind.INDUCTOR) for p in currents):
+            raise ValueError("unsupported current probe component")
+        labels = [p.label for p in [*probes, *currents]]
+        if len(set(labels)) != len(labels):
+            raise ValueError("duplicate probe label")
+        for records, key in ((components, "ref"), (wires, "wire_id"), (probes, "probe_id"), (currents, "probe_id")):
+            ids = [getattr(item, key) for item in records]
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"duplicate {key} in project")
+        wire_counter = max(int(d.get("wire_counter", 0)),
+                           max((int(w.wire_id[1:]) for w in wires if w.wire_id[1:].isdigit()), default=0))
+        self.components = {c.ref: c for c in components}
+        self.wires = {w.wire_id: w for w in wires}
+        self.probes = {p.probe_id: p for p in probes}
+        self.current_probes = {p.probe_id: p for p in currents}
+        self.simulation = simulation
+        self._wire_counter = wire_counter
+
+    def set_simulation(self, **settings):
+        updated = _simulation_settings({**self.simulation, **settings})
+        if updated != self.simulation:
+            self._push("capture settings")
+            self.simulation = updated
+            self._notify()
+
+    def _push(self, label: str) -> None:
+        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        del self._undo[:-_MAX_UNDO]
+        self._redo.clear()
+
+    # ------------------------------------------------------------ undo/redo
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> bool:
+        if not self._undo:
+            return False
+        label, snap = self._undo.pop()
+        self._redo.append((label, copy.deepcopy(self.to_dict())))
+        self.load_dict(snap)
+        self._notify()
+        return True
+
+    def redo(self) -> bool:
+        if not self._redo:
+            return False
+        label, snap = self._redo.pop()
+        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        self.load_dict(snap)
+        self._notify()
+        return True
+
+    def clear_history(self) -> None:
+        self._undo.clear()
+        self._redo.clear()
+
+    def clear(self) -> None:
+        self.load_dict({})
+        self.clear_history()
+        self._notify()
+
+    # ------------------------------------------------------------ components
+    def next_ref(self, kind: ComponentKind) -> str:
+        prefix = SPECS[kind].prefix
+        n = 1
+        while f"{prefix}{n}" in self.components:
+            n += 1
+        return f"{prefix}{n}"
+
+    def add_component(self, kind: ComponentKind, grid_pos: Point, rotation_deg: int = 0,
+                      params: dict[str, Any] | None = None, ref: str | None = None) -> str:
+        ref = ref or self.next_ref(kind)
+        if ref in self.components:
+            raise ValueError(f"duplicate reference {ref}")
+        comp = create_component(kind, ref, grid_pos, rotation_deg, params)
+        self._push(f"place {ref}")
+        self.components[ref] = comp
+        self._notify()
+        return ref
+
+    def move_components(self, moves: dict[str, Point], drag_wires: bool = True) -> None:
+        """Move parts to new origins. Wire endpoints sitting on a moved pin follow it."""
+        moves = {r: p for r, p in moves.items() if r in self.components and p != self.components[r].grid_pos}
+        if not moves:
+            return
+        self._push("move")
+        remap: dict[Point, Point] = {}
+        for ref, new_pos in moves.items():
+            comp = self.components[ref]
+            old_pins = comp.world_pins()
+            comp.grid_pos = new_pos
+            for name, new_pt in comp.world_pins().items():
+                remap[old_pins[name]] = new_pt
+        if drag_wires:
+            for w in self.wires.values():
+                w.start = remap.get(w.start, w.start)
+                w.end = remap.get(w.end, w.end)
+        self._notify()
+
+    def move_component(self, ref: str, grid_pos: Point) -> None:
+        self.move_components({ref: grid_pos})
+
+    def rotate_component(self, ref: str, delta_deg: int = 90) -> None:
+        comp = self.components[ref]
+        self._push(f"rotate {ref}")
+        old_pins = comp.world_pins()
+        comp.rotation_deg = (comp.rotation_deg + delta_deg) % 360
+        new_pins = comp.world_pins()
+        for w in self.wires.values():  # keep attached wires connected
+            for name, old in old_pins.items():
+                if w.start == old:
+                    w.start = new_pins[name]
+                if w.end == old:
+                    w.end = new_pins[name]
+        self._notify()
+
+    def remove_component(self, ref: str) -> None:
+        if ref not in self.components:
+            return
+        self._push(f"delete {ref}")
+        del self.components[ref]
+        self.current_probes = {k: p for k, p in self.current_probes.items() if p.component_ref != ref}
+        self._notify()
+
+    def set_param(self, ref: str, name: str, value: Any, record: bool = True) -> None:
+        comp = self.components[ref]
+        spec = next(p for p in SPECS[comp.kind].params if p.name == name)
+        clean = validate_param(spec, value)
+        if comp.params.get(name) == clean:
+            return
+        if record:
+            self._push(f"set {ref}.{name}")
+        comp.params[name] = clean
+        self._notify(live=not record)
+
+    # ----------------------------------------------------------------- wires
+    def _new_wire_id(self) -> str:
+        self._wire_counter += 1
+        return f"W{self._wire_counter}"
+
+    def add_wire(self, start: Point, end: Point) -> str | None:
+        return (self.add_wire_path([start, end]) or [None])[0]
+
+    def add_wire_path(self, points: list[Point]) -> list[str]:
+        """Add a poly-line as consecutive segments in one undo step; zero-length and duplicates are skipped."""
+        segs = [(a, b) for a, b in zip(points, points[1:]) if a != b]
+        existing = {(w.start, w.end) for w in self.wires.values()} | {(w.end, w.start) for w in self.wires.values()}
+        segs = [s for s in segs if s not in existing]
+        if not segs:
+            return []
+        self._push("wire")
+        ids = []
+        for a, b in segs:
+            wid = self._new_wire_id()
+            self.wires[wid] = WireSegment(wid, a, b)
+            ids.append(wid)
+        self._notify()
+        return ids
+
+    def remove_wire(self, wire_id: str) -> None:
+        if wire_id in self.wires:
+            self._push(f"delete {wire_id}")
+            del self.wires[wire_id]
+            self._notify()
+
+    # ---------------------------------------------------------------- probes
+    def add_probe(self, grid_pos: Point, label: str | None = None, reference: Point | None = None) -> str:
+        n = 1
+        while f"P{n}" in self.probes:
+            n += 1
+        pid = f"P{n}"
+        if (label or pid) in {p.label for p in [*self.probes.values(), *self.current_probes.values()]}:
+            raise ValueError("duplicate probe label")
+        self._push(f"probe {pid}")
+        self.probes[pid] = VoltageProbe(pid, label or pid, grid_pos, reference)
+        self._notify()
+        return pid
+
+    def add_current_probe(self, component_ref: str, label: str | None = None, direction: int = 1) -> str:
+        component = self.components[component_ref]
+        if component.kind not in (ComponentKind.RESISTOR, ComponentKind.V_SOURCE, ComponentKind.LED, ComponentKind.INDUCTOR):
+            raise ValueError("current probes support resistors, voltage sources, LEDs and inductors")
+        n = 1
+        while f"IP{n}" in self.current_probes:
+            n += 1
+        pid = f"IP{n}"
+        name = label or f"I({component_ref})"
+        if name in {p.label for p in [*self.probes.values(), *self.current_probes.values()]}:
+            raise ValueError("duplicate probe label")
+        probe = CurrentProbe(pid, name, component_ref, direction)
+        self._push(f"current probe {pid}")
+        self.current_probes[pid] = probe
+        self._notify()
+        return pid
+
+    def remove_probe(self, probe_id: str) -> None:
+        if probe_id in self.probes:
+            self._push(f"delete {probe_id}")
+            del self.probes[probe_id]
+            self._notify()
+
+    def remove_current_probe(self, probe_id: str) -> None:
+        if probe_id in self.current_probes:
+            self._push(f"delete {probe_id}")
+            del self.current_probes[probe_id]
+            self._notify()
+
+    def rotate_point(self, p: Point, deg: int) -> Point:  # convenience for UI previews
+        return rotate_point(p, deg)

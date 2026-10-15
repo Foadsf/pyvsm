@@ -1,0 +1,6 @@
+wheel source assets:
+pyvsm/backends/examples/atmega328p_gpio.S True
+pyvsm/backends/examples/pic18f452_gpio.asm True
+pyvsm/ui/target_dialog.py True
+pyvsm/ui/firmware_dialog.py True
+measurement: no native DLL/deb bundled; verdict PASS

@@ -1,0 +1,77 @@
+# PyVSM 0.1 - VSM circuit-simulation MVP
+
+This is the working application. The older `pyvsm.py`, `pyvsm_studio_ux.py` and `vsm_floss_backend.py` scripts remain historical demonstrations. Start the package, not those scripts.
+
+The scope is circuit simulation and schematic capture. PCB design, routing, footprints and fabrication are excluded.
+
+## Run
+
+Windows PowerShell, from this folder:
+
+```powershell
+python -m pip install -e .
+python -m pyvsm
+```
+
+`python -m pyvsm project.json` opens a saved schematic. `python -m pyvsm --check-backends` reports actual ngspice availability. The `python main.py` launcher in the companion [pyvsm-workbench](https://github.com/Foadsf/pyvsm-workbench) repository (developed locally as OpenVSM) opens this same application; `--prototype` explicitly selects the historical demonstration.
+
+## What works
+
+- Proteus-style workspace: light toolbars, pale dotted sheet, blue symbols, searchable DEVICES and overview, vertical modes and bottom Run/Pause/Step/Stop.
+- Place, move, rotate, delete and wire components; undo/redo; pan/zoom; human-readable JSON projects and SPICE export.
+- Resistors, capacitors, inductors, sources, diode, LED, switch, potentiometer, NPN and approximate behavioral op-amp.
+- Connectivity and electrical checks; real ngspice DC/transient results; voltage-colored wires, current-driven LEDs and probes; graph with primary/reference cursors and delta measurements.
+- Interactive switch/potentiometer edits. Linear capacitor/inductor state is carried across slices; structural edits reset the run.
+- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action. Demos contains ready-to-run firmware + LED circuits for the first three; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
+- Four-channel virtual oscilloscope part (OSCILLOSCOPE, inputs A-D against ground): Run opens a DSO window with V/div, position, DC/AC/GND/OFF coupling per channel, timebase, horizontal position, Auto Setup and Vpp/mean/frequency readouts of the captured nets.
+- Capture timeline: after a batch capture, drag the timeline or press **Animate** to replay wire colours, LED glow and probe readouts on the schematic (real time for captures of 1 s or more).
+- **Demos > PDF: ...** holds six circuits adapted from three tutorial PDFs (exp-6, PROTEUS-d, vsmtut; not included in this repository); see `docs/PDF_MWE_ADAPTATIONS.md` for what follows the source and what was chosen.
+- Firmware menu: PIC12F629 analog circuit transient workbench and AVR/PIC18 standalone firmware debugger workbench. These run real binaries; they describe their measured scope explicitly.
+
+Choose **Demos > PIC12F629 firmware + LED** (or either other target), then **Run / F12**. Double-click U1 to load another HEX. The bundled `pyvsm/mcu/examples` directory also contains inverted-firmware and input-low projects, with editable firmware sources. Edit a wire or firmware and Run again; the graph and LED come from the revised schematic. The separate MCU placeholder remains explicitly static.
+
+Captures support one real MCU per schematic. PIC12 executes in native XSPICE; AVR/PIC18 use persistent native CPUs and sampled GPIO feedback to ngspice, normally at 1 ms intervals. Shorter steps are available through the Python API and headless CLI. Pause and instruction Step are disabled during MCU captures. These GPIO circuits do not establish universal peripheral support or cycle-exact coupling.
+
+Headless example, in Windows PowerShell from this directory:
+
+```powershell
+python -m pyvsm pyvsm/mcu/examples/PIC12F629/high.json --simulate --duration .01 --output capture.json
+```
+
+## Native backends
+
+The analog runtime uses ngspice, never the test fallback. It discovers Qucs-S and common installations; set `NGSPICE_EXE` or `NGSPICE_LIBRARY_PATH` for another location. If none is usable, the UI stays in edit-only mode and explains setup.
+
+PIC12F629 uses the existing external PIC14 XSPICE runtime and pin model. Override `PIC14_COSIM_DLL` and `PIC14_PIN_MODEL` if needed. The editable schematic supplies its actual power and GPIO nets; the bundled example uses 3 V / 4 MHz. The older dedicated testbench remains fixed at those values. Real analog waveforms and PC/cycle GPIO events are shown; this is batch transient capture.
+
+ATmega328P schematic capture uses a libsimavr bridge; its separate debugger workbench uses simavr/AVR GDB. PIC18F452 and PIC16F84A use gpsim (gpsim has no separate 16F84A model, so the PIC16F84A part runs gpsim's `p16f84` core). On this Windows host the Linux simulators run through WSL Ubuntu, with local staged libraries. Missing dependencies produce an error. See `docs/SCHEMATIC_ACCEPTANCE.md`, `docs/AVR_COUPLING.md` and `docs/PIC18_COUPLING.md` for the integration envelope; `docs/MCU_BACKENDS.md` records the earlier standalone benches.
+
+For a Windows host with an existing Ubuntu WSL distribution, stage official packages without changing its system installation:
+
+```powershell
+powershell -File scripts/setup-backends.ps1
+```
+
+This downloads Ubuntu packages into ignored `_local/backends`; AVR GDB/compiler remain external dependencies. The PIC14 runtime is external and is not redistributed here. Redistribution licenses for that local runtime are NOT STATED; the package contains no copied native DLL.
+
+## Check
+
+Strict Windows acceptance with native MCU integration enabled:
+
+```powershell
+powershell -File scripts/accept.ps1
+```
+
+This selects a writable local temporary directory and disables the analog test fallback. Native backends must be installed for full acceptance; individual reports distinguish unavailable dependencies from passing tests. Evidence is in `docs/ENGINE_AUDIT.md`, `docs/UI_ACCEPTANCE.md`, `docs/FIRMWARE_ACCEPTANCE.md`, `docs/MCU_BACKENDS.md` and `docs/FINAL_ACCEPTANCE.md`.
+
+Proteus tutorials informed the interaction and layout. Pixel-identical Proteus appearance, proprietary project import, universal MCU support, every nonlinear model's state across slices and physical hardware accuracy are not verified.
+
+## License
+
+Copyright (C) 2026 Foad S. Farimani.
+
+PyVSM is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+Device models are read at run time from your own Qucs-S, KiCad/ngspice, gpsim and simavr installations and are not redistributed here; their own licences apply. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists the third-party code and runtime pieces in the repository (simavr-derived bridge, AVR-LibC startup code in the AVR example images).
+
+Proteus and VSM are trademarks of Labcenter Electronics Ltd. PyVSM is an independent project, not affiliated with or endorsed by Labcenter, and it does not contain Labcenter software, libraries or documentation.

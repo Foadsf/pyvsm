@@ -1,0 +1,282 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "1"
+      }
+    },
+    {
+      "ref": "V2",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        22,
+        6
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "12"
+      }
+    },
+    {
+      "ref": "U1",
+      "kind": "OPAMP",
+      "grid_pos": [
+        16,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        10,
+        15
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "10k"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        16,
+        14
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "10k"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        10,
+        19
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        8
+      ],
+      "end": [
+        14,
+        8
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        14,
+        8
+      ],
+      "end": [
+        14,
+        9
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        14,
+        11
+      ],
+      "end": [
+        10,
+        11
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        10,
+        11
+      ],
+      "end": [
+        10,
+        13
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        12,
+        11
+      ],
+      "end": [
+        12,
+        14
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        12,
+        14
+      ],
+      "end": [
+        14,
+        14
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        18,
+        14
+      ],
+      "end": [
+        18,
+        10
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        16,
+        8
+      ],
+      "end": [
+        16,
+        4
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        16,
+        4
+      ],
+      "end": [
+        22,
+        4
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        10,
+        17
+      ],
+      "end": [
+        10,
+        19
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        4,
+        12
+      ],
+      "end": [
+        4,
+        19
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        4,
+        19
+      ],
+      "end": [
+        10,
+        19
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        16,
+        12
+      ],
+      "end": [
+        20,
+        12
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        20,
+        12
+      ],
+      "end": [
+        20,
+        19
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        20,
+        19
+      ],
+      "end": [
+        10,
+        19
+      ]
+    },
+    {
+      "wire_id": "W16",
+      "start": [
+        22,
+        8
+      ],
+      "end": [
+        22,
+        19
+      ]
+    },
+    {
+      "wire_id": "W17",
+      "start": [
+        22,
+        19
+      ],
+      "end": [
+        20,
+        19
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "VIN",
+      "grid_pos": [
+        8,
+        8
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "VOUT",
+      "grid_pos": [
+        18,
+        13
+      ]
+    }
+  ],
+  "wire_counter": 17
+}

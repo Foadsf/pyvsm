@@ -1,0 +1,96 @@
+"""Graphics view: wheel zoom at cursor, middle-drag pan, F5/F6/F7/F8 helpers."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QGraphicsView
+
+from .graphics_items import ComponentItem
+from ..model.types import ComponentKind
+
+
+class CircuitView(QGraphicsView):
+    viewport_changed = Signal()
+    cursor_moved = Signal(object)
+    ZOOM_STEP = 1.25
+
+    def __init__(self, scene) -> None:
+        super().__init__(scene)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        self.setMouseTracking(True)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        self.setDragMode(QGraphicsView.RubberBandDrag)
+        self._panning = False
+        self._pan_last = QPoint()
+        self.centerOn(240, 160)
+        self.horizontalScrollBar().valueChanged.connect(self.viewport_changed)
+        self.verticalScrollBar().valueChanged.connect(self.viewport_changed)
+
+    def zoom(self, factor: float) -> None:
+        current = self.transform().m11()
+        if 0.15 < current * factor < 6.0:
+            self.scale(factor, factor)
+            self.viewport_changed.emit()
+
+    def zoom_in(self) -> None:
+        self.zoom(self.ZOOM_STEP)
+
+    def zoom_out(self) -> None:
+        self.zoom(1 / self.ZOOM_STEP)
+
+    def fit_all(self) -> None:
+        rect = self.scene().itemsBoundingRect()
+        if rect.isNull():
+            self.resetTransform()
+            self.centerOn(240, 160)
+            return
+        self.fitInView(rect.adjusted(-60, -60, 60, 60), Qt.KeepAspectRatio)
+        if self.transform().m11() > 1.8:
+            self.scale(1.8 / self.transform().m11(), 1.8 / self.transform().m11())
+        self.viewport_changed.emit()
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        self.viewport_changed.emit()
+
+    def center_on_cursor(self) -> None:
+        self.centerOn(self.mapToScene(self.mapFromGlobal(self.cursor().pos())))
+
+    def wheelEvent(self, ev) -> None:
+        item = self.itemAt(ev.position().toPoint())
+        if isinstance(item, ComponentItem) and item.comp.kind == ComponentKind.POTENTIOMETER:
+            super().wheelEvent(ev)       # pot handles the wheel itself
+            return
+        self.zoom(self.ZOOM_STEP if ev.angleDelta().y() > 0 else 1 / self.ZOOM_STEP)
+
+    def mousePressEvent(self, ev) -> None:
+        if ev.button() == Qt.MiddleButton:
+            self._panning = True
+            self._pan_last = ev.position().toPoint()
+            self.setCursor(Qt.ClosedHandCursor)
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        self.cursor_moved.emit(self.mapToScene(ev.position().toPoint()))
+        if self._panning:
+            pos = ev.position().toPoint()
+            delta = pos - self._pan_last
+            self._pan_last = pos
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() == Qt.MiddleButton and self._panning:
+            self._panning = False
+            self.setCursor(Qt.ArrowCursor)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)

@@ -1,0 +1,225 @@
+{
+  "backend": "libsimavr + libngspice, sampled GPIO feedback",
+  "metadata": {
+    "firmware_sha256": "e7d0aa0a5ebce98f163e1068456cf520dbae5eacd3949fd5fed5f9e9908046cd",
+    "coupling_step_s": 0.001,
+    "clock_hz": 16000000,
+    "supply_v": 5.0,
+    "scope": "GPIO input/output feedback at capture intervals; not cycle-exact SPICE lockstep"
+  },
+  "time_s": [
+    0.0010000625,
+    0.0020000625,
+    0.0030000625,
+    0.0040000625
+  ],
+  "node_voltages": {
+    "n2": [
+      2.4309666884388923,
+      2.4309666884388923,
+      2.4309666884388923,
+      2.4309666884388923
+    ],
+    "led1_mid": [
+      2.4309666884388923,
+      2.4309666884388923,
+      2.4309666884388923,
+      2.4309666884388923
+    ],
+    "n1": [
+      5.0,
+      5.0,
+      5.0,
+      5.0
+    ],
+    "n25": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n24": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n23": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n22": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n21": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n20": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n19": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n18": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n17": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n16": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n15": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n14": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n13": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n12": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n11": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n10": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n9": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n8": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n7": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n6": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n5": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "n4": [
+      4.999500049995,
+      4.999500049995,
+      4.999500049995,
+      4.999500049995
+    ],
+    "n3": [
+      4.26330079473783,
+      4.26330079473783,
+      4.26330079473783,
+      4.26330079473783
+    ]
+  },
+  "branch_currents": {
+    "i(v1)": [
+      -4.999500049993055e-07,
+      -4.999500049993055e-07,
+      -4.999500049993055e-07,
+      -4.999500049993055e-07
+    ],
+    "i(vsense_led1)": [
+      0.007366565722542098,
+      0.007366565722542098,
+      0.007366565722542098,
+      0.007366565722542098
+    ]
+  },
+  "pin_to_node": {
+    "U1.VCC": "n1",
+    "U1.GND": "0",
+    "U1.PB0": "n3",
+    "U1.PB1": "n4",
+    "U1.PB2": "n5",
+    "U1.PB3": "n6",
+    "U1.PB4": "n7",
+    "U1.PB5": "n8",
+    "U1.PB6": "n9",
+    "U1.PB7": "n10",
+    "U1.PC0": "n11",
+    "U1.PC1": "n12",
+    "U1.PC2": "n13",
+    "U1.PC3": "n14",
+    "U1.PC4": "n15",
+    "U1.PC5": "n16",
+    "U1.PC6": "n17",
+    "U1.PD0": "n18",
+    "U1.PD1": "n19",
+    "U1.PD2": "n20",
+    "U1.PD3": "n21",
+    "U1.PD4": "n22",
+    "U1.PD5": "n23",
+    "U1.PD6": "n24",
+    "U1.PD7": "n25",
+    "V1.+": "n1",
+    "V1.-": "0",
+    "GND1.G": "0",
+    "LED1.A": "n3",
+    "LED1.K": "n2",
+    "R1.A": "0",
+    "R1.B": "n2",
+    "R2.A": "n1",
+    "R2.B": "n4"
+  },
+  "cpu_trace": "t=0.0010000625 cycles=16001 pc=136 pins={'PB0': Drive(level=1, pullup=False), 'PB1': Drive(level=None, pullup=False), 'PB2': Drive(level=None, pullup=False), 'PB3': Drive(level=None, pullup=False), 'PB4': Drive(level=None, pullup=False), 'PB5': Drive(level=None, pullup=False), 'PB6': Drive(level=None, pullup=False), 'PB7': Drive(level=None, pullup=False), 'PC0': Drive(level=None, pullup=False), 'PC1': Drive(level=None, pullup=False), 'PC2': Drive(level=None, pullup=False), 'PC3': Drive(level=None, pullup=False), 'PC4': Drive(level=None, pullup=False), 'PC5': Drive(level=None, pullup=False), 'PC6': Drive(level=None, pullup=False), 'PD0': Drive(level=None, pullup=False), 'PD1': Drive(level=None, pullup=False), 'PD2': Drive(level=None, pullup=False), 'PD3': Drive(level=None, pullup=False), 'PD4': Drive(level=None, pullup=False), 'PD5': Drive(level=None, pullup=False), 'PD6': Drive(level=None, pullup=False), 'PD7': Drive(level=None, pullup=False)}\nt=0.0020000625 cycles=32001 pc=132 pins={'PB0': Drive(level=1, pullup=False), 'PB1': Drive(level=None, pullup=False), 'PB2': Drive(level=None, pullup=False), 'PB3': Drive(level=None, pullup=False), 'PB4': Drive(level=None, pullup=False), 'PB5': Drive(level=None, pullup=False), 'PB6': Drive(level=None, pullup=False), 'PB7': Drive(level=None, pullup=False), 'PC0': Drive(level=None, pullup=False), 'PC1': Drive(level=None, pullup=False), 'PC2': Drive(level=None, pullup=False), 'PC3': Drive(level=None, pullup=False), 'PC4': Drive(level=None, pullup=False), 'PC5': Drive(level=None, pullup=False), 'PC6': Drive(level=None, pullup=False), 'PD0': Drive(level=None, pullup=False), 'PD1': Drive(level=None, pullup=False), 'PD2': Drive(level=None, pullup=False), 'PD3': Drive(level=None, pullup=False), 'PD4': Drive(level=None, pullup=False), 'PD5': Drive(level=None, pullup=False), 'PD6': Drive(level=None, pullup=False), 'PD7': Drive(level=None, pullup=False)}\nt=0.0030000625 cycles=48001 pc=138 pins={'PB0': Drive(level=1, pullup=False), 'PB1': Drive(level=None, pullup=False), 'PB2': Drive(level=None, pullup=False), 'PB3': Drive(level=None, pullup=False), 'PB4': Drive(level=None, pullup=False), 'PB5': Drive(level=None, pullup=False), 'PB6': Drive(level=None, pullup=False), 'PB7': Drive(level=None, pullup=False), 'PC0': Drive(level=None, pullup=False), 'PC1': Drive(level=None, pullup=False), 'PC2': Drive(level=None, pullup=False), 'PC3': Drive(level=None, pullup=False), 'PC4': Drive(level=None, pullup=False), 'PC5': Drive(level=None, pullup=False), 'PC6': Drive(level=None, pullup=False), 'PD0': Drive(level=None, pullup=False), 'PD1': Drive(level=None, pullup=False), 'PD2': Drive(level=None, pullup=False), 'PD3': Drive(level=None, pullup=False), 'PD4': Drive(level=None, pullup=False), 'PD5': Drive(level=None, pullup=False), 'PD6': Drive(level=None, pullup=False), 'PD7': Drive(level=None, pullup=False)}\nt=0.0040000625 cycles=64001 pc=136 pins={'PB0': Drive(level=1, pullup=False), 'PB1': Drive(level=None, pullup=False), 'PB2': Drive(level=None, pullup=False), 'PB3': Drive(level=None, pullup=False), 'PB4': Drive(level=None, pullup=False), 'PB5': Drive(level=None, pullup=False), 'PB6': Drive(level=None, pullup=False), 'PB7': Drive(level=None, pullup=False), 'PC0': Drive(level=None, pullup=False), 'PC1': Drive(level=None, pullup=False), 'PC2': Drive(level=None, pullup=False), 'PC3': Drive(level=None, pullup=False), 'PC4': Drive(level=None, pullup=False), 'PC5': Drive(level=None, pullup=False), 'PC6': Drive(level=None, pullup=False), 'PD0': Drive(level=None, pullup=False), 'PD1': Drive(level=None, pullup=False), 'PD2': Drive(level=None, pullup=False), 'PD3': Drive(level=None, pullup=False), 'PD4': Drive(level=None, pullup=False), 'PD5': Drive(level=None, pullup=False), 'PD6': Drive(level=None, pullup=False), 'PD7': Drive(level=None, pullup=False)}\n"
+}

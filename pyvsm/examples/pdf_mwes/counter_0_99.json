@@ -1,0 +1,881 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "VCC",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        26
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5",
+        "waveform": "DC",
+        "offset": "0",
+        "amplitude": "1",
+        "frequency": "1k",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "CLK",
+      "kind": "DCLOCK",
+      "grid_pos": [
+        20,
+        31
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "frequency": "10",
+        "high": "5"
+      }
+    },
+    {
+      "ref": "U1_B",
+      "kind": "CD4518",
+      "grid_pos": [
+        30,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "U1_A",
+      "kind": "CD4518",
+      "grid_pos": [
+        30,
+        34
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "U4",
+      "kind": "SN7448",
+      "grid_pos": [
+        46,
+        13
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "U2",
+      "kind": "SN7448",
+      "grid_pos": [
+        46,
+        37
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "DS1",
+      "kind": "SEVEN_SEG",
+      "grid_pos": [
+        58,
+        13
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "DS2",
+      "kind": "SEVEN_SEG",
+      "grid_pos": [
+        76,
+        13
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        16,
+        40
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        8,
+        46
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "Q1",
+      "kind": "NPN",
+      "grid_pos": [
+        14,
+        46
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        4,
+        30
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND2",
+      "kind": "GND",
+      "grid_pos": [
+        24,
+        15
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND3",
+      "kind": "GND",
+      "grid_pos": [
+        24,
+        39
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND4",
+      "kind": "GND",
+      "grid_pos": [
+        16,
+        50
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND5",
+      "kind": "GND",
+      "grid_pos": [
+        58,
+        24
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND6",
+      "kind": "GND",
+      "grid_pos": [
+        76,
+        24
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        24
+      ],
+      "end": [
+        4,
+        22
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        22
+      ],
+      "end": [
+        22,
+        22
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        26,
+        9
+      ],
+      "end": [
+        22,
+        9
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        22,
+        9
+      ],
+      "end": [
+        22,
+        22
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        16,
+        38
+      ],
+      "end": [
+        16,
+        22
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        16,
+        33
+      ],
+      "end": [
+        26,
+        33
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        4,
+        28
+      ],
+      "end": [
+        4,
+        30
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        26,
+        13
+      ],
+      "end": [
+        24,
+        13
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        24,
+        13
+      ],
+      "end": [
+        24,
+        15
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        26,
+        37
+      ],
+      "end": [
+        24,
+        37
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        24,
+        37
+      ],
+      "end": [
+        24,
+        39
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        22,
+        31
+      ],
+      "end": [
+        26,
+        31
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        38,
+        37
+      ],
+      "end": [
+        38,
+        54
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        38,
+        54
+      ],
+      "end": [
+        6,
+        54
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        6,
+        54
+      ],
+      "end": [
+        6,
+        46
+      ]
+    },
+    {
+      "wire_id": "W16",
+      "start": [
+        10,
+        46
+      ],
+      "end": [
+        12,
+        46
+      ]
+    },
+    {
+      "wire_id": "W17",
+      "start": [
+        16,
+        42
+      ],
+      "end": [
+        16,
+        44
+      ]
+    },
+    {
+      "wire_id": "W18",
+      "start": [
+        16,
+        48
+      ],
+      "end": [
+        16,
+        50
+      ]
+    },
+    {
+      "wire_id": "W19",
+      "start": [
+        16,
+        42
+      ],
+      "end": [
+        2,
+        42
+      ]
+    },
+    {
+      "wire_id": "W20",
+      "start": [
+        2,
+        42
+      ],
+      "end": [
+        2,
+        7
+      ]
+    },
+    {
+      "wire_id": "W21",
+      "start": [
+        2,
+        7
+      ],
+      "end": [
+        26,
+        7
+      ]
+    },
+    {
+      "wire_id": "W22",
+      "start": [
+        58,
+        22
+      ],
+      "end": [
+        58,
+        24
+      ]
+    },
+    {
+      "wire_id": "W23",
+      "start": [
+        76,
+        22
+      ],
+      "end": [
+        76,
+        24
+      ]
+    },
+    {
+      "wire_id": "W24",
+      "start": [
+        34,
+        7
+      ],
+      "end": [
+        42,
+        7
+      ]
+    },
+    {
+      "wire_id": "W25",
+      "start": [
+        34,
+        31
+      ],
+      "end": [
+        42,
+        31
+      ]
+    },
+    {
+      "wire_id": "W26",
+      "start": [
+        34,
+        9
+      ],
+      "end": [
+        42,
+        9
+      ]
+    },
+    {
+      "wire_id": "W27",
+      "start": [
+        34,
+        33
+      ],
+      "end": [
+        42,
+        33
+      ]
+    },
+    {
+      "wire_id": "W28",
+      "start": [
+        34,
+        11
+      ],
+      "end": [
+        42,
+        11
+      ]
+    },
+    {
+      "wire_id": "W29",
+      "start": [
+        34,
+        35
+      ],
+      "end": [
+        42,
+        35
+      ]
+    },
+    {
+      "wire_id": "W30",
+      "start": [
+        34,
+        13
+      ],
+      "end": [
+        42,
+        13
+      ]
+    },
+    {
+      "wire_id": "W31",
+      "start": [
+        34,
+        37
+      ],
+      "end": [
+        42,
+        37
+      ]
+    },
+    {
+      "wire_id": "W32",
+      "start": [
+        50,
+        7
+      ],
+      "end": [
+        54,
+        7
+      ]
+    },
+    {
+      "wire_id": "W33",
+      "start": [
+        50,
+        31
+      ],
+      "end": [
+        63,
+        31
+      ]
+    },
+    {
+      "wire_id": "W34",
+      "start": [
+        63,
+        31
+      ],
+      "end": [
+        63,
+        7
+      ]
+    },
+    {
+      "wire_id": "W35",
+      "start": [
+        63,
+        7
+      ],
+      "end": [
+        72,
+        7
+      ]
+    },
+    {
+      "wire_id": "W36",
+      "start": [
+        50,
+        9
+      ],
+      "end": [
+        54,
+        9
+      ]
+    },
+    {
+      "wire_id": "W37",
+      "start": [
+        50,
+        33
+      ],
+      "end": [
+        64,
+        33
+      ]
+    },
+    {
+      "wire_id": "W38",
+      "start": [
+        64,
+        33
+      ],
+      "end": [
+        64,
+        9
+      ]
+    },
+    {
+      "wire_id": "W39",
+      "start": [
+        64,
+        9
+      ],
+      "end": [
+        72,
+        9
+      ]
+    },
+    {
+      "wire_id": "W40",
+      "start": [
+        50,
+        11
+      ],
+      "end": [
+        54,
+        11
+      ]
+    },
+    {
+      "wire_id": "W41",
+      "start": [
+        50,
+        35
+      ],
+      "end": [
+        65,
+        35
+      ]
+    },
+    {
+      "wire_id": "W42",
+      "start": [
+        65,
+        35
+      ],
+      "end": [
+        65,
+        11
+      ]
+    },
+    {
+      "wire_id": "W43",
+      "start": [
+        65,
+        11
+      ],
+      "end": [
+        72,
+        11
+      ]
+    },
+    {
+      "wire_id": "W44",
+      "start": [
+        50,
+        13
+      ],
+      "end": [
+        54,
+        13
+      ]
+    },
+    {
+      "wire_id": "W45",
+      "start": [
+        50,
+        37
+      ],
+      "end": [
+        66,
+        37
+      ]
+    },
+    {
+      "wire_id": "W46",
+      "start": [
+        66,
+        37
+      ],
+      "end": [
+        66,
+        13
+      ]
+    },
+    {
+      "wire_id": "W47",
+      "start": [
+        66,
+        13
+      ],
+      "end": [
+        72,
+        13
+      ]
+    },
+    {
+      "wire_id": "W48",
+      "start": [
+        50,
+        15
+      ],
+      "end": [
+        54,
+        15
+      ]
+    },
+    {
+      "wire_id": "W49",
+      "start": [
+        50,
+        39
+      ],
+      "end": [
+        67,
+        39
+      ]
+    },
+    {
+      "wire_id": "W50",
+      "start": [
+        67,
+        39
+      ],
+      "end": [
+        67,
+        15
+      ]
+    },
+    {
+      "wire_id": "W51",
+      "start": [
+        67,
+        15
+      ],
+      "end": [
+        72,
+        15
+      ]
+    },
+    {
+      "wire_id": "W52",
+      "start": [
+        50,
+        17
+      ],
+      "end": [
+        54,
+        17
+      ]
+    },
+    {
+      "wire_id": "W53",
+      "start": [
+        50,
+        41
+      ],
+      "end": [
+        68,
+        41
+      ]
+    },
+    {
+      "wire_id": "W54",
+      "start": [
+        68,
+        41
+      ],
+      "end": [
+        68,
+        17
+      ]
+    },
+    {
+      "wire_id": "W55",
+      "start": [
+        68,
+        17
+      ],
+      "end": [
+        72,
+        17
+      ]
+    },
+    {
+      "wire_id": "W56",
+      "start": [
+        50,
+        19
+      ],
+      "end": [
+        54,
+        19
+      ]
+    },
+    {
+      "wire_id": "W57",
+      "start": [
+        50,
+        43
+      ],
+      "end": [
+        69,
+        43
+      ]
+    },
+    {
+      "wire_id": "W58",
+      "start": [
+        69,
+        43
+      ],
+      "end": [
+        69,
+        19
+      ]
+    },
+    {
+      "wire_id": "W59",
+      "start": [
+        69,
+        19
+      ],
+      "end": [
+        72,
+        19
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "CLK",
+      "grid_pos": [
+        24,
+        31
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "UNITS_Q3",
+      "grid_pos": [
+        36,
+        37
+      ]
+    },
+    {
+      "probe_id": "P3",
+      "label": "CARRY",
+      "grid_pos": [
+        2,
+        20
+      ]
+    }
+  ],
+  "current_probes": [],
+  "simulation": {
+    "duration_s": 10.5,
+    "max_step_s": 0.01,
+    "uic": false
+  },
+  "wire_counter": 59
+}

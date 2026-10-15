@@ -1,0 +1,26 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+RC_CORPUS engine=ngspice-cli expected=0.632120559 measured=0.632120406 wrong_cap=0.0951625368 control=REJECTED
+.RL engine=ngspice-cli expected=0.00316060279 measured=0.00316068346 seam_difference=1.51621755e-07
+.RC_PARAM engine=ngspice-cli before=1.9674132 after=1.19327026 expected_after=1.19329642
+...INVALID_DECK engine=ngspice-cli control=REJECTED detail=ngspice exited 1:
+ngspice exited 1:
+
+Note: No compatibility mode selected!
+
+
+Circuit: * control
+
+warning, can't find model 'nonsense' from line
+    r1 in 0 nonsense
+Error on line 3 or its substitute:
+  r1 in 0 nonsense
+  unknown parameter (nonsense) 
+    Simulation interrupted due to error!
+
+Error: incomplete or empty netlist
+       or no ".plot", ".print", or ".fourier" lines in batch mode;
+no simulations run!
+
+.BJT_GRAPH engine=ngspice-cli saturated_collector=0.0738734934 off_collector=4.99999999
+..................................................................
+72 passed in 21.63s

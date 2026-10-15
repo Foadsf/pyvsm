@@ -1,0 +1,22 @@
+"""Engine selection. Preference: in-process libngspice, then `ngspice -b`."""
+
+from __future__ import annotations
+
+from .base import EngineStatus, SimulationEngine, SimulationError, SimulationResult
+from .coordinator import SimulationCoordinator
+from .ngspice_cli import CliNgspiceEngine
+from .ngspice_lib import LibNgspiceEngine
+
+
+def available_engines() -> list[SimulationEngine]:
+    return [e for e in (LibNgspiceEngine(), CliNgspiceEngine()) if e.is_available()]
+
+
+def best_engine() -> SimulationEngine | None:
+    found = available_engines()
+    return found[0] if found else None
+
+
+__all__ = ["EngineStatus", "SimulationEngine", "SimulationError", "SimulationResult",
+           "SimulationCoordinator", "CliNgspiceEngine", "LibNgspiceEngine", "available_engines",
+           "best_engine"]

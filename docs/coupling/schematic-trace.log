@@ -1,0 +1,24 @@
+============================= test session starts =============================
+platform win32 -- Python 3.13.11, pytest-9.0.2, pluggy-1.5.0 -- %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+cachedir: .pytest_cache
+rootdir: %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica
+configfile: pyproject.toml
+plugins: anyio-4.12.1, Faker-40.15.0
+collecting ... collected 12 items
+
+tests/test_schematic_coupling.py::test_actual_schematic_firmware_input_and_wire_controls[PIC12F629] SCHEMATIC PIC12F629 LED=0.00287473642941 A changed_HEX=-2.56706170106e-97 A input_LOW=-1.72209973661e-93 A wire_OPEN=-6.2634678239e-40 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+PASSED
+tests/test_schematic_coupling.py::test_actual_schematic_firmware_input_and_wire_controls[ATMEGA328P] SCHEMATIC ATMEGA328P LED=0.00736656572254 A changed_HEX=-3.80310263499e-38 A input_LOW=-3.80310263499e-38 A wire_OPEN=-1.19395084652e-33 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+PASSED
+tests/test_schematic_coupling.py::test_actual_schematic_firmware_input_and_wire_controls[PIC18F452] SCHEMATIC PIC18F452 LED=0.00736656572254 A changed_HEX=-3.80310263499e-38 A input_LOW=-3.80310263499e-38 A wire_OPEN=-1.19395084652e-33 A
+CONTROLS same LED-high checker rejected changed HEX and changed wire; native input LOW also turns LED off
+PASSED
+tests/test_schematic_coupling.py::test_invalid_supply_missing_firmware_and_cancellation PASSED
+tests/test_schematic_ui.py::test_editable_symbols_and_clock_validation[PIC12F629-8-4e6] PASSED
+tests/test_schematic_ui.py::test_editable_symbols_and_clock_validation[ATMEGA328P-25-16e6] PASSED
+tests/test_schematic_ui.py::test_editable_symbols_and_clock_validation[PIC18F452-35-4e6] PASSED
+tests/test_schematic_ui.py::test_hex_browse_and_relative_project_roundtrip PASSED
+tests/test_schematic_ui.py::test_worker_snapshot_and_stop_event PASSED
+tests/test_schematic_ui.py::test_real_pic12_viewport_run_and_invalid_firmware 

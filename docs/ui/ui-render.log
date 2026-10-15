@@ -1,0 +1,4 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+starter screenshot: 1400 900 components 4
+engine: ngspice-cli state: paused samples: 990 voltage: 1.295908769174584
+cursor: Primary t=24 ms   |   Reference t=8 ms   |   Δt=16 ms   |   VC: 1.07 V / 384 mV ΔV=682 mV   |   VIN: 5 V / 5 V ΔV=0 V

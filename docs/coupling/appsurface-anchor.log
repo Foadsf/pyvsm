@@ -1,0 +1,6 @@
+[COULD NOT TELL] driver written to docs\coupling\surfaces\ngspice_circuit_surface.py, but its own selftest exited 3 -- the artifact exists and is NOT proven to work
+  driver: docs\coupling\surfaces\ngspice_circuit_surface.py
+  fabric: {"fabric": "cli", "evidence": "given with --fabric"}
+  kept_hand_written: False
+  harvest: {"options": 13, "exit_map": {}, "exit_source": "", "json_flags": [], "subcommands": 0, "landmark": {"args": ["--version"], "expect": "******", "line": "******"}}
+  selftest: {"exit_code": 3, "detail": "[COULD NOT TELL] surfacekit.py not found beside this driver or via $SURFACEKIT_HOME\n"}

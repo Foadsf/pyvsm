@@ -1,0 +1,10 @@
+F...........................................................             [100%]
+================================== FAILURES ===================================
+__________ test_all_palette_parts_including_native_mcus_instantiate ___________
+tests\test_model_and_io.py:10: in test_all_palette_parts_including_native_mcus_instantiate
+    assert len(SPECS) == 15
+E   AssertionError: assert 17 == 15
+E    +  where 17 = len({<ComponentKind.ATMEGA328P: 'ATMEGA328P'>: ComponentSpec(kind=<ComponentKind.ATMEGA328P: 'ATMEGA328P'>, prefix='U', ti...Spec(kind=<ComponentKind.GND: 'GND'>, prefix='GND', title='Ground', pins=(Pin(name='G', rel=(0, 0)),), params=()), ...})
+=========================== short test summary info ===========================
+FAILED tests/test_model_and_io.py::test_all_palette_parts_including_native_mcus_instantiate
+1 failed, 59 passed in 31.10s

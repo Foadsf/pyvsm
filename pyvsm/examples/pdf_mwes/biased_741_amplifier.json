@@ -1,0 +1,443 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "VCC",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        44,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5",
+        "waveform": "DC",
+        "offset": "0",
+        "amplitude": "1",
+        "frequency": "1k",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "VIN",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        19
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "0",
+        "waveform": "PULSE",
+        "offset": "0",
+        "amplitude": "1",
+        "frequency": "1k",
+        "phase": "0",
+        "delay": "10u",
+        "low": "0",
+        "high": "10m",
+        "rise": "100n",
+        "fall": "100n",
+        "width": "50u",
+        "period": "100u"
+      }
+    },
+    {
+      "ref": "U1",
+      "kind": "LM741",
+      "grid_pos": [
+        28,
+        16
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "model_file": ""
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        20,
+        8
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "470k"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        20,
+        24
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "470k"
+      }
+    },
+    {
+      "ref": "R3",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        24,
+        27
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "R4",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        32,
+        22
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "10k"
+      }
+    },
+    {
+      "ref": "C1",
+      "kind": "CAPACITOR",
+      "grid_pos": [
+        10,
+        15
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "15n"
+      }
+    },
+    {
+      "ref": "C2",
+      "kind": "CAPACITOR",
+      "grid_pos": [
+        24,
+        32
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "100u"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        20,
+        34
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        44,
+        8
+      ],
+      "end": [
+        44,
+        4
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        44,
+        4
+      ],
+      "end": [
+        20,
+        4
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        20,
+        4
+      ],
+      "end": [
+        20,
+        6
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        28,
+        4
+      ],
+      "end": [
+        28,
+        14
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        20,
+        10
+      ],
+      "end": [
+        20,
+        22
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        20,
+        15
+      ],
+      "end": [
+        26,
+        15
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        4,
+        17
+      ],
+      "end": [
+        4,
+        15
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        4,
+        15
+      ],
+      "end": [
+        8,
+        15
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        12,
+        15
+      ],
+      "end": [
+        20,
+        15
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        26,
+        17
+      ],
+      "end": [
+        24,
+        17
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        24,
+        17
+      ],
+      "end": [
+        24,
+        25
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        24,
+        22
+      ],
+      "end": [
+        30,
+        22
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        34,
+        22
+      ],
+      "end": [
+        38,
+        22
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        38,
+        22
+      ],
+      "end": [
+        38,
+        16
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        38,
+        16
+      ],
+      "end": [
+        30,
+        16
+      ]
+    },
+    {
+      "wire_id": "W16",
+      "start": [
+        24,
+        29
+      ],
+      "end": [
+        24,
+        30
+      ]
+    },
+    {
+      "wire_id": "W17",
+      "start": [
+        4,
+        21
+      ],
+      "end": [
+        4,
+        34
+      ]
+    },
+    {
+      "wire_id": "W18",
+      "start": [
+        4,
+        34
+      ],
+      "end": [
+        44,
+        34
+      ]
+    },
+    {
+      "wire_id": "W19",
+      "start": [
+        44,
+        34
+      ],
+      "end": [
+        44,
+        12
+      ]
+    },
+    {
+      "wire_id": "W20",
+      "start": [
+        20,
+        26
+      ],
+      "end": [
+        20,
+        34
+      ]
+    },
+    {
+      "wire_id": "W21",
+      "start": [
+        28,
+        18
+      ],
+      "end": [
+        28,
+        30
+      ]
+    },
+    {
+      "wire_id": "W22",
+      "start": [
+        28,
+        30
+      ],
+      "end": [
+        32,
+        30
+      ]
+    },
+    {
+      "wire_id": "W23",
+      "start": [
+        32,
+        30
+      ],
+      "end": [
+        32,
+        34
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "IN",
+      "grid_pos": [
+        4,
+        15
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "BIASED_IN",
+      "grid_pos": [
+        20,
+        15
+      ]
+    },
+    {
+      "probe_id": "P3",
+      "label": "VOUT",
+      "grid_pos": [
+        38,
+        18
+      ]
+    }
+  ],
+  "current_probes": [
+    {
+      "probe_id": "IP1",
+      "label": "FEEDBACK",
+      "component_ref": "R4",
+      "direction": -1
+    }
+  ],
+  "simulation": {
+    "duration_s": 0.002,
+    "max_step_s": 5e-07,
+    "uic": false
+  },
+  "wire_counter": 23
+}

@@ -1,0 +1,133 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+.....FFF
+================================== FAILURES ===================================
+______________ test_real_pic12_viewport_run_and_invalid_firmware ______________
+
+win = <pyvsm.ui.main_window.MainWindow(0x169126290e0) at 0x00000169133A6940>
+app = <PySide6.QtWidgets.QApplication(0x1697eef01e0) at 0x000001691092C600>
+tmp_path = WindowsPath('%USERPROFILE%/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_real_pic12_viewport_run_a0')
+
+    
+    @pytest.mark.ngspice
+    def test_real_pic12_viewport_run_and_invalid_firmware(win, app, tmp_path):
+        firmware = Path("C:/dev/scripts/ngspice_cosim/build/tester.hex")
+        assert firmware.is_file(), "installed PIC12 fixture is required"
+        build_pic12_by_viewport(win, firmware)
+        win.act_play.trigger()
+>       wait_capture(win, app)
+E       AssertionError: MCU capture error: PIC12 pin model is qualified at 3 V; schematic supply measured 5 V
+E       assert None is not None
+E        +  where None = <pyvsm.ui.main_window.MainWindow(0x169126290e0) at 0x00000169133A6940>.last_capture
+
+tests\test_schematic_ui.py:150: AssertionError
+__ test_real_avr_pic18_edit_wire_run_firmware_control[ATMEGA328P-PB5-simavr] __
+
+win = <pyvsm.ui.main_window.MainWindow(0x169129a1640) at 0x000001691338B3C0>
+app = <PySide6.QtWidgets.QApplication(0x1697eef01e0) at 0x000001691092C600>
+tmp_path = WindowsPath('%USERPROFILE%/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_real_avr_pic18_edit_wire_0')
+kind = <ComponentKind.ATMEGA328P: 'ATMEGA328P'>, pin = 'PB5', backend = 'simavr'
+
+    
+    @pytest.mark.ngspice
+    @pytest.mark.parametrize("kind,pin,backend", [(K.ATMEGA328P, "PB5", "simavr"),
+                                                (K.PIC18F452, "RB5", "gpsim")])
+    def test_real_avr_pic18_edit_wire_run_firmware_control(win, app, tmp_path, kind, pin, backend):
+        from pyvsm.backends.examples import build_example
+        high = build_example(SPECS[kind].title, tmp_path / "high", high=True)
+        low = build_example(SPECS[kind].title, tmp_path / "low", high=False)
+        win.palette.search.setText(kind.value)
+        QTest.keyClick(win.palette.search, Qt.Key_Return)
+        click_grid(win, (20, 22))
+        win.select_mode()
+        mcu = win.circuit.components["U1"]
+        win.circuit.set_param("U1", "firmware", str(high.path))
+        positive, negative = ("VCC", "GND") if kind == K.ATMEGA328P else ("VDD", "VSS")
+        vcc, gnd, output = (mcu.pin_world(name) for name in (positive, negative, pin))
+        bottom = max(point[1] for point in mcu.world_pins().values()) + 4
+        for component_kind, position, rotation in (
+                (K.V_SOURCE, (2, vcc[1] - 2), 0), (K.LED, (8, output[1]), 180),
+                (K.RESISTOR, (12, output[1]), 0), (K.GND, (6, bottom), 0)):
+            win.view.fit_all()
+            win._on_palette(component_kind)
+            click_grid(win, position)
+            win.select_mode()
+        assert len(win.circuit.components) == 5
+        win.circuit.set_param("R1", "value", "330")
+        paths = ((vcc, (4, vcc[1]), (4, vcc[1] - 4), (2, vcc[1] - 4)),
+                 (gnd, (0, gnd[1]), (0, bottom), (6, bottom)),
+                 ((2, vcc[1]), (2, gnd[1])), (output, (14, output[1])),
+                 ((6, output[1]), (6, bottom)))
+        for path in paths:
+            for start, end in zip(path, path[1:]):
+                win.view.fit_all()
+                click_grid(win, start)
+                click_grid(win, end)
+                win.select_mode()
+        win.circuit.add_probe(output, pin)
+        win.capture_duration.setValue(10)
+        win.act_play.trigger()
+>       wait_capture(win, app)
+E       AssertionError: MCU capture error: libsimavr bridge compilation failed: Access is denied. 
+E         Error code: Wsl/E_ACCESSDENIED
+E         
+E       assert None is not None
+E        +  where None = <pyvsm.ui.main_window.MainWindow(0x169129a1640) at 0x000001691338B3C0>.last_capture
+
+tests\test_schematic_ui.py:206: AssertionError
+___ test_real_avr_pic18_edit_wire_run_firmware_control[PIC18F452-RB5-gpsim] ___
+
+win = <pyvsm.ui.main_window.MainWindow(0x169199dd4b0) at 0x000001691C623940>
+app = <PySide6.QtWidgets.QApplication(0x1697eef01e0) at 0x000001691092C600>
+tmp_path = WindowsPath('%USERPROFILE%/Downloads/20261014/VSM_Python/pyvsm_replica/.pytest_tmp/test_real_avr_pic18_edit_wire_1')
+kind = <ComponentKind.PIC18F452: 'PIC18F452'>, pin = 'RB5', backend = 'gpsim'
+
+        win.act_play.trigger()
+        wait_capture(win, app)
+        assert win.last_capture is None and "FAILED" in win.sim_label.text()
+        assert "existing firmware" in win.statusBar().currentMessage().lower()
+    
+    
+    @pytest.mark.ngspice
+    @pytest.mark.parametrize("kind,pin,backend", [(K.ATMEGA328P, "PB5", "simavr"),
+                                                (K.PIC18F452, "RB5", "gpsim")])
+    def test_real_avr_pic18_edit_wire_run_firmware_control(win, app, tmp_path, kind, pin, backend):
+        from pyvsm.backends.examples import build_example
+        high = build_example(SPECS[kind].title, tmp_path / "high", high=True)
+        low = build_example(SPECS[kind].title, tmp_path / "low", high=False)
+        win.palette.search.setText(kind.value)
+        QTest.keyClick(win.palette.search, Qt.Key_Return)
+        click_grid(win, (20, 22))
+        win.select_mode()
+        mcu = win.circuit.components["U1"]
+        win.circuit.set_param("U1", "firmware", str(high.path))
+        positive, negative = ("VCC", "GND") if kind == K.ATMEGA328P else ("VDD", "VSS")
+        vcc, gnd, output = (mcu.pin_world(name) for name in (positive, negative, pin))
+        bottom = max(point[1] for point in mcu.world_pins().values()) + 4
+        for component_kind, position, rotation in (
+                (K.V_SOURCE, (2, vcc[1] - 2), 0), (K.LED, (8, output[1]), 180),
+                (K.RESISTOR, (12, output[1]), 0), (K.GND, (6, bottom), 0)):
+            win.view.centerOn(position[0] * GRID, position[1] * GRID)
+            win._on_palette(component_kind)
+            click_grid(win, position)
+            win.select_mode()
+        assert len(win.circuit.components) == 5
+        win.circuit.set_param("R1", "value", "330")
+        paths = ((vcc, (4, vcc[1]), (4, vcc[1] - 4), (2, vcc[1] - 4)),
+                 (gnd, (0, gnd[1]), (0, bottom), (6, bottom)),
+                 ((2, vcc[1]), (2, gnd[1])), (output, (14, output[1])),
+                 ((6, output[1]), (6, bottom)))
+        for path in paths:
+            for start, end in zip(path, path[1:]):
+                win.view.centerOn((start[0] + end[0]) * GRID / 2, (start[1] + end[1]) * GRID / 2)
+                click_grid(win, start)
+>               click_grid(win, end)
+E               AssertionError: MCU capture error: PIC18 native session could not start: could not resolve WSL home: 
+E               assert None is not None
+E                +  where None = <pyvsm.ui.main_window.MainWindow(0x169199dd4b0) at 0x000001691C623940>.last_capture
+
+tests\test_schematic_ui.py:206: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_schematic_ui.py::test_real_pic12_viewport_run_and_invalid_firmware
+FAILED tests/test_schematic_ui.py::test_real_avr_pic18_edit_wire_run_firmware_control[ATMEGA328P-PB5-simavr]
+FAILED tests/test_schematic_ui.py::test_real_avr_pic18_edit_wire_run_firmware_control[PIC18F452-RB5-gpsim]
+3 failed, 5 passed in 113.33s (0:01:53)

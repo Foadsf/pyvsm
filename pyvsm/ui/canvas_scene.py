@@ -1,0 +1,415 @@
+"""Schematic scene: grid snap, placement, modeless green-snap wiring, selection/delete/rotate,
+and the bridge that paints simulation results onto wires, probes, LEDs and pins."""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QMenu)
+
+from ..model import CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
+from ..model.types import ComponentKind as K
+from .graphics_items import (GRID, ComponentItem, JunctionDot, ProbeItem, WireItem,
+                             led_level_from_current, lit_segments, to_px, voltage_color)
+
+PROBE = "PROBE"  # pseudo-kind used by the palette
+
+
+class CircuitScene(QGraphicsScene):
+    status_message = Signal(str)
+    edit_properties_requested = Signal(str)   # component ref
+    selection_refs_changed = Signal(list)
+    placement_finished = Signal()
+
+    def __init__(self, circuit: CircuitGraph) -> None:
+        super().__init__(-4000, -3000, 8000, 6000)
+        self.circuit = circuit
+        self.interactive = False             # True while a simulation session is alive
+        self.placing: ComponentKind | str | None = None
+        self.place_rotation = 0
+        self._wire_start: Point | None = None
+        self._ghost: QGraphicsPathItem | ComponentItem | None = None
+        self._snap_marker: QGraphicsEllipseItem | None = None
+        self._results: dict | None = None
+        self._items: dict[str, ComponentItem] = {}
+        self._wires: dict[str, WireItem] = {}
+        self._probes: dict[str, ProbeItem] = {}
+        self._current_markers = {}
+        self._last_ext = None
+        self.setBackgroundBrush(QBrush(QColor("#ffffef")))
+        circuit.add_listener(self.refresh)
+        self.selectionChanged.connect(lambda: self.selection_refs_changed.emit(self.selected_refs()))
+        self.refresh()
+
+    # --------------------------------------------------------------- helpers
+    @staticmethod
+    def snap(pos: QPointF) -> Point:
+        return (round(pos.x() / GRID), round(pos.y() / GRID))
+
+    def _connectable(self, pt: Point) -> bool:
+        for comp in self.circuit.components.values():
+            if pt in comp.world_pins().values():
+                return True
+        for w in self.circuit.wires.values():
+            if pt in (w.start, w.end):
+                return True
+            a, b = w.start, w.end
+            if a[0] == b[0] == pt[0] and min(a[1], b[1]) < pt[1] < max(a[1], b[1]):
+                return True
+            if a[1] == b[1] == pt[1] and min(a[0], b[0]) < pt[0] < max(a[0], b[0]):
+                return True
+        return False
+
+    def selected_refs(self) -> list[str]:
+        out = []
+        for it in self.selectedItems():
+            if isinstance(it, ComponentItem):
+                out.append(it.ref)
+            elif isinstance(it, WireItem):
+                out.append(it.wire_id)
+            elif isinstance(it, ProbeItem):
+                out.append(it.probe_id)
+        return out
+
+    # ------------------------------------------------------------- rebuilding
+    def refresh(self) -> None:
+        if self.circuit.last_change == "live" and self._items:
+            for it in self._items.values():  # repaint in place so an ongoing drag is not interrupted
+                it.update()
+            return
+        keep = set(self.selected_refs())
+        self._cancel_wiring(silent=True)
+        self.clear()
+        self._ghost = self._snap_marker = None
+        self._items.clear(); self._wires.clear(); self._probes.clear()
+        self._current_markers.clear()
+        for w in self.circuit.wires.values():
+            item = WireItem(w.wire_id, w.start, w.end)
+            self.addItem(item)
+            self._wires[w.wire_id] = item
+        for comp in self.circuit.components.values():
+            item = ComponentItem(comp, self)
+            self.addItem(item)
+            self._items[comp.ref] = item
+        for pr in self.circuit.probes.values():
+            item = ProbeItem(pr.probe_id, pr.label, pr.grid_pos)
+            self.addItem(item)
+            self._probes[pr.probe_id] = item
+            if pr.reference is not None:
+                path = QPainterPath(to_px(pr.grid_pos))
+                side = max(pr.grid_pos[0], pr.reference[0]) + 3
+                for point in ((side, pr.grid_pos[1]), (side, pr.reference[1]), pr.reference):
+                    path.lineTo(to_px(point))
+                marker = self.addPath(path, QPen(QColor("#176f75"), 1, Qt.DashLine))
+                marker.setZValue(-1)
+        for probe in self.circuit.current_probes.values():
+            component = self.circuit.components[probe.component_ref]
+            marker = self.addSimpleText(f"{'→' if probe.direction == 1 else '←'} {probe.label}", QFont("Consolas", 8))
+            marker.setBrush(QColor("#176f75"))
+            marker.setPos(to_px((component.grid_pos[0] + 2, component.grid_pos[1] - 2)))
+            marker.setZValue(4)
+            self._current_markers[probe.probe_id] = marker
+        self._add_junctions()
+        for rid, it in {**self._items, **self._wires, **self._probes}.items():
+            if rid in keep:
+                it.setSelected(True)
+        if self._results:
+            self._paint_results()
+
+    def _add_junctions(self) -> None:
+        counts: dict[Point, int] = {}
+        for w in self.circuit.wires.values():
+            for p in (w.start, w.end):
+                counts[p] = counts.get(p, 0) + 1
+        for comp in self.circuit.components.values():
+            for p in comp.world_pins().values():
+                counts[p] = counts.get(p, 0) + 1
+        for p, n in counts.items():
+            tee = any(p not in (w.start, w.end) and self._on_interior(p, w) for w in self.circuit.wires.values())
+            if n >= 3 or (tee and n >= 1):
+                self.addItem(JunctionDot(p))
+
+    @staticmethod
+    def _on_interior(p: Point, w) -> bool:
+        a, b = w.start, w.end
+        return (a[0] == b[0] == p[0] and min(a[1], b[1]) < p[1] < max(a[1], b[1])) or \
+               (a[1] == b[1] == p[1] and min(a[0], b[0]) < p[0] < max(a[0], b[0]))
+
+    # --------------------------------------------------------------- results
+    def set_interactive(self, on: bool) -> None:
+        self.interactive = on
+        for it in self._items.values():
+            it.setFlag(it.GraphicsItemFlag.ItemIsMovable, not on)
+
+    def apply_results(self, extracted, node_voltages: dict[str, float], currents: dict[str, float]) -> None:
+        self._results = {"ext": extracted, "v": dict(node_voltages), "i": dict(currents)}
+        self._paint_results()
+
+    def clear_results(self) -> None:
+        self._results = None
+        for w in self._wires.values():
+            w.set_color(None)
+        for it in self._items.values():
+            it.led_level = 0.0
+            it.pin_colors = {}
+            it.segments = {}
+            it.update()
+        for pr in self._probes.values():
+            pr.set_reading(None)
+        for pid, marker in self._current_markers.items():
+            probe = self.circuit.current_probes[pid]
+            marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}")
+
+    def _paint_results(self) -> None:
+        r = self._results
+        if not r:
+            return
+        ext = r["ext"]
+        volts = {node: value for node, value in r["v"].items() if math.isfinite(value)}
+        vmax = max([abs(v) for v in volts.values()] + [1.0])
+        for wid, item in self._wires.items():
+            node = ext.wire_to_node.get(wid)
+            item.set_color(voltage_color(volts[node], vmax) if node in volts else None)
+        for ref, item in self._items.items():
+            item.pin_colors = {}
+            for pin in item.comp.pins:
+                node = ext.pin_to_node.get(f"{ref}.{pin.name}")
+                if node in volts:
+                    item.pin_colors[pin.name] = voltage_color(volts[node], vmax)
+            if item.comp.kind == K.LED:
+                item.led_level = led_level_from_current(r["i"].get(f"i(vsense_{ref.lower()})", 0.0))
+            elif item.comp.kind == K.SEVEN_SEG:
+                item.segments = lit_segments(item.comp, ext.pin_to_node, volts)
+            item.update()
+        for pid, item in self._probes.items():
+            probe = self.circuit.probes[pid]
+            node = ext.point_to_node.get(probe.grid_pos)
+            value = volts.get(node) if node else None
+            if probe.reference is not None:
+                other = ext.point_to_node.get(probe.reference)
+                value = value - volts.get(other, math.nan) if value is not None else None
+            item.set_reading(value)
+        for pid, marker in self._current_markers.items():
+            probe = self.circuit.current_probes[pid]
+            comp = self.circuit.components[probe.component_ref]
+            if comp.kind == K.RESISTOR:
+                a, b = (ext.pin_to_node[f"{comp.ref}.{pin}"] for pin in ("A", "B"))
+                value = (volts.get(a, math.nan) - volts.get(b, math.nan)) / parse_spice_value(comp.params["value"])
+            else:
+                name = f"vsense_{comp.ref}" if comp.kind == K.LED else comp.ref
+                value = r["i"].get(f"i({name.lower()})", math.nan)
+            marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}: {format_si(probe.direction * value, 'A')}")
+
+    # ---------------------------------------------------------------- tools
+    def begin_placement(self, what: ComponentKind | str | None) -> None:
+        self._cancel_wiring()
+        # Qt's item-data transport turns a str Enum into a plain string.
+        # Restore the model type before creating a component.
+        self.placing = ComponentKind(what) if what is not None and what != PROBE else what
+        self.place_rotation = 0
+        self._update_ghost(None)
+        self.status_message.emit("" if what is None else
+                                 "Click to place - R rotates - Esc / right-click cancels")
+
+    def _cancel_wiring(self, silent: bool = False) -> None:
+        self._wire_start = None
+        if self._ghost is not None and self._ghost.scene() is self:
+            self.removeItem(self._ghost)
+        self._ghost = None
+        if self._snap_marker is not None and self._snap_marker.scene() is self:
+            self._snap_marker.setVisible(False)
+        if not silent:
+            self.status_message.emit("")
+
+    def _update_ghost(self, pt: Point | None) -> None:
+        if self._ghost is not None and self._ghost.scene() is self:
+            self.removeItem(self._ghost)
+        self._ghost = None
+        if pt is None or self.placing is None:
+            return
+        path = QPainterPath()
+        if self.placing == PROBE:
+            path.addEllipse(to_px(pt), 4, 4)
+            self._ghost = self.addPath(path, QPen(QColor("#176f75"), 1.5, Qt.DashLine), QBrush(Qt.NoBrush))
+        else:
+            from ..model import create_component
+            comp = create_component(self.placing, self.circuit.next_ref(self.placing), pt, self.place_rotation)
+            self._ghost = ComponentItem(comp, self)
+            self._ghost.setFlags(self._ghost.GraphicsItemFlag(0))
+            self._ghost.setAcceptedMouseButtons(Qt.NoButton)
+            self._ghost.setOpacity(.45)
+            self.addItem(self._ghost)
+        self._ghost.setZValue(10)
+
+    def _update_wire_preview(self, pt: Point) -> None:
+        if self._wire_start is None:
+            return
+        if self._ghost is not None and self._ghost.scene() is self:
+            self.removeItem(self._ghost)
+        path = QPainterPath(to_px(self._wire_start))
+        for p in self._route(self._wire_start, pt)[1:]:
+            path.lineTo(to_px(p))
+        self._ghost = self.addPath(path, QPen(QColor("#187b35"), 2, Qt.DashLine))
+        self._ghost.setZValue(10)
+
+    @staticmethod
+    def _route(a: Point, b: Point) -> list[Point]:
+        """Orthogonal L-route: horizontal first, then vertical."""
+        if a[0] == b[0] or a[1] == b[1]:
+            return [a, b]
+        return [a, (b[0], a[1]), b]
+
+    def _show_snap(self, pt: Point | None) -> None:
+        if self._snap_marker is None:
+            self._snap_marker = self.addEllipse(-7, -7, 14, 14, QPen(QColor("#187b35"), 2))
+            self._snap_marker.setZValue(11)
+        if pt is None:
+            self._snap_marker.setVisible(False)
+        else:
+            self._snap_marker.setPos(to_px(pt))
+            self._snap_marker.setVisible(True)
+
+    # ----------------------------------------------------------- mouse input
+    def mouseMoveEvent(self, ev):
+        pt = self.snap(ev.scenePos())
+        if self.placing is not None:
+            self._update_ghost(pt)
+        elif self._wire_start is not None:
+            self._update_wire_preview(pt)
+            self._show_snap(pt if self._connectable(pt) else None)
+        else:
+            near_pin = self._connectable(pt) and (ev.scenePos() - to_px(pt)).manhattanLength() < 12
+            self._show_snap(pt if near_pin else None)
+            for v in self.views():
+                v.viewport().setCursor(Qt.CrossCursor if near_pin else Qt.ArrowCursor)
+        super().mouseMoveEvent(ev)
+
+    def mousePressEvent(self, ev):
+        pt = self.snap(ev.scenePos())
+        if ev.button() == Qt.RightButton:
+            if self.placing is not None or self._wire_start is not None:
+                self.begin_placement(None)
+                self._cancel_wiring()
+                self.placement_finished.emit()
+                ev.accept()
+                return
+            super().mousePressEvent(ev)
+            return
+        if ev.button() != Qt.LeftButton:
+            super().mousePressEvent(ev)
+            return
+        if self.placing is not None:
+            self._commit_placement(pt)
+            ev.accept()
+            return
+        if self._wire_start is not None:
+            self._extend_wire(pt)
+            ev.accept()
+            return
+        near_pin = self._connectable(pt) and (ev.scenePos() - to_px(pt)).manhattanLength() < 12
+        if near_pin and not self.interactive:
+            self._wire_start = pt
+            self.status_message.emit("Wiring: click to bend/finish - Esc cancels")
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        if ev.button() == Qt.LeftButton and not self.interactive:
+            moves = {ref: it.grid_position() for ref, it in self._items.items()
+                     if it.grid_position() != self.circuit.components[ref].grid_pos}
+            if moves:
+                self.circuit.move_components(moves)
+
+    def mouseDoubleClickEvent(self, ev):
+        item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
+        if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
+            self.edit_properties_requested.emit(item.ref)
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
+
+    def _commit_placement(self, pt: Point) -> None:
+        if self.placing == PROBE:
+            self.circuit.add_probe(pt)
+        else:
+            self.circuit.add_component(self.placing, pt, self.place_rotation)
+        self._update_ghost(pt)
+
+    def _extend_wire(self, pt: Point) -> None:
+        start = self._wire_start
+        assert start is not None
+        if pt == start:
+            self._cancel_wiring()
+            return
+        self.circuit.add_wire_path(self._route(start, pt))
+        # refresh() (via listener) cleared wiring state; continue the chain from empty ground points
+        if not self._connectable_before_last(pt):
+            self._wire_start = pt
+        else:
+            self.status_message.emit("")
+
+    def _connectable_before_last(self, pt: Point) -> bool:
+        """True when `pt` touches a pin or an existing wire other than the segments just added."""
+        for comp in self.circuit.components.values():
+            if pt in comp.world_pins().values():
+                return True
+        n_touching = sum(1 for w in self.circuit.wires.values() if pt in (w.start, w.end) or self._on_interior(pt, w))
+        return n_touching > 1
+
+    # ------------------------------------------------------------- keyboard
+    def keyPressEvent(self, ev):
+        if ev.key() == Qt.Key_Escape:
+            self.begin_placement(None)
+            self._cancel_wiring()
+            self.placement_finished.emit()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def rotate_selection(self) -> None:
+        if self.placing is not None and self.placing != PROBE:
+            self.place_rotation = (self.place_rotation + 90) % 360
+            self._update_ghost(None)
+            return
+        refs = [r for r in self.selected_refs() if r in self.circuit.components]
+        for r in refs:
+            self.circuit.rotate_component(r)
+
+    def delete_selection(self) -> None:
+        for r in self.selected_refs():
+            if r in self.circuit.components:
+                self.circuit.remove_component(r)
+            elif r in self.circuit.wires:
+                self.circuit.remove_wire(r)
+            elif r in self.circuit.probes:
+                self.circuit.remove_probe(r)
+
+    def contextMenuEvent(self, ev):
+        item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
+        if not isinstance(item, ComponentItem) or self.placing is not None:
+            return
+        menu = QMenu()
+        act_prop = menu.addAction("Edit Properties...")
+        act_rot = menu.addAction("Rotate 90\u00b0")
+        act_del = menu.addAction("Delete")
+        chosen = menu.exec(ev.screenPos())
+        if chosen is act_prop:
+            self.edit_properties_requested.emit(item.ref)
+        elif chosen is act_rot:
+            self.circuit.rotate_component(item.ref)
+        elif chosen is act_del:
+            self.circuit.remove_component(item.ref)
+
+    # ------------------------------------------------------------ background
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawBackground(painter, rect)
+        painter.setPen(QPen(QColor("#c8c9b6"), 1.1))
+        x0, y0 = int(rect.left() // GRID) * GRID, int(rect.top() // GRID) * GRID
+        pts = [QPointF(x, y) for x in range(x0, int(rect.right()) + GRID, GRID)
+               for y in range(y0, int(rect.bottom()) + GRID, GRID)]
+        if len(pts) < 20000:
+            painter.drawPoints(pts)

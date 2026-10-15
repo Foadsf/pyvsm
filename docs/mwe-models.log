@@ -1,0 +1,12 @@
+...................SIN libngspice: samples=2008, max_error=3.55e-15 V; wrong-phase control rejected
+.SIN ngspice-cli: samples=2008, max_error=1.04e-14 V; wrong-phase control rejected
+.PULSE libngspice: low/high=-1/3 V, two periods sampled; inverted-level control rejected
+.PULSE ngspice-cli: low/high=-1/3 V, two periods sampled; inverted-level control rejected
+.NE555 libngspice: period=0.00015215294 s, ln2(Ra+2Rb)C=0.000145560908 s; changed-C=0.000302208832 s fails baseline criterion
+.NE555 ngspice-cli: period=0.00015215294 s, ln2(Ra+2Rb)C=0.000145560908 s; changed-C=0.000302208832 s fails baseline criterion
+.TLC555ng libngspice: period=1.21555114s expected=1.21300757s changedC=2.42957126s; reset-low maximum=1.014e-10V
+.TLC555ng ngspice-cli: period=1.21555114s expected=1.21300757s changedC=2.42957126s; reset-low maximum=1.014e-10V
+.UA741 Boyle libngspice: gain1kHz=10.9984, gain1MHz=1.0143; static-gain control rejected
+.UA741 Boyle ngspice-cli: gain1kHz=10.9984, gain1MHz=1.0143; static-gain control rejected
+.
+29 passed in 17.22s

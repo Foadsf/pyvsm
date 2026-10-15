@@ -1,0 +1,204 @@
+"""libngspice adapter via ctypes (shared-library API: ngSpice_Init / _Circ / _Command / _Vector).
+
+Runs in-process, so no per-slice process spawn. A global lock serialises use because libngspice is a
+singleton. Honest limitation: slices are fresh runs seeded with IC= values, not a paused background run."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import glob
+import os
+import sys
+import threading
+from pathlib import Path
+
+from .base import (SimulationEngine, SimulationError, SimulationResult, build_result, tran_card,
+                   with_analysis)
+
+_LOCK = threading.RLock()
+_TYPE_NAMES = {1: "time", 2: "frequency", 3: "voltage", 4: "current"}
+
+
+class _VectorInfo(ctypes.Structure):
+    _fields_ = [("v_name", ctypes.c_char_p), ("v_type", ctypes.c_int), ("v_flags", ctypes.c_short),
+                ("v_realdata", ctypes.POINTER(ctypes.c_double)), ("v_compdata", ctypes.c_void_p),
+                ("v_length", ctypes.c_int)]
+
+
+_SendChar = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_SendStat = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_Exit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+_SendData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+_SendInit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+_BgRunning = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+
+
+def find_library_path() -> str | None:
+    """Search order: NGSPICE_LIBRARY_PATH, PATH, Conda, Scoop, KiCad, Linux, macOS."""
+    env = os.environ.get("NGSPICE_LIBRARY_PATH")
+    if env:
+        p = Path(env)
+        if p.is_file():
+            return str(p)
+        for name in ("ngspice.dll", "libngspice.so.0", "libngspice.so", "libngspice.dylib"):
+            if (p / name).exists():
+                return str(p / name)
+    if sys.platform == "win32":
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if d and (Path(d) / "ngspice.dll").exists():
+                return str(Path(d) / "ngspice.dll")
+        pats = [os.path.join(os.environ.get("CONDA_PREFIX", ""), "Library", "bin", "ngspice.dll"),
+                os.path.expanduser(r"~\scoop\apps\ngspice\current\Spice64\bin\ngspice.dll"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\KiCad\*\bin\ngspice.dll"),
+                r"C:\Program Files\KiCad\*\bin\ngspice.dll", r"C:\Program Files\Spice64\bin\ngspice.dll"]
+    elif sys.platform == "darwin":
+        pats = ["/opt/homebrew/lib/libngspice.dylib", "/usr/local/lib/libngspice.dylib"]
+    else:
+        found = ctypes.util.find_library("ngspice")
+        if found:
+            return found
+        pats = ["/usr/lib/x86_64-linux-gnu/libngspice.so*", "/usr/lib64/libngspice.so*", "/usr/lib/libngspice.so*"]
+    for pat in pats:
+        hits = sorted(glob.glob(pat))
+        if hits:
+            return hits[-1]
+    return None
+
+
+class LibNgspiceEngine(SimulationEngine):
+    name = "libngspice"
+    _lib: ctypes.CDLL | None = None
+    _callbacks: list = []
+    _log: list[str] = []
+    _library_path: str | None = None
+    _dll_directory = None
+    _code_models: list[str] = []
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path or find_library_path()
+        self._load_error = ""
+
+    def is_available(self) -> bool:
+        if not self.path:
+            return False
+        try:
+            self._ensure_loaded()
+            return True
+        except Exception as exc:  # missing dependency DLL, bad architecture, ...
+            self._load_error = str(exc)
+            return False
+
+    def _ensure_loaded(self) -> ctypes.CDLL:
+        with _LOCK:
+            if LibNgspiceEngine._lib is not None:
+                if self.path != LibNgspiceEngine._library_path:
+                    raise SimulationError("a different libngspice is already loaded in this process")
+                return LibNgspiceEngine._lib
+            if not self.path:
+                raise SimulationError("libngspice not found")
+            if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+                LibNgspiceEngine._dll_directory = os.add_dll_directory(str(Path(self.path).parent))
+            lib = ctypes.CDLL(self.path)
+            lib.ngSpice_Init.argtypes = [_SendChar, _SendStat, _Exit, _SendData, _SendInit, _BgRunning, ctypes.c_void_p]
+            lib.ngSpice_Init.restype = ctypes.c_int
+            lib.ngSpice_Command.argtypes = [ctypes.c_char_p]
+            lib.ngSpice_Command.restype = ctypes.c_int
+            lib.ngSpice_Circ.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+            lib.ngSpice_Circ.restype = ctypes.c_int
+            lib.ngSpice_CurPlot.restype = ctypes.c_char_p
+            lib.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
+            lib.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
+            lib.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
+            lib.ngGet_Vec_Info.restype = ctypes.POINTER(_VectorInfo)
+
+            def on_char(msg, _id, _ud):
+                LibNgspiceEngine._log.append((msg or b"").decode(errors="replace"))
+                return 0
+
+            cbs = [_SendChar(on_char), _SendStat(lambda m, i, u: 0), _Exit(lambda *a: 0),
+                   _SendData(lambda *a: 0), _SendInit(lambda *a: 0), _BgRunning(lambda *a: 0)]
+            if lib.ngSpice_Init(*cbs, None) != 0:
+                raise SimulationError("ngSpice_Init failed")
+            LibNgspiceEngine._callbacks = cbs  # keep alive for the process lifetime
+            # Shared-library initialization does not read the installation's
+            # spinit. Load its own analog XSPICE models so installed device
+            # macros using aswitch work on the same terms as the CLI.
+            configured = os.environ.get("NGSPICE_CODE_MODEL_DIR")
+            directories = [Path(configured)] if configured else [
+                Path(self.path).parent.parent / "lib/ngspice",
+                Path(self.path).parent / "ngspice",
+                Path(self.path).parent,
+            ]
+            analog = next((d / "analog.cm" for d in directories if (d / "analog.cm").is_file()), None)
+            if configured and analog is None:
+                raise SimulationError("NGSPICE_CODE_MODEL_DIR does not contain analog.cm")
+            code_models = [analog] if analog is not None else []
+            # digital.cm provides the XSPICE gates, flip-flops and A/D bridges of the logic parts.
+            for extra in ("digital.cm", "xtradev.cm"):
+                if analog is not None and analog.with_name(extra).is_file():
+                    code_models.append(analog.with_name(extra))
+            LibNgspiceEngine._code_models = []
+            for model in code_models:
+                model_path = str(model.resolve())
+                if " " in model_path and sys.platform == "win32":
+                    short = ctypes.create_unicode_buffer(32768)
+                    if ctypes.windll.kernel32.GetShortPathNameW(model_path, short, len(short)):
+                        model_path = short.value
+                if any(c.isspace() for c in model_path):
+                    raise SimulationError("ngspice codemodel requires a path without spaces; set NGSPICE_CODE_MODEL_DIR")
+                # ngSpice_Command's codemodel handler retains quote characters
+                # literally. It can also return0 after an actual load error.
+                before = len(LibNgspiceEngine._log)
+                code = lib.ngSpice_Command(f"codemodel {model_path}".encode())
+                output = "\n".join(LibNgspiceEngine._log[before:]).lower()
+                if code != 0 or any(t in output for t in ("error opening", "not found", "failed", "unable", "could not")):
+                    raise SimulationError(f"ngspice could not load {model.name} code models: " + output)
+                LibNgspiceEngine._code_models.append(str(model))
+            LibNgspiceEngine._lib = lib
+            LibNgspiceEngine._library_path = self.path
+            return lib
+
+    def _run(self, deck: str) -> SimulationResult:
+        lib = self._ensure_loaded()
+        with _LOCK:
+            LibNgspiceEngine._log.clear()
+            lines = [ln for ln in deck.splitlines() if ln.strip()]
+            arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
+            lib.ngSpice_Command(b"destroy all")
+            if lib.ngSpice_Circ(arr) != 0:
+                raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            if lib.ngSpice_Command(b"run") != 0:
+                raise SimulationError("ngspice run failed:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            plot = lib.ngSpice_CurPlot()
+            log = "\n".join(LibNgspiceEngine._log)
+            if not plot or plot == b"const" or any(term in log.lower() for term in (
+                    "run simulation(s) aborted", "timestep too small", "fatal error", "error on line")):
+                raise SimulationError("ngspice analysis failed:\n" + log[-1500:])
+            names = lib.ngSpice_AllVecs(plot)
+            vectors: list[tuple[str, str, list[float]]] = []
+            k = 0
+            while names and names[k]:
+                nm = names[k].decode()
+                k += 1
+                vec = lib.ngGet_Vec_Info(f"{plot.decode()}.{nm}".encode())
+                if not vec:
+                    continue
+                info = vec.contents
+                if not info.v_realdata:
+                    continue
+                vectors.append((nm, _TYPE_NAMES.get(info.v_type, "other"),
+                                [info.v_realdata[j] for j in range(info.v_length)]))
+            log = "".join(LibNgspiceEngine._log)
+            lib.ngSpice_Command(b"remcirc")
+            if not vectors:
+                raise SimulationError("ngspice returned no vectors:\n" + log[-1500:])
+            return build_result(vectors, log)
+
+    def run_dc_op(self, spice_deck: str) -> SimulationResult:
+        return self._run(with_analysis(spice_deck, ".op"))
+
+    def run_transient(self, spice_deck: str, t_step: float, t_stop: float,
+                      uic: bool | None = None) -> SimulationResult:
+        use_ic = (" ic=" in spice_deck.lower() or ".ic " in spice_deck.lower()) if uic is None else uic
+        return self._run(with_analysis(spice_deck, tran_card(t_step, t_stop, use_ic)))

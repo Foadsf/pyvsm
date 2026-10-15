@@ -1,0 +1,109 @@
+
+Note: No compatibility mode selected!
+
+
+Circuit: pic12f629 3v fixed reference workbench (adapted mcu_poc_circuit.inc)
+
+Reducing trtol to 1 for xspice 'A' devices
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+Initial Transient Solution
+--------------------------
+
+Node                                   Voltage
+----                                   -------
+vdd                                          3
+gp0                                8.28278e-18
+gp1                                8.28278e-18
+gp2                                7.61466e-18
+gp4                                          3
+gp5                                          0
+gp3                                          3
+xu1.ad0                                      0
+xu1.ad1                                      0
+xu1.ad2                                      0
+xu1.ad4                                      0
+xu1.ad5                                      0
+xu1.ae0                                      0
+xu1.ae1                                      0
+xu1.ae2                                      0
+xu1.ae4                                      0
+xu1.ae5                                      0
+xu1.au0                                      0
+xu1.au1                                      0
+xu1.au2                                      0
+xu1.au4                                      0
+xu1.au5                                      0
+xu1.av0                                      0
+xu1.av1                                      0
+xu1.av2                                      0
+xu1.av3                                      0
+xu1.avrr                                     0
+xu1.avren                                    0
+xu1.cvref                                    0
+xu1.cmp0                                   0.5
+xu1.cmp1                                   0.5
+xu1.cmp2                                   0.5
+k0                                -9.73075e-30
+k1                                -9.73075e-30
+k2                                -1.85011e-32
+input3                                       3
+input4                                       3
+input5                                       0
+b.xu1.bc2#branch                             0
+b.xu1.bc1#branch                             0
+b.xu1.bc0#branch                             0
+b.xu1.bcv#branch                             0
+vinput5#branch                               0
+vinput4#branch                               0
+vinput3#branch                               0
+vbat#branch                                  0
+a.xu1.aout#branch_1_0                        0
+a.xu1.aout#branch_1_1                        0
+a.xu1.aout#branch_1_2                        0
+a.xu1.aout#branch_1_3                        0
+a.xu1.aout#branch_1_4                        0
+a.xu1.aout#branch_1_5                        0
+a.xu1.aout#branch_1_6                        0
+a.xu1.aout#branch_1_7                        0
+a.xu1.aout#branch_1_8                        0
+a.xu1.aout#branch_1_9                        0
+a.xu1.aout#branch_1_10                       0
+a.xu1.aout#branch_1_11                       0
+a.xu1.aout#branch_1_12                       0
+a.xu1.aout#branch_1_13                       0
+a.xu1.aout#branch_1_14                       0
+a.xu1.aout#branch_1_15                       0
+a.xu1.aout#branch_1_16                       0
+a.xu1.aout#branch_1_17                       0
+a.xu1.aout#branch_1_18                       0
+a.xu1.aout#branch_1_19                       0
+a.xu1.aout#branch_1_20                       0
+
+
+Instance: a.xu1.acpu   Message: WARNING: output scheduled with impossible delay (-9.92e-08) at 1.002e-07/0.
+ Reference value :  1.99932e-02
+
+Instance: a.xu1.acpu   Message: WARNING: client simulator requested output in the past: 0.07201100000000001 < 0.07201136499999929
+
+Instance: a.xu1.acpu   Message: WARNING: output scheduled with impossible delay (-3.6573e-07) at 0.0720114/0.072011.
+
+Instance: a.xu1.acpu   Message: WARNING: client simulator requested output in the past: 0.07201300000000001 < 0.07201376282402823
+
+Instance: a.xu1.acpu   Message: WARNING: output scheduled with impossible delay (-7.64918e-07) at 0.0720138/0.072013.
+ Reference value :  7.89305e-02
+
+Instance: a.xu1.acpu   Message: WARNING: client simulator requested output in the past: 0.1208300000000488 < 0.1208305432278315
+
+Instance: a.xu1.acpu   Message: WARNING: output scheduled with impossible delay (-5.52771e-07) at 0.120831/0.12083.
+ Reference value :  1.30050e-01
+
+No. of Data Rows : 15519
+ASCII raw file "out.raw"
+
+Instance: a.xu1.acpu   Message: Error unloading co-simulation: The operation completed successfully.
+
+
+ngspice-46 done

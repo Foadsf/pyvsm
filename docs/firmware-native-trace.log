@@ -1,0 +1,7 @@
+loaded cfg=%USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\.firmware_tmp\pyvsm_pic_nhu52uz8\firmware.cfg hex=%USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\.firmware_tmp\pyvsm_pic_nhu52uz8\firmware.hex config=0x3FC4 fosc=4e+06 pwrt=on run_at=0.072000
+t=0.000000000 pc=0x000 cycles=0 latch=0x00 drive=0x00 pullup=0x00 pins=0x18
+t=0.072010000 pc=0x006 cycles=10 latch=0x00 drive=0x07 pullup=0x00 pins=0x18
+t=0.072011000 pc=0x007 cycles=11 latch=0x00 drive=0x07 pullup=0x30 pins=0x18
+t=0.072013000 pc=0x009 cycles=13 latch=0x00 drive=0x07 pullup=0x20 pins=0x18
+t=0.120830000 pc=0x016 cycles=48830 latch=0x01 drive=0x07 pullup=0x20 pins=0x18
+end t=0.149998000 instructions=47206 cycles=77998 error=none

@@ -1,0 +1,7 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+........................                                                 [100%]
+24 passed in 25.25s
+Exception ignored in: <function Console.__del__ at 0x000001C325752340>
+Traceback (most recent call last):
+  File "%USERPROFILE%\scoop\apps\miniconda3\current\Lib\site-packages\pyreadline3\console\console.py", line 255, in __del__
+OSError: [WinError -1073741816] Windows Error 0xc0000008

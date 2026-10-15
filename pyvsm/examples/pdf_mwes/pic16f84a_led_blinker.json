@@ -1,0 +1,290 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "U1",
+      "kind": "PIC16F84A",
+      "grid_pos": [
+        16,
+        16
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "firmware": "pic16f84a_led/LED.hex",
+        "clock_hz": "4e6"
+      }
+    },
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5",
+        "waveform": "DC",
+        "offset": "0",
+        "amplitude": "1",
+        "frequency": "1k",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        30,
+        19
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "D1",
+      "kind": "LED",
+      "grid_pos": [
+        30,
+        25
+      ],
+      "rotation_deg": 90,
+      "params": {}
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        24,
+        21
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "SW1",
+      "kind": "SWITCH",
+      "grid_pos": [
+        24,
+        26
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "closed": false
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        16,
+        32
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        8
+      ],
+      "end": [
+        4,
+        5
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        5
+      ],
+      "end": [
+        12,
+        5
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        4,
+        12
+      ],
+      "end": [
+        4,
+        32
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        4,
+        32
+      ],
+      "end": [
+        16,
+        32
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        12,
+        7
+      ],
+      "end": [
+        10,
+        7
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        10,
+        7
+      ],
+      "end": [
+        10,
+        32
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        20,
+        15
+      ],
+      "end": [
+        30,
+        15
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        30,
+        15
+      ],
+      "end": [
+        30,
+        17
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        30,
+        21
+      ],
+      "end": [
+        30,
+        23
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        30,
+        27
+      ],
+      "end": [
+        30,
+        32
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        30,
+        32
+      ],
+      "end": [
+        16,
+        32
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        20,
+        17
+      ],
+      "end": [
+        24,
+        17
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        24,
+        17
+      ],
+      "end": [
+        24,
+        19
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        24,
+        23
+      ],
+      "end": [
+        24,
+        24
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        24,
+        28
+      ],
+      "end": [
+        24,
+        32
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "RB0",
+      "grid_pos": [
+        26,
+        15
+      ]
+    }
+  ],
+  "current_probes": [
+    {
+      "probe_id": "IP1",
+      "label": "LED",
+      "component_ref": "D1",
+      "direction": 1
+    }
+  ],
+  "simulation": {
+    "duration_s": 2.0,
+    "max_step_s": 0.002,
+    "uic": false
+  },
+  "wire_counter": 15
+}

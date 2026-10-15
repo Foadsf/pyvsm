@@ -1,0 +1,10 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+MEASUREMENT installed module %USERPROFILE%\Downloads\20261014\VSM_Python\pyvsm_replica\_local\wheel-install\pyvsm\__init__.py
+MEASUREMENT packaged fixture compiled True
+{
+  "ngspice": [
+    "ngspice-cli"
+  ],
+  "edit_only": false
+}
+VERDICT PASS installed wheel imports and builds real packaged sample

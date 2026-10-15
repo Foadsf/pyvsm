@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        9
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "5"
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        12,
+        6
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        12,
+        12
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "1k"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        12,
+        16
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        7
+      ],
+      "end": [
+        4,
+        4
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        4
+      ],
+      "end": [
+        12,
+        4
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        12,
+        8
+      ],
+      "end": [
+        12,
+        10
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        12,
+        14
+      ],
+      "end": [
+        12,
+        16
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        4,
+        11
+      ],
+      "end": [
+        4,
+        16
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        4,
+        16
+      ],
+      "end": [
+        12,
+        16
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "MID",
+      "grid_pos": [
+        12,
+        9
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "VIN",
+      "grid_pos": [
+        8,
+        4
+      ]
+    }
+  ],
+  "wire_counter": 6
+}

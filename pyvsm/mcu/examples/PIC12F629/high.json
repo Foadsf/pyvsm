@@ -1,0 +1,264 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "U1",
+      "kind": "PIC12F629",
+      "grid_pos": [
+        20,
+        25
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "firmware": "normal/pic12_gpio.hex",
+        "clock_hz": "4e6"
+      }
+    },
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        2,
+        -10
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "3"
+      }
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        0,
+        65
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "LED1",
+      "kind": "LED",
+      "grid_pos": [
+        31,
+        24
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        37,
+        24
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "330"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        8,
+        26
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "1k"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        2,
+        -12
+      ],
+      "end": [
+        14,
+        -12
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        14,
+        -12
+      ],
+      "end": [
+        14,
+        22
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        14,
+        22
+      ],
+      "end": [
+        17,
+        22
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        2,
+        -8
+      ],
+      "end": [
+        0,
+        -8
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        0,
+        -8
+      ],
+      "end": [
+        0,
+        65
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        23,
+        22
+      ],
+      "end": [
+        45,
+        22
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        45,
+        22
+      ],
+      "end": [
+        45,
+        65
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        45,
+        65
+      ],
+      "end": [
+        0,
+        65
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        23,
+        24
+      ],
+      "end": [
+        29,
+        24
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        33,
+        24
+      ],
+      "end": [
+        35,
+        24
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        39,
+        24
+      ],
+      "end": [
+        39,
+        65
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        39,
+        65
+      ],
+      "end": [
+        0,
+        65
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        10,
+        26
+      ],
+      "end": [
+        23,
+        26
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        6,
+        26
+      ],
+      "end": [
+        5,
+        26
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        5,
+        26
+      ],
+      "end": [
+        5,
+        0
+      ]
+    },
+    {
+      "wire_id": "W16",
+      "start": [
+        5,
+        0
+      ],
+      "end": [
+        14,
+        0
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "GPIO",
+      "grid_pos": [
+        23,
+        24
+      ]
+    }
+  ],
+  "wire_counter": 16
+}

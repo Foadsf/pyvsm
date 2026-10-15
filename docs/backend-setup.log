@@ -1,0 +1,6 @@
+Get:1 http://archive.ubuntu.com/ubuntu noble/universe amd64 libsimavr2 amd64 1.6+dfsg-3build2 [74.9 kB]
+Get:2 http://archive.ubuntu.com/ubuntu noble/universe amd64 simavr amd64 1.6+dfsg-3build2 [10.2 kB]
+Fetched 85.1 kB in 1s (170 kB/s)
+Staged gpsim and simavr under _local/backends/root; no system packages changed.
+AVR debugging also needs the avr-gcc toolchain (including avr-gdb) on Windows.
+PIC12F629 circuit co-simulation separately needs PIC14_COSIM_DLL and PIC14_PIN_MODEL.

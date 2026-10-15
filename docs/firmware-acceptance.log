@@ -1,0 +1,15 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+MEASUREMENT baseline pc=0x016 cycle=48830 t=0.120830000 GP0=2.773900467V LED0=2.260995327mA; swapped latch=0x02 GP1=2.773900467V
+VERDICT PASS native HEX drives GPIO and analog LED; changed HEX fails baseline latch control
+.MEASUREMENT GP3 LOW gives latch=0x04; GP3 rise at 100ms gives latch=0x01; 1kohm LED0=0.975061519mA
+VERDICT PASS native stimulus and load affect captured results
+.MEASUREMENT valid HEX accepted; corrupted checksum rejected before native launch
+VERDICT PASS malformed HEX negative control
+.MEASUREMENT explicit nonexistent DLL raises FirmwareError
+VERDICT PASS missing runtime control
+.MEASUREMENT wrong native executable exits nonzero; run raises and cleans staging
+VERDICT PASS execution failure control
+....MEASUREMENT Qt Run executes native worker; six pin traces, three current traces, actual PC table; missing HEX clears capture and displays failure
+VERDICT PASS dialog background execution and failure control
+.
+9 passed in 14.23s

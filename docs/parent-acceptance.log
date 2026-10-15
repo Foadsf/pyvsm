@@ -1,0 +1,38 @@
+Failed to find real location of %USERPROFILE%\scoop\apps\miniconda3\current\python.exe
+....................................................RC_CORPUS engine=ngspice-cli expected=0.632120559 measured=0.632120406 wrong_cap=0.0951625368 control=REJECTED
+.RL engine=ngspice-cli expected=0.00316060279 measured=0.00316068346 seam_difference=1.51621755e-07
+.RC_PARAM engine=ngspice-cli before=1.9674132 after=1.19327026 expected_after=1.19329642
+...INVALID_DECK engine=ngspice-cli control=REJECTED detail=ngspice exited 1:
+ngspice exited 1:
+
+Note: No compatibility mode selected!
+
+
+Circuit: * control
+
+warning, can't find model 'nonsense' from line
+    r1 in 0 nonsense
+Error on line 3 or its substitute:
+  r1 in 0 nonsense
+  unknown parameter (nonsense) 
+    Simulation interrupted due to error!
+
+Error: incomplete or empty netlist
+       or no ".plot", ".print", or ".fourier" lines in batch mode;
+no simulations run!
+
+.BJT_GRAPH engine=ngspice-cli saturated_collector=0.0738734934 off_collector=4.99999999
+......................................MEASUREMENT baseline pc=0x016 cycle=48830 t=0.120830000 GP0=2.773900467V LED0=2.260995327mA; swapped latch=0x02 GP1=2.773900467V
+VERDICT PASS native HEX drives GPIO and analog LED; changed HEX fails baseline latch control
+.MEASUREMENT GP3 LOW gives latch=0x04; GP3 rise at 100ms gives latch=0x01; 1kohm LED0=0.975061519mA
+VERDICT PASS native stimulus and load affect captured results
+.MEASUREMENT valid HEX accepted; corrupted checksum rejected before native launch
+VERDICT PASS malformed HEX negative control
+.MEASUREMENT explicit nonexistent DLL raises FirmwareError
+VERDICT PASS missing runtime control
+.MEASUREMENT wrong native executable exits nonzero; run raises and cleans staging
+VERDICT PASS execution failure control
+....MEASUREMENT Qt Run executes native worker; six pin traces, three current traces, actual PC table; missing HEX clears capture and displays failure
+VERDICT PASS dialog background execution and failure control
+.
+105 passed in 65.26s (0:01:05)

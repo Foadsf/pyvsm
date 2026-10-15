@@ -1,0 +1,266 @@
+{
+  "schema": 1,
+  "generator": "pyvsm",
+  "components": [
+    {
+      "ref": "V1",
+      "kind": "V_SOURCE",
+      "grid_pos": [
+        4,
+        16
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "dc": "0",
+        "waveform": "SIN",
+        "offset": "0",
+        "amplitude": "1",
+        "frequency": "1k",
+        "phase": "0",
+        "delay": "0",
+        "low": "0",
+        "high": "5",
+        "rise": "1u",
+        "fall": "1u",
+        "width": "0.5m",
+        "period": "1m"
+      }
+    },
+    {
+      "ref": "R1",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        14,
+        10
+      ],
+      "rotation_deg": 0,
+      "params": {
+        "value": "10k"
+      }
+    },
+    {
+      "ref": "R2",
+      "kind": "RESISTOR",
+      "grid_pos": [
+        24,
+        16
+      ],
+      "rotation_deg": 90,
+      "params": {
+        "value": "2k"
+      }
+    },
+    {
+      "ref": "OSC1",
+      "kind": "OSCILLOSCOPE",
+      "grid_pos": [
+        40,
+        12
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    },
+    {
+      "ref": "GND1",
+      "kind": "GND",
+      "grid_pos": [
+        14,
+        24
+      ],
+      "rotation_deg": 0,
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "wire_id": "W1",
+      "start": [
+        4,
+        14
+      ],
+      "end": [
+        4,
+        10
+      ]
+    },
+    {
+      "wire_id": "W2",
+      "start": [
+        4,
+        10
+      ],
+      "end": [
+        12,
+        10
+      ]
+    },
+    {
+      "wire_id": "W3",
+      "start": [
+        16,
+        10
+      ],
+      "end": [
+        24,
+        10
+      ]
+    },
+    {
+      "wire_id": "W4",
+      "start": [
+        24,
+        10
+      ],
+      "end": [
+        24,
+        14
+      ]
+    },
+    {
+      "wire_id": "W5",
+      "start": [
+        8,
+        10
+      ],
+      "end": [
+        8,
+        4
+      ]
+    },
+    {
+      "wire_id": "W6",
+      "start": [
+        8,
+        4
+      ],
+      "end": [
+        32,
+        4
+      ]
+    },
+    {
+      "wire_id": "W7",
+      "start": [
+        32,
+        4
+      ],
+      "end": [
+        32,
+        9
+      ]
+    },
+    {
+      "wire_id": "W8",
+      "start": [
+        32,
+        9
+      ],
+      "end": [
+        36,
+        9
+      ]
+    },
+    {
+      "wire_id": "W9",
+      "start": [
+        24,
+        10
+      ],
+      "end": [
+        30,
+        10
+      ]
+    },
+    {
+      "wire_id": "W10",
+      "start": [
+        30,
+        10
+      ],
+      "end": [
+        30,
+        11
+      ]
+    },
+    {
+      "wire_id": "W11",
+      "start": [
+        30,
+        11
+      ],
+      "end": [
+        36,
+        11
+      ]
+    },
+    {
+      "wire_id": "W12",
+      "start": [
+        24,
+        18
+      ],
+      "end": [
+        24,
+        24
+      ]
+    },
+    {
+      "wire_id": "W13",
+      "start": [
+        24,
+        24
+      ],
+      "end": [
+        14,
+        24
+      ]
+    },
+    {
+      "wire_id": "W14",
+      "start": [
+        4,
+        18
+      ],
+      "end": [
+        4,
+        24
+      ]
+    },
+    {
+      "wire_id": "W15",
+      "start": [
+        4,
+        24
+      ],
+      "end": [
+        14,
+        24
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "probe_id": "P1",
+      "label": "GEN",
+      "grid_pos": [
+        4,
+        12
+      ]
+    },
+    {
+      "probe_id": "P2",
+      "label": "DIVIDER",
+      "grid_pos": [
+        24,
+        12
+      ]
+    }
+  ],
+  "current_probes": [],
+  "simulation": {
+    "duration_s": 0.005,
+    "max_step_s": 5e-06,
+    "uic": false
+  },
+  "wire_counter": 15
+}

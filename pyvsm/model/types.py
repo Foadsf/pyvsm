@@ -1,0 +1,142 @@
+"""Pure data types of the schematic model. No Qt, no engine imports."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+Point = tuple[int, int]
+
+
+class ComponentKind(str, Enum):
+    V_SOURCE = "V_SOURCE"
+    GND = "GND"
+    RESISTOR = "RESISTOR"
+    CAPACITOR = "CAPACITOR"
+    INDUCTOR = "INDUCTOR"
+    DIODE = "DIODE"
+    LED = "LED"
+    SWITCH = "SWITCH"
+    POTENTIOMETER = "POTENTIOMETER"
+    NPN = "NPN"
+    OPAMP = "OPAMP"
+    NE555 = "NE555"
+    LM741 = "LM741"
+    MCU_PLACEHOLDER = "MCU_PLACEHOLDER"
+    PIC12F629 = "PIC12F629"
+    ATMEGA328P = "ATMEGA328P"
+    PIC18F452 = "PIC18F452"
+    PIC16F84A = "PIC16F84A"
+    OSCILLOSCOPE = "OSCILLOSCOPE"
+    DCLOCK = "DCLOCK"
+    CD4518 = "CD4518"
+    SN7448 = "SN7448"
+    SEVEN_SEG = "SEVEN_SEG"
+
+
+# XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
+LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448))
+SEGMENTS = "ABCDEFG"
+
+
+MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
+                       ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
+
+
+def rotate_point(p: Point, rotation_deg: int) -> Point:
+    """Rotate a grid offset clockwise (screen, y down) by a multiple of 90 degrees.
+
+    One quarter turn maps (dx, dy) -> (-dy, dx); integer-only so pins never drift off-grid.
+    """
+    if rotation_deg % 90:
+        raise ValueError("rotation must be a multiple of 90 degrees")
+    x, y = p
+    for _ in range((rotation_deg // 90) % 4):
+        x, y = -y, x
+    return (x, y)
+
+
+@dataclass(frozen=True)
+class Pin:
+    name: str
+    rel: Point  # grid offset from the component origin at rotation 0
+
+
+@dataclass
+class ComponentInstance:
+    ref: str
+    kind: ComponentKind
+    grid_pos: Point
+    rotation_deg: int = 0
+    params: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def pins(self) -> tuple[Pin, ...]:
+        from .catalog import SPECS  # lazy: catalog imports this module
+
+        return SPECS[self.kind].pins
+
+    def pin_world(self, pin_name: str) -> Point:
+        for pin in self.pins:
+            if pin.name == pin_name:
+                dx, dy = rotate_point(pin.rel, self.rotation_deg)
+                return (self.grid_pos[0] + dx, self.grid_pos[1] + dy)
+        raise KeyError(f"{self.ref} has no pin {pin_name!r}")
+
+    def world_pins(self) -> dict[str, Point]:
+        return {p.name: self.pin_world(p.name) for p in self.pins}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ref": self.ref,
+            "kind": self.kind.value,
+            "grid_pos": list(self.grid_pos),
+            "rotation_deg": self.rotation_deg,
+            "params": dict(self.params),
+        }
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "ComponentInstance":
+        from .catalog import create_component
+        return create_component(
+            ref=d["ref"],
+            kind=ComponentKind(d["kind"]),
+            grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
+            rotation_deg=int(d.get("rotation_deg", 0)),
+            params=dict(d.get("params", {})),
+        )
+
+
+@dataclass
+class WireSegment:
+    wire_id: str
+    start: Point
+    end: Point
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"wire_id": self.wire_id, "start": list(self.start), "end": list(self.end)}
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "WireSegment":
+        return WireSegment(d["wire_id"], (int(d["start"][0]), int(d["start"][1])),
+                           (int(d["end"][0]), int(d["end"][1])))
+
+
+@dataclass
+class VoltageProbe:
+    probe_id: str
+    label: str
+    grid_pos: Point
+    reference: Point | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {"probe_id": self.probe_id, "label": self.label, "grid_pos": list(self.grid_pos)}
+        if self.reference is not None:
+            data["reference"] = list(self.reference)
+        return data
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "VoltageProbe":
+        reference = tuple(map(int, d["reference"])) if d.get("reference") is not None else None
+        return VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference)
