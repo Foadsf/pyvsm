@@ -47,7 +47,7 @@ jobs:
           # are deselected because third-party Qucs-S/PIC14 libraries are not redistributed.
           QT_QPA_PLATFORM=offscreen pytest -q \
             --ignore=tests/test_waveform_models.py \
-            -k "not test_every_static_part_emits_spice and not 555 and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
+            -k "not test_every_static_part_emits_spice and not 555 and not test_timer_ and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
 
   build-monolith:
     name: Build (${{ matrix.target }})
