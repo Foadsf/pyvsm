@@ -1,5 +1,5 @@
-/* Persistent libsimavr GPIO harness, GPL-3.0-or-later.
- * Adapted from shipped simavr examples/board_ledramp/ledramp.c,
+/* Persistent libsimavr GPIO + ADC + UART0 harness, GPL-3.0-or-later.
+ * Adapted from shipped simavr examples/board_ledramp/ledramp.c and uart_udp.c,
  * Copyright 2008, 2009 Michel Pollet; retains its native core/IRQ idiom.
  * No instruction interpreter or MCU approximation is implemented here.
  */
@@ -14,14 +14,81 @@
 #include "sim_hex.h"
 #include "sim_io.h"
 #include "avr_ioport.h"
+#include "avr_adc.h"
+#include "avr_uart.h"
 
 static FILE *protocol;
+static uint32_t adc_mv[8] = {0};
+
+#define TX_BUF_CAP 4096
+static uint8_t tx_buf[TX_BUF_CAP];
+static size_t tx_len = 0;
+
+#define RX_BUF_CAP 1024
+static uint8_t rx_buf[RX_BUF_CAP];
+static size_t rx_head = 0;
+static size_t rx_tail = 0;
+static int rx_xoff = 0;
+static avr_irq_t *uart_in_irq = NULL;
+
 static void no_sleep(avr_t *avr, avr_cycle_count_t cycles) {(void)avr; (void)cycles;}
+
 static int fail(const char *message) {
     fprintf(protocol, "PYVSM {\"error\":\"%s\"}\n", message);
     fflush(protocol);
     return 1;
 }
+
+static void adc_trigger_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
+    (void)irq;
+    (void)value;
+    avr_t *avr = (avr_t *)param;
+    for (int ch = 0; ch < 6; ++ch) {
+        avr_irq_t *ch_irq = avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0 + ch);
+        if (ch_irq) {
+            avr_raise_irq(ch_irq, adc_mv[ch]);
+        }
+    }
+}
+
+static void uart_tx_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
+    (void)irq;
+    (void)param;
+    if (tx_len < TX_BUF_CAP) {
+        tx_buf[tx_len++] = (uint8_t)(value & 0xFFu);
+    }
+}
+
+static void drain_rx(void) {
+    while (!rx_xoff && rx_head != rx_tail && uart_in_irq) {
+        uint8_t b = rx_buf[rx_head];
+        rx_head = (rx_head + 1) % RX_BUF_CAP;
+        avr_raise_irq(uart_in_irq, b);
+    }
+}
+
+static void uart_xon_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
+    (void)irq;
+    (void)value;
+    (void)param;
+    rx_xoff = 0;
+    drain_rx();
+}
+
+static void uart_xoff_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
+    (void)irq;
+    (void)value;
+    (void)param;
+    rx_xoff = 1;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static void snapshot(avr_t *avr) {
     fprintf(protocol, "PYVSM {\"cycles\":%llu,\"pc\":%u,\"frequency\":%u,\"ports\":[",
             (unsigned long long)avr->cycle, avr->pc, avr->frequency);
@@ -31,9 +98,15 @@ static void snapshot(avr_t *avr) {
         fprintf(protocol, "%s[%u,%u,%u]", p ? "," : "", (unsigned)state.ddr,
                 (unsigned)state.port, (unsigned)state.pin);
     }
-    fprintf(protocol, "]}\n");
+    fprintf(protocol, "],\"uart_tx\":\"");
+    for (size_t i = 0; i < tx_len; ++i) {
+        fprintf(protocol, "%02x", tx_buf[i]);
+    }
+    tx_len = 0;
+    fprintf(protocol, "\"}\n");
     fflush(protocol);
 }
+
 int main(int argc, char **argv) {
     protocol = fdopen(dup(STDOUT_FILENO), "w");
     if (!protocol) return 1;
@@ -71,12 +144,67 @@ int main(int argc, char **argv) {
     avr->vcc = avr->avcc = avr->aref = (uint32_t)strtoul(argv[3], NULL, 10);
     avr->sleep = no_sleep;
     avr->run_cycle_limit = 1;
+
+    /* Hook native ADC conversion trigger so ADC0..ADC5 sample live voltages */
+    avr_irq_t *adc_trig = avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER);
+    if (adc_trig) {
+        avr_irq_register_notify(adc_trig, adc_trigger_cb, avr);
+    }
+
+    /* Hook native UART0 TX/RX and disable simavr poll-sleep/stdio side effects */
+    uint32_t uflags = 0;
+    avr_ioctl(avr, AVR_IOCTL_UART_GET_FLAGS('0'), &uflags);
+    uflags &= ~(AVR_UART_FLAG_STDIO | AVR_UART_FLAG_POLL_SLEEP);
+    avr_ioctl(avr, AVR_IOCTL_UART_SET_FLAGS('0'), &uflags);
+
+    uart_in_irq = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_INPUT);
+    avr_irq_t *uart_out_irq = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUTPUT);
+    avr_irq_t *uart_xon_irq = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUT_XON);
+    avr_irq_t *uart_xoff_irq = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUT_XOFF);
+    if (uart_out_irq) avr_irq_register_notify(uart_out_irq, uart_tx_cb, avr);
+    if (uart_xon_irq) avr_irq_register_notify(uart_xon_irq, uart_xon_cb, avr);
+    if (uart_xoff_irq) avr_irq_register_notify(uart_xoff_irq, uart_xoff_cb, avr);
+
     snapshot(avr);
-    char line[512];
+    char line[2048];
     while (fgets(line, sizeof line, stdin)) {
         /* Windows text-mode pipes send CRLF; accept either line ending. */
         line[strcspn(line, "\r\n")] = 0;
         if (!strcmp(line, "QUIT")) break;
+        if (!strncmp(line, "ADC ", 4)) {
+            unsigned v[6]; char extra;
+            if (sscanf(line + 4, "%u %u %u %u %u %u %c",
+                       &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &extra) != 6)
+                return fail("invalid ADC request");
+            for (int ch = 0; ch < 6; ++ch) {
+                adc_mv[ch] = v[ch] > 6000u ? 6000u : v[ch];
+            }
+            fprintf(protocol, "PYVSM {\"adc\":[%u,%u,%u,%u,%u,%u]}\n",
+                    adc_mv[0], adc_mv[1], adc_mv[2], adc_mv[3], adc_mv[4], adc_mv[5]);
+            fflush(protocol);
+            continue;
+        }
+        if (!strncmp(line, "UART_RX ", 8)) {
+            const char *hex = line + 8;
+            size_t len = strlen(hex);
+            if (len % 2 != 0) return fail("invalid odd-length UART_RX hex");
+            size_t queued = 0;
+            for (size_t i = 0; i < len; i += 2) {
+                int hi = hex_nibble(hex[i]);
+                int lo = hex_nibble(hex[i + 1]);
+                if (hi < 0 || lo < 0) return fail("invalid UART_RX hex digit");
+                size_t next_tail = (rx_tail + 1) % RX_BUF_CAP;
+                if (next_tail != rx_head) {
+                    rx_buf[rx_tail] = (uint8_t)((hi << 4) | lo);
+                    rx_tail = next_tail;
+                    queued++;
+                }
+            }
+            drain_rx();
+            fprintf(protocol, "PYVSM {\"uart_rx_queued\":%zu}\n", queued);
+            fflush(protocol);
+            continue;
+        }
         unsigned long long delta;
         unsigned mask[3], value[3]; char extra;
         if (sscanf(line, "STEP %llu %u %u %u %u %u %u %c", &delta,

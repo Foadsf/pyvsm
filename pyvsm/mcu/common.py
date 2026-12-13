@@ -26,3 +26,4 @@ class Snapshot:
     cycles: int
     pc: int | None
     pins: dict[str, Drive]
+    uart_tx: bytes = b""

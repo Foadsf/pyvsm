@@ -22,7 +22,8 @@ python -m pyvsm
 - Resistors, capacitors, inductors, sources, diode, LED, switch, potentiometer, NPN and approximate behavioral op-amp.
 - Connectivity and electrical checks; real ngspice DC/transient results; voltage-colored wires, current-driven LEDs and probes; graph with primary/reference cursors and delta measurements.
 - Interactive switch/potentiometer edits. Linear capacitor/inductor state is carried across slices; structural edits reset the run.
-- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action. Demos contains ready-to-run firmware + LED circuits for the first three; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
+- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action. Demos contains ready-to-run firmware + LED circuits for the first three plus **Demos > CHC-102WR HMI Thermal Controller (ATmega328P)**; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
+- ATmega328P native `libsimavr` bridge supports analog ADC sampling (`ADC0..ADC5` coupled from live ngspice node voltages on `PC0..PC5`) and full-duplex UART0 (`USART0` byte RX/TX), enabling continuous Hardware-in-the-Loop (HIL) co-simulation over TCP JSON-lines (`--port 19102`) and HTTP JSON telemetry (`--http-port 19103`).
 - Four-channel virtual oscilloscope part (OSCILLOSCOPE, inputs A-D against ground): Run opens a DSO window with V/div, position, DC/AC/GND/OFF coupling per channel, timebase, horizontal position, Auto Setup and Vpp/mean/frequency readouts of the captured nets.
 - Capture timeline: after a batch capture, drag the timeline or press **Animate** to replay wire colours, LED glow and probe readouts on the schematic (real time for captures of 1 s or more).
 - **Demos > PDF: ...** holds six circuits adapted from three tutorial PDFs (exp-6, PROTEUS-d, vsmtut; not included in this repository); see `docs/PDF_MWE_ADAPTATIONS.md` for what follows the source and what was chosen.
@@ -36,6 +37,12 @@ Headless example, in Windows PowerShell from this directory:
 
 ```powershell
 python -m pyvsm pyvsm/mcu/examples/PIC12F629/high.json --simulate --duration .01 --output capture.json
+```
+
+Continuous HIL server example (for external HMIs such as MyLibreLab `CHC102_HMI` + `PyVSM_HIL`):
+
+```powershell
+python -m pyvsm pyvsm/mcu/examples/ATMEGA328P/chc102_hmi/chc102_hmi_plant.json --hil-server --port 19102 --http-port 19103
 ```
 
 ## Native backends

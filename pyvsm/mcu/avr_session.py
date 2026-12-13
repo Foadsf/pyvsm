@@ -132,6 +132,42 @@ class AvrSession:
             raise BackendError("native AVR bridge: " + payload["error"])
         return payload
 
+    def set_adc_voltages(self, voltages: dict[int, float]) -> None:
+        """Feed live analog voltages (V) into ATmega328P ADC0..ADC5."""
+        mv = [0] * 6
+        for ch, volts in voltages.items():
+            if not isinstance(ch, int) or isinstance(ch, bool) or not 0 <= ch <= 5:
+                raise BackendError(f"invalid AVR ADC channel: {ch}")
+            if not math.isfinite(volts):
+                raise BackendError(f"non-finite ADC voltage on ADC{ch}")
+            mv[ch] = max(0, min(6000, round(volts * 1000.0)))
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                raise BackendError("AVR session is closed or native bridge has exited")
+            try:
+                self._proc.stdin.write("ADC " + " ".join(str(x) for x in mv) + "\n")
+                self._proc.stdin.flush()
+                self._response()
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise BackendError(f"native AVR ADC update failed: {exc}") from exc
+
+    def send_uart(self, data: bytes) -> int:
+        """Queue bytes into ATmega328P UART0 RX (UDR0)."""
+        if not data:
+            return 0
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                raise BackendError("AVR session is closed or native bridge has exited")
+            try:
+                self._proc.stdin.write(f"UART_RX {data.hex()}\n")
+                self._proc.stdin.flush()
+                resp = self._response()
+                return int(resp.get("uart_rx_queued", 0))
+            except (OSError, ValueError, TypeError) as exc:
+                self.close()
+                raise BackendError(f"native AVR UART RX failed: {exc}") from exc
+
     def advance(self, cycles: int, inputs: dict[str, float]) -> Snapshot:
         if not isinstance(cycles, int) or isinstance(cycles, bool) or not 0 <= cycles <= 10_000_000:
             raise BackendError("AVR advance cycles must be an integer in 0..10000000")
@@ -161,7 +197,9 @@ class AvrSession:
                             # A short can pull PIN low without changing PORT.
                             int(bool(latch & mask)) if ddr & mask else None,
                             bool(latch & mask) if not ddr & mask else False)
-                return Snapshot(cycles=data["cycles"], pc=data["pc"], pins=pins)
+                uart_hex = data.get("uart_tx", "")
+                uart_tx = bytes.fromhex(uart_hex) if uart_hex else b""
+                return Snapshot(cycles=data["cycles"], pc=data["pc"], pins=pins, uart_tx=uart_tx)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self.close()
                 raise BackendError(f"native AVR exchange failed: {exc}") from exc

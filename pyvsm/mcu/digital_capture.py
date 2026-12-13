@@ -23,6 +23,11 @@ def run_digital(circuit, comp, source, clock, compiler, ext, duration, quantum,
     def native_inputs(result):
         values = gpio_inputs(comp, ext, result)
         return values if avr else {"P" + key[1:]: v for key, v in values.items()}
+    def adc_inputs(result):
+        if not avr:
+            return {}
+        raw = gpio_inputs(comp, ext, result)
+        return {ch: raw[f"PC{ch}"] for ch in range(6) if f"PC{ch}" in raw}
     def pin_drives(snapshot):
         return snapshot.pins if avr else {"R" + k[1:]: v for k, v in snapshot.pins.items()}
     def deck(drives, state=None):
@@ -55,6 +60,10 @@ def run_digital(circuit, comp, source, clock, compiler, ext, duration, quantum,
                 raise CaptureCancelled("MCU capture cancelled; partial data was discarded")
             remaining = duration - last_time
             cycles = max(1, math.ceil(min(quantum, remaining) * cycle_hz))
+            if avr:
+                adc_map = adc_inputs(electrical)
+                if adc_map:
+                    with_session.set_adc_voltages(adc_map)
             snapshot = with_session.advance(cycles, native_inputs(electrical))
             now = snapshot.cycles / cycle_hz
             if snapshot.cycles <= last_cycles or now <= last_time:

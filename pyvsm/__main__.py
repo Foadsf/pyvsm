@@ -19,7 +19,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-step", type=float, default=None, help="maximum native timestep / GPIO coupling interval in seconds")
     parser.add_argument("--output", help="write capture JSON to this path")
     parser.add_argument("--create-mcu-examples", metavar="DIRECTORY", help="build editable three-target GPIO examples")
+    parser.add_argument("--hil-server", action="store_true", help="run continuous interactive HIL co-simulation server (libsimavr + ngspice)")
+    parser.add_argument("--host", default="127.0.0.1", help="HIL server bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=19102, help="HIL TCP JSON-line port (default 19102)")
+    parser.add_argument("--http-port", type=int, default=19103, help="HIL HTTP telemetry port (0 to disable, default 19103)")
     args = parser.parse_args(argv)
+    if args.hil_server:
+        from .engine.base import SimulationError
+        from .mcu.hil_server import serve_hil
+        project = args.project or str(
+            Path(__file__).resolve().parent / "mcu" / "examples" / "ATMEGA328P" / "chc102_hmi" / "chc102_hmi_plant.json"
+        )
+        try:
+            return serve_hil(project, host=args.host, port=args.port, http_port=args.http_port or None)
+        except (SimulationError, ValueError, OSError) as exc:
+            print(f"HIL server failed: {exc}", file=sys.stderr)
+            return 2
     if args.simulate or args.create_mcu_examples:
         from .engine.base import SimulationError
         from .mcu.cli import create_examples, simulate
