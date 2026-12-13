@@ -10,12 +10,12 @@ Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) shi
 
 | OS | Architecture | Single-File Executable |
 |---|---|---|
-| Windows | `x64` (`amd64`) | `pyvsm-0.1.0-windows-x64.exe` |
-| Windows | `arm64` | `pyvsm-0.1.0-windows-arm64.exe` |
-| Linux | `x86_64` | `pyvsm-0.1.0-linux-x86_64` |
-| Linux | `aarch64` (`arm64`) | `pyvsm-0.1.0-linux-aarch64` |
-| macOS | `arm64` (Apple Silicon) | `pyvsm-0.1.0-macos-arm64` |
-| macOS | `x64` (Intel) | `pyvsm-0.1.0-macos-x64` |
+| Windows | `x64` (`amd64`) | `pyvsm-0.1.1-windows-x64.exe` |
+| Windows | `arm64` | `pyvsm-0.1.1-windows-arm64.exe` |
+| Linux | `x86_64` | `pyvsm-0.1.1-linux-x86_64` |
+| Linux | `aarch64` (`arm64`) | `pyvsm-0.1.1-linux-aarch64` |
+| macOS | `arm64` (Apple Silicon) | `pyvsm-0.1.1-macos-arm64` |
+| macOS | `x64` (Intel) | `pyvsm-0.1.1-macos-x64` |
 
 All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
 
@@ -37,7 +37,7 @@ python -m pyvsm
 - Resistors, capacitors, inductors, sources, diode, LED, switch, potentiometer, NPN and approximate behavioral op-amp.
 - Connectivity and electrical checks; real ngspice DC/transient results; voltage-colored wires, current-driven LEDs and probes; graph with primary/reference cursors and delta measurements.
 - Interactive switch/potentiometer edits. Linear capacitor/inductor state is carried across slices; structural edits reset the run.
-- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action. Demos contains ready-to-run firmware + LED circuits for the first three plus **Demos > CHC-102WR HMI Thermal Controller (ATmega328P)**; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
+- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action. Demos contains ready-to-run firmware + LED circuits for the first three plus **Demos > CHC-102WR HMI Thermal Controller (ATmega328P)** and **Demos > CHA-102WR Status & I/O Controller (ATmega328P)**; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
 - ATmega328P native `libsimavr` bridge supports analog ADC sampling (`ADC0..ADC5` coupled from live ngspice node voltages on `PC0..PC5`) and full-duplex UART0 (`USART0` byte RX/TX), enabling continuous Hardware-in-the-Loop (HIL) co-simulation over TCP JSON-lines (`--port 19102`) and HTTP JSON telemetry (`--http-port 19103`).
 - Four-channel virtual oscilloscope part (OSCILLOSCOPE, inputs A-D against ground): Run opens a DSO window with V/div, position, DC/AC/GND/OFF coupling per channel, timebase, horizontal position, Auto Setup and Vpp/mean/frequency readouts of the captured nets.
 - Capture timeline: after a batch capture, drag the timeline or press **Animate** to replay wire colours, LED glow and probe readouts on the schematic (real time for captures of 1 s or more).

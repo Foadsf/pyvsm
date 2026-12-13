@@ -211,6 +211,9 @@ class MainWindow(QMainWindow):
         act_hmi = QAction("CHC-102WR HMI Thermal Controller (ATmega328P)", self)
         act_hmi.triggered.connect(self.load_chc102_demo)
         m.addAction(act_hmi)
+        act_cha = QAction("CHA-102WR Status & I/O Controller (ATmega328P)", self)
+        act_cha.triggered.connect(self.load_cha102_demo)
+        m.addAction(act_cha)
         from ..model.pdf_mwes import PDF_MWES
         m.addSeparator()
         for name in PDF_MWES:
@@ -492,6 +495,30 @@ class MainWindow(QMainWindow):
         self.circuit._notify()
         self.project_path = path
         self.project_name = "CHC-102WR HMI Thermal Controller"
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._sync_capture_controls()
+
+    def load_cha102_demo(self) -> None:
+        if self._capture_worker is not None or not self._confirm_discard():
+            return
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "mcu"
+            / "examples"
+            / "ATMEGA328P"
+            / "cha102_hmi"
+            / "cha102_hmi_plant.json"
+        )
+        loaded = load_project(path)
+        self.stop()
+        self.select_mode()
+        self.circuit.load_dict(loaded.to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = path
+        self.project_name = "CHA-102WR Status & I/O Controller"
         self._saved_snapshot = self.circuit.to_dict()
         self._update_title()
         self.view.fit_all()

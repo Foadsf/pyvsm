@@ -128,3 +128,80 @@ def chc102_hmi_circuit(firmware):
     graph.add_probe(pb2, "OUT35")
     graph.clear_history()
     return graph
+
+
+def cha102_hmi_circuit(firmware):
+    """CHA-102WR Status & I/O controller plant coupled to ATmega328P.
+
+    - V1 (5 V) powers U1 (ATmega328P @ 16 MHz).
+    - PB0 (OUT 1 actuator) drives diode D1 -> R1 (3.3k) -> analog process node PROC_V (PC0/ADC0).
+    - V2 (0.50 V = 2.0 % baseline) couples to PROC_V via R2 (10k); C1 (100uF) models load inertia.
+    - PB1 (OUT 2 OK), PB2 (OUT 3 NG), and PB3 (OUT 4 Alarm) each drive an LED + 330 ohm load to GND.
+    - PD2 (IN 1) and PD3 (IN 2) have 10k pull-downs to GND (driven by HIL inputs).
+    """
+    graph = CircuitGraph()
+    graph.add_component(K.ATMEGA328P, (34, 20), params={"firmware": str(firmware), "clock_hz": "16e6"})
+    mcu = graph.components["U1"]
+
+    vcc = mcu.pin_world("VCC")
+    gnd = mcu.pin_world("GND")
+    pb0 = mcu.pin_world("PB0")
+    pb1 = mcu.pin_world("PB1")
+    pb2 = mcu.pin_world("PB2")
+    pb3 = mcu.pin_world("PB3")
+    pc0 = mcu.pin_world("PC0")
+    pd2 = mcu.pin_world("PD2")
+    pd3 = mcu.pin_world("PD3")
+
+    # 5 V MCU power supply (V1) and MCU GND
+    graph.add_component(K.V_SOURCE, (20, 4), params={"dc": "5"})
+    graph.add_component(K.GND, (20, 8))
+    graph.add_wire_path([(20, 2), (28, 2), (28, vcc[1]), vcc])
+    graph.add_wire_path([(20, 6), (20, 8)])
+    graph.add_component(K.GND, (26, gnd[1]))
+    graph.add_wire_path([gnd, (26, gnd[1])])
+
+    # OUT 1 (PB0) -> Diode D1 -> R1 (3.3k) -> PROC_V bus (x=10) -> PC0/ADC0
+    graph.add_component(K.DIODE, (22, pb0[1]), 180)
+    graph.add_component(K.RESISTOR, (16, pb0[1]), params={"value": "3.3k"})
+    graph.add_wire_path([pb0, (24, pb0[1])])
+    graph.add_wire_path([(20, pb0[1]), (18, pb0[1])])
+    graph.add_wire_path([(14, pb0[1]), (10, pb0[1]), (10, pc0[1]), pc0])
+
+    # Baseline process source V2 (0.50 V = 2.0 %) -> R2 (10k) -> PROC_V bus (x=10)
+    graph.add_component(K.V_SOURCE, (0, pc0[1] + 2), params={"dc": "0.5"})
+    graph.add_component(K.GND, (0, pc0[1] + 6))
+    graph.add_component(K.RESISTOR, (5, pc0[1]), params={"value": "10k"})
+    graph.add_wire_path([(0, pc0[1]), (3, pc0[1])])
+    graph.add_wire_path([(7, pc0[1]), (10, pc0[1])])
+    graph.add_wire_path([(0, pc0[1] + 4), (0, pc0[1] + 6)])
+
+    # Process inertia capacitance C1 (100 uF) from PROC_V bus (x=10) to GND
+    graph.add_component(K.CAPACITOR, (10, pc0[1] + 4), 90, params={"value": "100u"})
+    graph.add_component(K.GND, (10, pc0[1] + 8))
+    graph.add_wire_path([(10, pc0[1]), (10, pc0[1] + 2)])
+    graph.add_wire_path([(10, pc0[1] + 6), (10, pc0[1] + 8)])
+
+    # OUT 2 (PB1 OK), OUT 3 (PB2 NG), OUT 4 (PB3 Alarm) -> LED + 330 ohm -> local GND
+    for pin_pos in (pb1, pb2, pb3):
+        graph.add_component(K.LED, (24, pin_pos[1]), 180)
+        graph.add_component(K.RESISTOR, (18, pin_pos[1]), params={"value": "330"})
+        graph.add_component(K.GND, (14, pin_pos[1]))
+        graph.add_wire_path([pin_pos, (26, pin_pos[1])])
+        graph.add_wire_path([(22, pin_pos[1]), (20, pin_pos[1])])
+        graph.add_wire_path([(16, pin_pos[1]), (14, pin_pos[1])])
+
+    # IN 1 (PD2) and IN 2 (PD3) pull-down resistors to local GND
+    for pin_pos in (pd2, pd3):
+        graph.add_component(K.RESISTOR, (44, pin_pos[1]), params={"value": "10k"})
+        graph.add_component(K.GND, (48, pin_pos[1]))
+        graph.add_wire_path([pin_pos, (42, pin_pos[1])])
+        graph.add_wire_path([(46, pin_pos[1]), (48, pin_pos[1])])
+
+    graph.add_probe(pc0, "PROC_V")
+    graph.add_probe(pb0, "OUT1_ACT")
+    graph.add_probe(pb1, "OUT2_OK")
+    graph.add_probe(pb2, "OUT3_NG")
+    graph.add_probe(pb3, "OUT4_ALM")
+    graph.clear_history()
+    return graph

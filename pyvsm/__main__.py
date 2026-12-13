@@ -12,7 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description="PyVSM circuit simulation MVP")
     parser.add_argument("project", nargs="?", help="JSON schematic to open")
-    parser.add_argument("--version", action="version", version="PyVSM 0.1.0")
+    parser.add_argument("--version", action="version", version="PyVSM 0.1.1")
     parser.add_argument("--check-backends", action="store_true", help="report ngspice availability")
     parser.add_argument("--simulate", action="store_true", help="capture a firmware schematic without Qt")
     parser.add_argument("--duration", type=float, default=None, help="capture duration in seconds (defaults to project settings)")

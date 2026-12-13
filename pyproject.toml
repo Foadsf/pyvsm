@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyvsm"
-version = "0.1.0"
+version = "0.1.1"
 description = "PyVSM - schematic circuit simulator with ngspice and real firmware workbenches"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

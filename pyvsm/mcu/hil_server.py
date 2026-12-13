@@ -71,7 +71,57 @@ def _parse_chc102_telemetry(line: str) -> dict[str, Any] | None:
     }
 
 
+def _parse_cha102_telemetry(line: str) -> dict[str, Any] | None:
+    """Parse ASCII telemetry emitted by cha102_controller.c over ATmega328P UART0."""
+    line = line.strip()
+    if not line or not line.startswith("R="):
+        return None
+    kv: dict[str, str] = {}
+    for part in line.split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            kv[k.strip()] = v.strip()
+    try:
+        running = kv["R"] == "1"
+        mode_high = kv["M"] == "H"
+        inputs_mask = int(kv.get("IN", "0"), 16)
+        outputs_mask = int(kv.get("OUT", "0"), 16)
+        ok_count = int(kv["OK"])
+        ng_count = int(kv["NG"])
+        total_count = int(kv["TOT"])
+        time_limit_pct = int(kv["TL"]) / 10.0
+        high_limit_pct = int(kv["HL"]) / 10.0
+        process_pct = int(kv["PV"]) / 10.0
+        alarm = kv.get("AL", "0") == "1"
+        adc_raw = int(kv.get("E", "0"))
+    except (KeyError, ValueError):
+        return None
+    return {
+        "profile": "cha102",
+        "running": running,
+        "mode_high": mode_high,
+        "mode": "HIGH" if mode_high else "LOW",
+        "inputs_mask": inputs_mask,
+        "outputs_mask": outputs_mask,
+        "ok_count": ok_count,
+        "ng_count": ng_count,
+        "total_count": total_count,
+        "time_limit_pct": round(time_limit_pct, 1),
+        "high_limit_pct": round(high_limit_pct, 1),
+        "process_pct": round(process_pct, 1),
+        "alarm": alarm,
+        "adc_raw": adc_raw,
+        "uart_line": line,
+    }
+
+
 def _status_text(telemetry: dict[str, Any]) -> str:
+    if telemetry.get("profile") == "cha102":
+        if telemetry.get("alarm"):
+            return "ALARM - High Limit Exceeded"
+        if telemetry.get("running"):
+            return "Running (High Mode)" if telemetry.get("mode_high", True) else "Running (Low Mode)"
+        return "Stopped - Ready"
     mode = telemetry.get("mode", "MAN")
     heater = telemetry.get("heater_on", False)
     if mode == "RUN":
@@ -141,21 +191,45 @@ class HilSimulation:
         self._uart_tx_buf = ""
         self.sim_time_s = 0.0
         self.cpu_cycles = 0
-        self.last_telemetry: dict[str, Any] = {
-            "temp_f": 74.5,
-            "setup_temp_f": 78.0,
-            "heater_on": False,
-            "mode": "MAN",
-            "p30": False,
-            "p31": False,
-            "out34_pct": 30,
-            "out35_pct": 30,
-            "out34_on": False,
-            "out35_on": False,
-            "timer_ticks": 0,
-            "adc_raw": 434,
-            "uart_line": "",
-        }
+        self.profile = (
+            "cha102"
+            if ("cha102" in self.circuit_path.stem.lower() or "cha102" in self.firmware.stem.lower())
+            else "chc102"
+        )
+        if self.profile == "cha102":
+            self.last_telemetry = {
+                "profile": "cha102",
+                "running": False,
+                "mode_high": True,
+                "mode": "HIGH",
+                "inputs_mask": 0,
+                "outputs_mask": 0x10,
+                "ok_count": 4000,
+                "ng_count": 4000,
+                "total_count": 3645,
+                "time_limit_pct": 8.0,
+                "high_limit_pct": 5.1,
+                "process_pct": 2.0,
+                "alarm": False,
+                "adc_raw": 102,
+                "uart_line": "",
+            }
+        else:
+            self.last_telemetry = {
+                "temp_f": 74.5,
+                "setup_temp_f": 78.0,
+                "heater_on": False,
+                "mode": "MAN",
+                "p30": False,
+                "p31": False,
+                "out34_pct": 30,
+                "out35_pct": 30,
+                "out34_on": False,
+                "out35_on": False,
+                "timer_ticks": 0,
+                "adc_raw": 434,
+                "uart_line": "",
+            }
         self._closed = False
 
         # Start persistent native ATmega328P CPU and run past startup init
@@ -193,6 +267,29 @@ class HilSimulation:
         """Translate high-level HMI control events into real AVR UART0 commands + PD2/PD3 pin voltages."""
         cmds: list[str] = []
         with self._lock:
+            if self.profile == "cha102":
+                if "running" in msg:
+                    cmds.append("G\n" if bool(msg["running"]) else "P\n")
+                if "mode_high" in msg:
+                    cmds.append("H\n" if bool(msg["mode_high"]) else "L\n")
+                if "time_limit_pct" in msg:
+                    tenths = max(0, min(999, round(float(msg["time_limit_pct"]) * 10.0)))
+                    cmds.append(f"T{tenths}\n")
+                if "high_limit_pct" in msg:
+                    tenths = max(0, min(999, round(float(msg["high_limit_pct"]) * 10.0)))
+                    cmds.append(f"K{tenths}\n")
+                if "inputs_mask" in msg:
+                    mask = int(msg["inputs_mask"]) & 0x7F
+                    self._external_pins["PD2"] = self.supply_v if (mask & 0x01) else 0.0
+                    self._external_pins["PD3"] = self.supply_v if (mask & 0x02) else 0.0
+                    cmds.append(f"I{mask:02X}\n")
+                if msg.get("reset_counters"):
+                    cmds.append("Z\n")
+                if msg.get("ack_alarm"):
+                    cmds.append("A\n")
+                for c in cmds:
+                    self._pending_uart_rx.extend(c.encode("ascii"))
+                return
             if "p30" in msg:
                 self._external_pins["PD2"] = self.supply_v if bool(msg["p30"]) else 0.0
             if "p31" in msg:
@@ -242,8 +339,8 @@ class HilSimulation:
                 self._avr.send_uart(tx_to_mcu)
 
             # 3. Advance native ATmega328P enough cycles for full UART RX/TX + ADC + control loop
-            # At 38400 baud, ~417 cycles/bit (~4170 cycles/byte); 60 bytes = ~250k cycles.
-            cycles = max(300_000, min(2_000_000, int(round(dt * self.clock_hz))))
+            # At 38400 baud, ~4170 cycles/byte; allow >= 500k cycles (~120 bytes RX+TX) per step.
+            cycles = max(500_000, min(2_000_000, int(round(dt * self.clock_hz))))
             snap = self._avr.advance(cycles, self._pin_inputs(self._electrical))
             self.cpu_cycles = snap.cycles
 
@@ -252,7 +349,11 @@ class HilSimulation:
                 self._uart_tx_buf += snap.uart_tx.decode("ascii", errors="replace")
                 while "\n" in self._uart_tx_buf:
                     line, self._uart_tx_buf = self._uart_tx_buf.split("\n", 1)
-                    parsed = _parse_chc102_telemetry(line)
+                    parsed = (
+                        _parse_cha102_telemetry(line)
+                        if self.profile == "cha102"
+                        else _parse_chc102_telemetry(line)
+                    )
                     if parsed is not None:
                         self.last_telemetry = parsed
 
@@ -280,6 +381,24 @@ class HilSimulation:
 
     def _state_payload_locked(self) -> dict[str, Any]:
         t = dict(self.last_telemetry)
+        if self.profile == "cha102":
+            t.update(
+                {
+                    "ok": True,
+                    "status_text": _status_text(t),
+                    "backend": f"libsimavr + {self.engine.name}",
+                    "sim_time_s": round(self.sim_time_s, 3),
+                    "cpu_cycles": self.cpu_cycles,
+                    "proc_v": self._node_v("PC0"),
+                    "out1_v": self._node_v("PB0"),
+                    "out2_v": self._node_v("PB1"),
+                    "out3_v": self._node_v("PB2"),
+                    "out4_v": self._node_v("PB3"),
+                    "in1_v": self._node_v("PD2"),
+                    "in2_v": self._node_v("PD3"),
+                }
+            )
+            return t
         t.update(
             {
                 "ok": True,
