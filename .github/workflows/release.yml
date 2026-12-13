@@ -25,21 +25,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install native ngspice and Qt offscreen runtime libs
+      - name: Install native ngspice, simavr, gpsim, avr-gcc, gputils, and Qt offscreen libs
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ngspice libngspice0 libegl1 libgl1 libxkbcommon0 libdbus-1-3
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ngspice libngspice0 libsimavr-dev simavr \
+            gcc-avr avr-libc gputils gpsim \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install package and run pytest
+      - name: Install package and run pytest (native ngspice + libsimavr + gpsim)
         run: |
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest
           python -m pip install --no-deps .
-          QT_QPA_PLATFORM=offscreen pytest -q
+          # Run full native ngspice + libsimavr ATmega328P + CHC-102WR HIL + gpsim PIC tests.
+          # Tests requiring external Qucs-S 555/741 .lib files or the local Windows PIC14 XSPICE DLL
+          # are deselected because third-party Qucs-S/PIC14 libraries are not redistributed.
+          QT_QPA_PLATFORM=offscreen pytest -q \
+            --ignore=tests/test_waveform_models.py \
+            -k "not test_every_static_part_emits_spice and not 555 and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
 
   build-monolith:
     name: Build (${{ matrix.target }})

@@ -68,42 +68,63 @@ class WslRuntime:
         self._home = None
 
     def prefix(self) -> list[str]:
+        if os.name != "nt":
+            return []
         if not self.wsl:
             raise BackendError("WSL is unavailable; configure PYVSM_WSL_EXE")
         return [self.wsl, "-d", self.distro, "--"]
 
     def run(self, command: list[str], timeout_s: float = 20):
-        env = {**os.environ, "WSL_UTF8": "1"}
+        env = {**os.environ, "WSL_UTF8": "1"} if os.name == "nt" else dict(os.environ)
         return execute(self.prefix() + command, timeout_s, env=env)
 
     @property
     def home(self):
         if self._home is None:
-            proc = self.run(["printenv", "HOME"])
-            self._home = proc.stdout.strip()
-            if proc.returncode or not self._home.startswith("/"):
-                raise BackendError("could not resolve WSL home: " + proc.stderr.strip())
+            if os.name != "nt":
+                self._home = str(Path.home())
+            else:
+                proc = self.run(["printenv", "HOME"])
+                self._home = proc.stdout.strip()
+                if proc.returncode or not self._home.startswith("/"):
+                    raise BackendError("could not resolve WSL home: " + proc.stderr.strip())
         return self._home
 
     @property
     def ld_path(self):
         root = to_wsl(self.root)
-        return ":".join([root + suffix for suffix in (
+        parts = [root + suffix for suffix in (
             "/usr/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib/gpsim")] + [
             self.home + "/.local/usr/lib/x86_64-linux-gnu",
-            self.home + "/.local/lib/x86_64-linux-gnu"])
+            self.home + "/.local/lib/x86_64-linux-gnu"]
+        if os.name != "nt" and os.environ.get("LD_LIBRARY_PATH"):
+            parts.append(os.environ["LD_LIBRARY_PATH"])
+        return ":".join(parts)
 
     def command(self, executable: str, args: list[str]) -> list[str]:
+        if os.name != "nt":
+            return [executable, *args]
         return self.prefix() + ["env", "LD_LIBRARY_PATH=" + self.ld_path, executable, *args]
 
     def simulator(self, target: str) -> str:
         if target == "ATmega328P":
             configured = os.environ.get("PYVSM_SIMAVR_EXE")
             if configured:
-                return to_wsl(configured)
+                return to_wsl(configured) if os.name == "nt" else configured
+            if os.name != "nt":
+                native = shutil.which("simavr")
+                if native:
+                    return native
             staged = self.root / "usr/bin/simavr"
             return to_wsl(staged) if staged.is_file() else self.home + "/.local/usr/bin/simavr"
-        return to_wsl(os.environ.get("PYVSM_GPSIM_EXE", str(self.root / "usr/bin/gpsim")))
+        configured = os.environ.get("PYVSM_GPSIM_EXE")
+        if configured:
+            return to_wsl(configured) if os.name == "nt" else configured
+        if os.name != "nt":
+            native = shutil.which("gpsim")
+            if native:
+                return native
+        return to_wsl(str(self.root / "usr/bin/gpsim"))
 
 
 def firmware_path(path: str | Path) -> Path:
