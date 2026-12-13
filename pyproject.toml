@@ -29,7 +29,7 @@ include = ["pyvsm*"]
 [tool.setuptools.package-data]
 "pyvsm" = ["examples/pdf_mwes/*.json", "examples/pdf_mwes/*/*.asm", "examples/pdf_mwes/*/*.hex"]
 "pyvsm.backends" = ["examples/*.S", "examples/*.asm"]
-"pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm"]
+"pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.json", "examples/*/*/*.elf", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

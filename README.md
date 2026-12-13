@@ -4,6 +4,21 @@ This is the working application. The older `pyvsm.py`, `pyvsm_studio_ux.py` and 
 
 The scope is circuit simulation and schematic capture. PCB design, routing, footprints and fabrication are excluded.
 
+## Download Monolithic Portable Binaries
+
+Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) ships single-file monolithic portable executables for all 6 major desktop OS/architecture targets (no Python install, no installer, no archive extraction, no FUSE required):
+
+| OS | Architecture | Single-File Executable |
+|---|---|---|
+| Windows | `x64` (`amd64`) | `pyvsm-0.1.0-windows-x64.exe` |
+| Windows | `arm64` | `pyvsm-0.1.0-windows-arm64.exe` |
+| Linux | `x86_64` | `pyvsm-0.1.0-linux-x86_64` |
+| Linux | `aarch64` (`arm64`) | `pyvsm-0.1.0-linux-aarch64` |
+| macOS | `arm64` (Apple Silicon) | `pyvsm-0.1.0-macos-arm64` |
+| macOS | `x64` (Intel) | `pyvsm-0.1.0-macos-x64` |
+
+All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
+
 ## Run
 
 Windows PowerShell, from this folder:
