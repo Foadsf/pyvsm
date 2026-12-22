@@ -305,6 +305,8 @@ int main(int argc, char **argv) {
         while (avr->cycle < target) {
             avr_cycle_count_t left = target - avr->cycle;
             avr->run_cycle_limit = left < FREE_RUN_CYCLES ? left : FREE_RUN_CYCLES;
+            /* avr_run uses the count of the previous call and the limit for the next one. */
+            if (avr->run_cycle_count > left) avr->run_cycle_count = left;
             int state = avr_run(avr);
             if (state == cpu_Crashed || state == cpu_Done)
                 return fail("native AVR stopped or crashed while advancing");

@@ -175,3 +175,4 @@ In commands `{value}` is the value of the signal and `{name}` that of another in
 * PWM is recognised at the hardware timers of the ATmega328P. UART and analog inputs are supported for the ATmega328P only; the PIC controllers have digital pins.
 * Parts with their own time behaviour (NE555, digital clock, counters, signal generators) are refused in a server, because the circuit is solved step by step.
 * Several clients may be connected. They share the inputs; the last value wins.
+* The speed depends on the computer. `python scripts/measure_link.py` measures it. On an Intel Core i7-11850H with Windows, libsimavr in WSL and 30 to 40 % load by other programs, the Uno example ran at 57 % of real time; reading all outputs took 0.4 ms (median), an exchange with `sync` 29 ms, and the way from a button through the firmware to the LED 70 ms (95 %: 88 ms, maximum 101 ms of 83).
