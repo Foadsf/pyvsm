@@ -37,6 +37,19 @@ low 16 bits), reads all requested measurements, and rejects missing or invalid
 results. `close()` sends `quit`, with bounded process termination on failure.
 Native transcripts are written to `<workdir>/pic18_session.log`.
 
+## HEX images
+
+gpsim 0.32.1 reads only complete 16-bit words at even addresses. A record which
+begins at an odd address is misplaced, and a single byte is dropped. gputils
+always writes the PIC18F452 configuration that way (`:03000100...` at 0x300001),
+so gpsim used to keep the watchdog enabled and reset the program after 2,304,001
+cycles at 4 MHz. `pyvsm.backends.gpsim_hex` therefore gives gpsim a temporary
+copy with aligned records, in which missing halves of words are erased bytes
+(0xFF). The firmware file is only read. This applies to `Pic18Session`,
+`Pic16F84Session` and the batch route `run_pic18`. Images with a wrong checksum
+or without an end-of-file record are rejected; gpsim itself would run whatever it
+had loaded until then. COD images are passed on unchanged.
+
 ## Existing native source used
 
 The implementation and test fixtures adapt these installed examples, preserving

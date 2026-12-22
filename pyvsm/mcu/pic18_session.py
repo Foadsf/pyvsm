@@ -15,6 +15,7 @@ import threading
 import time
 
 from ..backends.common import BackendError, WslRuntime, firmware_path, to_wsl
+from ..backends.gpsim_hex import gpsim_image
 from .common import Drive, MCUError, Snapshot
 
 
@@ -66,19 +67,21 @@ class GpsimSession:
             if image.suffix.lower() not in (".hex", ".cod"):
                 raise MCUError(f"{self.LABEL} requires HEX or COD firmware")
             runtime = WslRuntime()
-            command = runtime.command(runtime.simulator(self.LABEL),
-                ["-i", "-p", self.PROCESSOR, to_wsl(image)])
-            # Binary LF-only stdin matters on Windows. CRLF feeds gpsim an empty
-            # second line, which repeats the previous command (including run).
-            self._process = subprocess.Popen(command, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                env={**os.environ, "WSL_UTF8": "1"},
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self._reader = threading.Thread(target=self._pump, daemon=True,
-                                            name=f"pyvsm-{self.PROCESSOR}-output")
-            self._reader.start()
-            self._exchange([f"frequency {clock_hz}", f"{self.PROCESSOR}.Vdd = {supply_v:.12g}",
-                            "module library libgpsim_modules"])
+            with gpsim_image(image) as loaded:
+                command = runtime.command(runtime.simulator(self.LABEL),
+                    ["-i", "-p", self.PROCESSOR, to_wsl(loaded)])
+                # Binary LF-only stdin matters on Windows. CRLF feeds gpsim an empty
+                # second line, which repeats the previous command (including run).
+                self._process = subprocess.Popen(command, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    env={**os.environ, "WSL_UTF8": "1"},
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self._reader = threading.Thread(target=self._pump, daemon=True,
+                                                name=f"pyvsm-{self.PROCESSOR}-output")
+                self._reader.start()
+                # The answer shows that gpsim has loaded the image.
+                self._exchange([f"frequency {clock_hz}", f"{self.PROCESSOR}.Vdd = {supply_v:.12g}",
+                                "module library libgpsim_modules"])
             self.advance(0, {})
         except (OSError, BackendError, MCUError) as exc:
             self.close()
