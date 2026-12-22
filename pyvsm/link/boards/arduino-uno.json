@@ -1,0 +1,29 @@
+{
+  "format": "board-link-board/1",
+  "id": "arduino-uno",
+  "name": "Arduino Uno R3",
+  "mcu": "ATMEGA328P",
+  "clock_hz": 16000000,
+  "pins": [
+    {"name": "D0", "mcu": "PD0", "modes": ["input", "output", "pullup", "uart.rx"]},
+    {"name": "D1", "mcu": "PD1", "modes": ["input", "output", "pullup", "uart.tx"]},
+    {"name": "D2", "mcu": "PD2", "modes": ["input", "output", "pullup"]},
+    {"name": "D3", "mcu": "PD3", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D4", "mcu": "PD4", "modes": ["input", "output", "pullup"]},
+    {"name": "D5", "mcu": "PD5", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D6", "mcu": "PD6", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D7", "mcu": "PD7", "modes": ["input", "output", "pullup"]},
+    {"name": "D8", "mcu": "PB0", "modes": ["input", "output", "pullup"]},
+    {"name": "D9", "mcu": "PB1", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D10", "mcu": "PB2", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D11", "mcu": "PB3", "modes": ["input", "output", "pullup", "pwm"]},
+    {"name": "D12", "mcu": "PB4", "modes": ["input", "output", "pullup"]},
+    {"name": "D13", "mcu": "PB5", "modes": ["input", "output", "pullup"]},
+    {"name": "A0", "mcu": "PC0", "modes": ["input", "output", "pullup", "analog"]},
+    {"name": "A1", "mcu": "PC1", "modes": ["input", "output", "pullup", "analog"]},
+    {"name": "A2", "mcu": "PC2", "modes": ["input", "output", "pullup", "analog"]},
+    {"name": "A3", "mcu": "PC3", "modes": ["input", "output", "pullup", "analog"]},
+    {"name": "A4", "mcu": "PC4", "modes": ["input", "output", "pullup", "analog"]},
+    {"name": "A5", "mcu": "PC5", "modes": ["input", "output", "pullup", "analog"]}
+  ]
+}

@@ -36,6 +36,7 @@ class GpsimSession:
     PROCESSOR = ""
     PIN_SYMBOLS: dict[str, str] = {}
     REGISTERS: tuple[str, ...] = ()
+    keep_log = True  # a continuous run would grow without limit
 
     def _weak_pullup(self, pin: str, direction: str, registers: dict[str, int]) -> bool:
         return False
@@ -121,9 +122,10 @@ class GpsimSession:
             self._pending += chunk
         data, self._pending = self._pending[:match.end()], self._pending[match.end():]
         text = data.decode("utf-8", errors="replace")
-        self.raw_log += text
-        with self.log_path.open("a", encoding="utf-8") as log:
-            log.write(text)
+        if self.keep_log:
+            self.raw_log += text
+            with self.log_path.open("a", encoding="utf-8") as log:
+                log.write(text)
         if re.search(r"\*\*\*ERROR|syntax error|failed to|unable to open|unknown processor|not found"
                      r"|not a valid processor|no cpu has been selected", text, re.I):
             raise MCUError(f"{self.LABEL} simulator rejected a command:\n" + text)

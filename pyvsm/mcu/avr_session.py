@@ -67,6 +67,7 @@ class AvrSession:
             raise BackendError("AVR supply must be finite and in 0..6 V")
         self.supply_v = supply_v
         self.clock_hz = clock_hz
+        self._cycles = 0
         try:
             self.firmware = firmware_path(firmware)
         except LegacyBackendError as exc:
@@ -199,7 +200,11 @@ class AvrSession:
                             bool(latch & mask) if not ddr & mask else False)
                 uart_hex = data.get("uart_tx", "")
                 uart_tx = bytes.fromhex(uart_hex) if uart_hex else b""
-                return Snapshot(cycles=data["cycles"], pc=data["pc"], pins=pins, uart_tx=uart_tx)
+                elapsed, self._cycles = data["cycles"] - self._cycles, data["cycles"]
+                high = {f"P{port}{bit}": min(1.0, count / elapsed)
+                        for port, counts in zip("BCD", data.get("high", ()))
+                        for bit, count in enumerate(counts)} if elapsed > 0 else {}
+                return Snapshot(cycles=data["cycles"], pc=data["pc"], pins=pins, uart_tx=uart_tx, high=high)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self.close()
                 raise BackendError(f"native AVR exchange failed: {exc}") from exc

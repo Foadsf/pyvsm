@@ -7,12 +7,14 @@ import argparse
 from pathlib import Path
 import os
 
+from . import __version__
+
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description="PyVSM circuit simulation MVP")
     parser.add_argument("project", nargs="?", help="JSON schematic to open")
-    parser.add_argument("--version", action="version", version="PyVSM 0.1.1")
+    parser.add_argument("--version", action="version", version=f"PyVSM {__version__}")
     parser.add_argument("--check-backends", action="store_true", help="report ngspice availability")
     parser.add_argument("--simulate", action="store_true", help="capture a firmware schematic without Qt")
     parser.add_argument("--duration", type=float, default=None, help="capture duration in seconds (defaults to project settings)")
@@ -23,6 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="HIL server bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=19102, help="HIL TCP JSON-line port (default 19102)")
     parser.add_argument("--http-port", type=int, default=19103, help="HIL HTTP telemetry port (0 to disable, default 19103)")
+    parser.add_argument("--uart-port", type=int, help="offer the UART of the board as a raw TCP port (0: any free port)")
+    parser.add_argument("--firmware", help="run this HEX or ELF file instead of the one named in the plant")
+    parser.add_argument("--step", type=float, help="simulated seconds per exchange between controller and circuit")
+    parser.add_argument("--speed", type=float, default=1.0, help="limit relative to real time (default 1, 0: no limit)")
+    parser.add_argument("--paused", action="store_true", help="do not run until a client asks for it")
+    parser.add_argument("--exit-with-stdin", action="store_true", help="stop the server when standard input closes")
+    parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
     args = parser.parse_args(argv)
     if args.hil_server:
         from .engine.base import SimulationError
@@ -31,9 +40,24 @@ def main(argv: list[str] | None = None) -> int:
             Path(__file__).resolve().parent / "mcu" / "examples" / "ATMEGA328P" / "chc102_hmi" / "chc102_hmi_plant.json"
         )
         try:
-            return serve_hil(project, host=args.host, port=args.port, http_port=args.http_port or None)
+            return serve_hil(project, host=args.host, port=args.port, http_port=args.http_port or None,
+                             uart_port=args.uart_port, firmware=args.firmware, step_s=args.step, speed=args.speed,
+                             paused=args.paused, exit_with_stdin=args.exit_with_stdin)
         except (SimulationError, ValueError, OSError) as exc:
             print(f"HIL server failed: {exc}", file=sys.stderr)
+            return 2
+    if args.describe:
+        import json
+        from .engine.base import SimulationError
+        from .link import LinkSimulation
+        if not args.project:
+            parser.error("--describe requires a project JSON")
+        try:
+            with LinkSimulation(args.project, firmware=args.firmware, step_s=args.step) as simulation:
+                print(json.dumps(simulation.describe(), indent=2))
+            return 0
+        except (SimulationError, ValueError, OSError) as exc:
+            print(f"Cannot describe the plant: {exc}", file=sys.stderr)
             return 2
     if args.simulate or args.create_mcu_examples:
         from .engine.base import SimulationError

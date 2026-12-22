@@ -31,6 +31,15 @@ static size_t rx_tail = 0;
 static int rx_xoff = 0;
 static avr_irq_t *uart_in_irq = NULL;
 
+/* Cycles each pad was high since the last snapshot; the duty cycle of PWM outputs. */
+typedef struct { avr_t *avr; avr_cycle_count_t since, high; uint32_t level; } pad_t;
+static pad_t pads[3][8];
+static avr_cycle_count_t snapshot_cycle;
+
+/* Let the core run freely between cycle timers. The timer processing of simavr still
+ * stops at the next timer or interrupt; the limit only bounds the end of a STEP. */
+#define FREE_RUN_CYCLES 1000
+
 static void no_sleep(avr_t *avr, avr_cycle_count_t cycles) {(void)avr; (void)cycles;}
 
 static int fail(const char *message) {
@@ -82,6 +91,51 @@ static void uart_xoff_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
     rx_xoff = 1;
 }
 
+static void pad_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
+    (void)irq;
+    pad_t *pad = (pad_t *)param;
+    if (pad->level) pad->high += pad->avr->cycle - pad->since;
+    pad->since = pad->avr->cycle;
+    pad->level = value & 1u;
+}
+
+/* simavr 1.6 does not move the pads in the phase correct modes, so the duty cycle of a
+ * running PWM channel comes from its registers (ATmega328P datasheet, timer chapters).
+ * Returns a negative value if the pin is not controlled by a PWM channel. */
+static double pwm_duty(avr_t *avr, int port, int bit) {
+    static const struct {uint8_t port, bit, a, b, timer;} channels[] = {
+        {'D', 6, 0x44, 0, 0}, {'D', 5, 0x44, 1, 0}, {'B', 1, 0x80, 0, 1},
+        {'B', 2, 0x80, 1, 1}, {'B', 3, 0xB0, 0, 2}, {'D', 3, 0xB0, 1, 2}};
+    const uint8_t *r = avr->data;
+    for (size_t i = 0; i < sizeof channels / sizeof channels[0]; ++i) {
+        if (channels[i].port != port || channels[i].bit != bit) continue;
+        uint8_t control = r[channels[i].a], clock = r[channels[i].a + 1], second = channels[i].b;
+        uint8_t com = (control >> (second ? 4 : 6)) & 3;
+        if (com < 2 || !(clock & 7)) return -1;
+        unsigned top, compare; int fast;
+        if (channels[i].timer == 1) {
+            unsigned icr = r[0x86] | r[0x87] << 8, ocra = r[0x88] | r[0x89] << 8;
+            unsigned mode = (control & 3) | (clock >> 1 & 12);
+            static const uint16_t fixed[] = {0, 255, 511, 1023};
+            if (mode == 0 || mode == 4 || mode == 12 || mode == 13) return -1;
+            top = mode < 8 ? fixed[mode & 3] : (mode & 1) ? ocra : icr;
+            fast = (mode & 4) != 0;
+            compare = second ? (unsigned)(r[0x8A] | r[0x8B] << 8) : ocra;
+        } else {
+            unsigned mode = (control & 3) | (clock >> 1 & 4), base = channels[i].a + 3;
+            if (!(mode & 1)) return -1;
+            top = (mode & 4) ? r[base] : 255;
+            fast = (mode & 2) != 0;
+            compare = r[base + second];
+        }
+        if (!top) return -1;
+        double duty = fast ? (compare + 1.0) / (top + 1.0) : (double)compare / top;
+        if (duty > 1) duty = 1;
+        return com == 2 ? duty : 1 - duty;
+    }
+    return -1;
+}
+
 static int hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -103,7 +157,21 @@ static void snapshot(avr_t *avr) {
         fprintf(protocol, "%02x", tx_buf[i]);
     }
     tx_len = 0;
-    fprintf(protocol, "\"}\n");
+    fprintf(protocol, "\",\"high\":[");
+    for (int p = 0; p < 3; ++p) {
+        for (int bit = 0; bit < 8; ++bit) {
+            pad_t *pad = &pads[p][bit];
+            if (pad->level) pad->high += avr->cycle - pad->since;
+            avr_cycle_count_t elapsed = avr->cycle - snapshot_cycle;
+            double duty = pwm_duty(avr, 'B' + p, bit);
+            if (duty >= 0) pad->high = (avr_cycle_count_t)(duty * (double)elapsed + 0.5);
+            pad->since = avr->cycle;
+            fprintf(protocol, "%s%llu", bit ? "," : (p ? "],[" : "["), (unsigned long long)pad->high);
+            pad->high = 0;
+        }
+    }
+    snapshot_cycle = avr->cycle;
+    fprintf(protocol, "]]}\n");
     fflush(protocol);
 }
 
@@ -164,6 +232,14 @@ int main(int argc, char **argv) {
     if (uart_out_irq) avr_irq_register_notify(uart_out_irq, uart_tx_cb, avr);
     if (uart_xon_irq) avr_irq_register_notify(uart_xon_irq, uart_xon_cb, avr);
     if (uart_xoff_irq) avr_irq_register_notify(uart_xoff_irq, uart_xoff_cb, avr);
+
+    for (int p = 0; p < 3; ++p) {
+        for (int bit = 0; bit < (p == 1 ? 7 : 8); ++bit) {
+            avr_irq_t *irq = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('B' + p), bit);
+            pads[p][bit].avr = avr;
+            if (irq) avr_irq_register_notify(irq, pad_cb, &pads[p][bit]);
+        }
+    }
 
     snapshot(avr);
     char line[2048];
@@ -227,6 +303,8 @@ int main(int argc, char **argv) {
         }
         avr_cycle_count_t target = avr->cycle + delta;
         while (avr->cycle < target) {
+            avr_cycle_count_t left = target - avr->cycle;
+            avr->run_cycle_limit = left < FREE_RUN_CYCLES ? left : FREE_RUN_CYCLES;
             int state = avr_run(avr);
             if (state == cpu_Crashed || state == cpu_Done)
                 return fail("native AVR stopped or crashed while advancing");
