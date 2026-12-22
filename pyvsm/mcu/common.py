@@ -1,5 +1,5 @@
 """The GPIO contract shared by actual external CPU sessions."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ..engine.base import SimulationError
 
 
@@ -27,3 +27,5 @@ class Snapshot:
     pc: int | None
     pins: dict[str, Drive]
     uart_tx: bytes = b""
+    # Fraction of the last advance during which a pad was high; empty if the backend cannot measure it.
+    high: dict[str, float] = field(default_factory=dict)

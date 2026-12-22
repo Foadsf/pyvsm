@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyvsm"
-version = "0.1.1"
+version = "0.2.0.dev0"
 description = "PyVSM - schematic circuit simulator with ngspice and real firmware workbenches"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
@@ -28,8 +28,9 @@ include = ["pyvsm*"]
 
 [tool.setuptools.package-data]
 "pyvsm" = ["examples/pdf_mwes/*.json", "examples/pdf_mwes/*/*.asm", "examples/pdf_mwes/*/*.hex"]
+"pyvsm.link" = ["boards/*.json", "spec/*.json"]
 "pyvsm.backends" = ["examples/*.S", "examples/*.asm"]
-"pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.json", "examples/*/*/*.elf", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm"]
+"pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.json", "examples/*/*/*.elf", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm", "examples/*/*/README.md", "examples/*/*/LICENSE.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

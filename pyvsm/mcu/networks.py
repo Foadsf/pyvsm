@@ -4,7 +4,8 @@ from ..netlist import NetlistCompiler
 from .common import Drive, MCUError
 
 
-def stamp_gpio(comp, ext, drives: dict[str, Drive]) -> list[str]:
+def stamp_gpio(comp, ext, drives: dict[str, Drive], average: dict[str, float] | None = None) -> list[str]:
+    """`average` replaces the level of driven pins by their mean level (0..1), e.g. for PWM outputs."""
     vdd_name = "VCC" if comp.kind.value == "ATMEGA328P" else "VDD"
     vss_name = "GND" if comp.kind.value == "ATMEGA328P" else "VSS"
     node = lambda pin: ext.pin_to_node[f"{comp.ref}.{pin}"]
@@ -19,7 +20,8 @@ def stamp_gpio(comp, ext, drives: dict[str, Drive]) -> list[str]:
         lines.append(f"R{name}_sense {node(pin.name)} {vss} 10Meg")
         drive = drives.get(pin.name, Drive(None))
         if drive.level is not None:
-            lines.extend([f"B{name}_drive {name}_drv {vss} V={drive.level}*V({vdd},{vss})",
+            level = drive.level if average is None else average.get(pin.name, drive.level)
+            lines.extend([f"B{name}_drive {name}_drv {vss} V={level:.6g}*V({vdd},{vss})",
                           f"R{name}_output {name}_drv {node(pin.name)} 100"])
         elif drive.pullup:
             lines.append(f"R{name}_pullup {vdd} {node(pin.name)} 20k")
