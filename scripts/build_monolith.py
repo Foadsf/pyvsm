@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -108,6 +109,8 @@ def stage_portable_runtime(uv: str, portable_dir: Path, uv_py_dir: Path) -> Path
     )
 
     trim_runtime(runtime_dir)
+    if platform.system() == "Linux":
+        carry_xcb_libraries(runtime_dir)
 
     # Copy top-level license & notices for compliance
     for fname in ("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"):
@@ -116,6 +119,28 @@ def stage_portable_runtime(uv: str, portable_dir: Path, uv_py_dir: Path) -> Path
             shutil.copy2(src, portable_dir / fname)
 
     return bundled_py
+
+
+def xcb_libraries(ldd_output: str) -> dict[str, str]:
+    """The X11 helper libraries Qt's xcb plugin needs beyond the X11 client itself, and where they lie."""
+    found = {}
+    for name, where in re.findall(r"^\s*(lib(?:xcb-|xkbcommon|X11-xcb)[\w.+-]*) => (not found|\S+)", ldd_output, re.M):
+        found[name] = "" if where == "not found" else where
+    return found
+
+
+def carry_xcb_libraries(runtime_dir: Path) -> None:
+    """Qt 6.5 and later opens no window without libxcb-cursor0, which many desktops do not have, and the PySide6
+    wheels leave it out. Put it and its siblings beside Qt, where Qt's own search path finds them first."""
+    qt_lib = next(runtime_dir.glob("lib/python3*/site-packages/PySide6/Qt/lib"))
+    listing = subprocess.check_output(["ldd", str(qt_lib / "libQt6XcbQpa.so.6")], text=True)
+    libraries = xcb_libraries(listing)
+    missing = sorted(name for name, where in libraries.items() if not where)
+    if missing or "libxcb-cursor.so.0" not in libraries:
+        raise SystemExit(f"Install the X11 libraries Qt needs on the build machine first: {', '.join(missing) or 'libxcb-cursor.so.0'}")
+    for name, where in libraries.items():
+        if not (qt_lib / name).exists():
+            shutil.copy2(where, qt_lib / name)
 
 
 def trim_runtime(runtime_dir: Path) -> None:
