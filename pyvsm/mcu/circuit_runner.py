@@ -2,12 +2,12 @@
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
-import tempfile
 
 from ..engine import best_engine
 from ..engine.base import SimulationResult
 from ..model import MCU_KINDS, parse_spice_value
 from ..netlist import ExtractedNetlist
+from ..tempdirs import TemporaryDirectory
 from .common import MCUError, CaptureCancelled
 from .networks import extract_circuit
 
@@ -52,7 +52,7 @@ class CircuitFirmwareRunner:
         if stop():
             raise CaptureCancelled("MCU capture cancelled")
         callback(f"Compiling {comp.ref}: {comp.kind.value}, actual schematic nets")
-        with tempfile.TemporaryDirectory(prefix="pyvsm_circuit_", dir=self.temp_root) as directory:
+        with TemporaryDirectory(prefix="pyvsm_circuit_", dir=self.temp_root) as directory:
             workdir = Path(directory)
             if comp.kind.value == "PIC12F629":
                 from .pic12_capture import run_pic12

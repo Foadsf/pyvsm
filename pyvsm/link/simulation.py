@@ -10,13 +10,13 @@ from collections import OrderedDict
 import hashlib
 import math
 from pathlib import Path
-import tempfile
 from typing import Any
 
 from ..engine import best_engine
 from ..mcu.common import MCUError
 from ..mcu.networks import extract_circuit, gpio_inputs, stamp_gpio
 from ..model import MCU_KINDS, ComponentKind as K, parse_spice_value
+from ..tempdirs import TemporaryDirectory
 from ..model.io import load_project
 from ..netlist import element_name
 from .mapping import LineParser, apply_rules, format_command
@@ -114,7 +114,7 @@ class LinkSimulation:
         self._parser = LineParser(self.profile.uart.get("line", {}), fields, lines)
         self._poll = self.profile.uart.get("poll", "").encode("ascii")
         self._poll_s = float(self.profile.uart.get("poll_s", 0))
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="pyvsm_link_", ignore_cleanup_errors=True)
+        self._tmpdir = TemporaryDirectory(prefix="pyvsm_link_", ignore_cleanup_errors=True)
         self._cpu = None
         self._closed = False
         self._generation = 0

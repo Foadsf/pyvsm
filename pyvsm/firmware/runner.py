@@ -14,10 +14,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 from typing import Callable
 
 from ..engine.ngspice_cli import find_ngspice_exe, parse_ascii_raw
+from ..tempdirs import TemporaryDirectory
 
 
 class FirmwareError(RuntimeError):
@@ -229,7 +229,7 @@ class FirmwareRunner:
             if not path.is_file():
                 raise FirmwareError(f"{label} unavailable: {path}")
         update("Staging private firmware and native runtime")
-        with tempfile.TemporaryDirectory(prefix="pyvsm_pic_", dir=self.temp_root) as temporary:
+        with TemporaryDirectory(prefix="pyvsm_pic_", dir=self.temp_root) as temporary:
             staging = Path(temporary)
             try:
                 shutil.copyfile(dll, staging / "firmware.dll")
