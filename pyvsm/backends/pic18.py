@@ -7,6 +7,7 @@ import re
 import tempfile
 
 from .common import BackendError, DigitalResult, WslRuntime, execute, firmware_path, to_wsl
+from .gpsim_hex import gpsim_image
 
 REGISTERS = ("portb", "latb", "trisb", "pc", "W")
 
@@ -22,11 +23,11 @@ def run_pic18(firmware: str | Path, breakpoint: int = 10, timeout_s: float = 15,
         raise BackendError("timeout must be 1..60s and cycle budget 1..10000000")
     runtime = WslRuntime()
     simulator = runtime.simulator("PIC18F452")
-    with tempfile.TemporaryDirectory(prefix="pyvsm_pic18_") as temporary:
+    with tempfile.TemporaryDirectory(prefix="pyvsm_pic18_") as temporary, gpsim_image(path) as image:
         script = Path(temporary) / "run.stc"
         script.write_text("\n".join([f"break e 0x{breakpoint:x}", f"break c {max_cycles}",
                                     "run", *REGISTERS, "break", "quit", ""]), encoding="ascii")
-        args = ["-i", "-E", "-p", "p18f452", to_wsl(path), "-c", to_wsl(script)]
+        args = ["-i", "-E", "-p", "p18f452", to_wsl(image), "-c", to_wsl(script)]
         proc = execute(runtime.command(simulator, args), timeout_s,
                        env={**os.environ, "WSL_UTF8": "1"})
         log = proc.stdout + proc.stderr
