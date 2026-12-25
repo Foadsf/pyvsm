@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
-import tempfile
 
+from ..tempdirs import TemporaryDirectory
 from .common import BackendError
 
 ERASED = 0xFF
@@ -90,7 +90,7 @@ def gpsim_image(path: Path):
         text = path.read_text(encoding="ascii")
     except (OSError, UnicodeError) as exc:
         raise BackendError(f"could not read the HEX image {path}: {exc}") from exc
-    with tempfile.TemporaryDirectory(prefix="pyvsm_gpsim_", ignore_cleanup_errors=True) as folder:
+    with TemporaryDirectory(prefix="pyvsm_gpsim_", ignore_cleanup_errors=True) as folder:
         copy = Path(folder) / "firmware.hex"
         copy.write_text(normalise_hex(text), encoding="ascii", newline="\n")
         yield copy

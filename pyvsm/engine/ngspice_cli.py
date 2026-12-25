@@ -7,9 +7,9 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
+from ..tempdirs import TemporaryDirectory
 from .base import (SimulationEngine, SimulationError, SimulationResult, build_result, tran_card,
                    with_analysis)
 
@@ -100,7 +100,7 @@ class CliNgspiceEngine(SimulationEngine):
     def _run(self, deck: str) -> SimulationResult:
         if not self.exe:
             raise SimulationError("ngspice executable not found")
-        with tempfile.TemporaryDirectory(prefix="pyvsm_") as tmp:
+        with TemporaryDirectory(prefix="pyvsm_") as tmp:
             raw = Path(tmp) / "out.raw"
             body = [ln for ln in deck.splitlines() if ln.strip().lower() != ".end"]
             body += [".control", "set filetype=ascii", "set noaskquit", "run",
