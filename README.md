@@ -1,4 +1,4 @@
-# PyVSM 0.1 - VSM circuit-simulation MVP
+# PyVSM 0.2 - VSM circuit-simulation MVP
 
 This is the working application. The older `pyvsm.py`, `pyvsm_studio_ux.py` and `vsm_floss_backend.py` scripts remain historical demonstrations. Start the package, not those scripts.
 
@@ -10,12 +10,12 @@ Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) shi
 
 | OS | Architecture | Single-File Executable |
 |---|---|---|
-| Windows | `x64` (`amd64`) | `pyvsm-0.1.1-windows-x64.exe` |
-| Windows | `arm64` | `pyvsm-0.1.1-windows-arm64.exe` |
-| Linux | `x86_64` | `pyvsm-0.1.1-linux-x86_64` |
-| Linux | `aarch64` (`arm64`) | `pyvsm-0.1.1-linux-aarch64` |
-| macOS | `arm64` (Apple Silicon) | `pyvsm-0.1.1-macos-arm64` |
-| macOS | `x64` (Intel) | `pyvsm-0.1.1-macos-x64` |
+| Windows | `x64` (`amd64`) | `pyvsm-0.2.0-windows-x64.exe` |
+| Windows | `arm64` | `pyvsm-0.2.0-windows-arm64.exe` |
+| Linux | `x86_64` | `pyvsm-0.2.0-linux-x86_64` |
+| Linux | `aarch64` (`arm64`) | `pyvsm-0.2.0-linux-aarch64` |
+| macOS | `arm64` (Apple Silicon) | `pyvsm-0.2.0-macos-arm64` |
+| macOS | `x64` (Intel) | `pyvsm-0.2.0-macos-x64` |
 
 All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
 
