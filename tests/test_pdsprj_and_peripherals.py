@@ -140,6 +140,14 @@ def test_cli_inspect_pdsprj(tmp_path):
     bad.write_bytes(b"broken")
     assert pyvsm_main(["--inspect-pdsprj", str(bad)]) == 1
 
+    # Convert .pdsprj directly into a native PyVSM JSON schematic
+    out_circuit = tmp_path / "converted.json"
+    assert pyvsm_main(["--convert-pdsprj", str(pds), "--output", str(out_circuit)]) == 0
+    assert out_circuit.exists()
+    data = json.loads(out_circuit.read_text(encoding="utf-8"))
+    assert len(data["components"]) == 2
+    assert len(data["wires"]) >= 1
+
 
 def test_event_kernel_simulator_and_registry():
     assert lookup("ina226") is INA226
