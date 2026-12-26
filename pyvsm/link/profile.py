@@ -40,6 +40,8 @@ class Signal:
     pin: str | None = None
     mode: str | None = None
     choices: list[str] | None = None
+    safe: Any = None
+    size: int | None = None
     source: dict[str, Any] = field(default_factory=dict)
     sinks: list[dict[str, Any]] = field(default_factory=list)
 
@@ -50,6 +52,10 @@ class Signal:
                            ("pin", self.pin), ("mode", self.mode), ("choices", self.choices)):
             if value not in (None, ""):
                 data[key] = value
+        if self.safe is not None:
+            data["safe"] = self.safe
+        if self.size is not None:
+            data["size"] = self.size
         uart = self.uart_part()
         if uart:
             data["uart"] = uart
@@ -130,12 +136,20 @@ class Profile:
     min_cycles: int = 0
     legacy: dict[str, Any] = field(default_factory=dict)
     title: str = ""
+    watchdog_s: float | None = None
+    auxiliary: list[Signal] = field(default_factory=list)
 
     def inputs(self) -> dict[str, Signal]:
         return {s.name: s for s in self.signals if s.direction == "in"}
 
     def outputs(self) -> dict[str, Signal]:
         return {s.name: s for s in self.signals if s.direction == "out"}
+
+    def auxiliary_outputs(self) -> dict[str, Signal]:
+        return {s.name: s for s in self.auxiliary if s.direction == "out"}
+
+    def safe_values(self) -> dict[str, Any]:
+        return {s.name: s.safe for s in self.signals if s.direction == "in" and s.safe is not None}
 
 
 def profile_path(plant: Path) -> Path:
@@ -163,24 +177,42 @@ def parse_profile(data: dict[str, Any], circuit, mcu, directory: Path | None = N
     if board.mcu != mcu.kind.value:
         raise ValueError(f"board {board.id} has a {board.mcu}, but the plant contains {mcu.kind.value}")
     signals = [_parse_signal(item, board, circuit) for item in data["signals"]]
+    auxiliary = [_parse_signal(item, board, circuit, is_auxiliary=True) for item in data.get("auxiliary", [])]
     names = [(s.direction, s.name) for s in signals]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate signals: {sorted({n for n in names if names.count(n) > 1})}")
+    out_names = {s.name for s in signals if s.direction == "out"}
+    aux_names = [s.name for s in auxiliary]
+    if len(set(aux_names)) != len(aux_names) or (set(aux_names) & out_names):
+        raise ValueError("auxiliary output names must be unique and distinct from regular outputs")
     timing = data.get("timing", {})
     step = float(timing.get("step_s", 0.01))
     if not 0.0001 <= step <= 0.5:
         raise ValueError("step_s must be within 0.0001..0.5")
+    watchdog_raw = timing.get("watchdog_s", data.get("watchdog_s"))
+    watchdog_s = None
+    if watchdog_raw is not None:
+        if isinstance(watchdog_raw, bool) or not isinstance(watchdog_raw, (int, float)) or not math.isfinite(watchdog_raw) or watchdog_raw <= 0:
+            raise ValueError("watchdog_s must be a positive finite number")
+        watchdog_s = float(watchdog_raw)
     return Profile(board, signals, data.get("uart", {}), step, timing.get("tick_s"),
-                   int(timing.get("min_cycles", 0)), data.get("legacy", {}), data.get("title", ""))
+                   int(timing.get("min_cycles", 0)), data.get("legacy", {}), data.get("title", ""),
+                   watchdog_s=watchdog_s, auxiliary=auxiliary)
 
 
-def _parse_signal(item: dict[str, Any], board: Board, circuit) -> Signal:
+def _parse_signal(item: dict[str, Any], board: Board, circuit, *, is_auxiliary: bool = False) -> Signal:
     name, direction, kind = item["name"], item["direction"], item["type"]
     if not isinstance(name, str) or not name or direction not in ("in", "out") or kind not in TYPES:
         raise ValueError(f"signal {name!r}: name, direction (in/out) and type ({'/'.join(TYPES)}) are mandatory")
+    if is_auxiliary and direction != "out":
+        raise ValueError(f"auxiliary signal {name!r}: direction must be 'out'")
+    size = item.get("size")
+    if size is not None:
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise ValueError(f"signal {name!r}: size must be a positive integer")
     signal = Signal(name, direction, kind, item.get("unit", ""), item.get("min"), item.get("max"),
                     item.get("initial"), item.get("description", ""), mode=item.get("mode"),
-                    source=item.get("source", {}), sinks=_as_list(item.get("sink", [])))
+                    size=size, source=item.get("source", {}), sinks=_as_list(item.get("sink", [])))
     if direction == "out":
         known = set(signal.source) & SOURCES
         if len(known) != 1:
@@ -193,7 +225,7 @@ def _parse_signal(item: dict[str, Any], board: Board, circuit) -> Signal:
                 raise ValueError(f"signal {name}: the plant has no probe {signal.source['probe']!r}")
         pin = signal.source.get("pin") or signal.source.get("pwm")
         if signal.initial is None:
-            signal.initial = ZERO[kind]
+            signal.initial = [ZERO[kind]] * size if size is not None else ZERO[kind]
     else:
         for sink in signal.sinks:
             if not set(sink) & SINKS:
@@ -204,6 +236,8 @@ def _parse_signal(item: dict[str, Any], board: Board, circuit) -> Signal:
         mapped = next((sink["map"] for sink in signal.sinks if "map" in sink), None)
         if mapped is not None and kind == "string":
             signal.choices = list(mapped)
+        if "safe" in item and item["safe"] is not None:
+            signal.safe = signal.convert(item["safe"])
     if pin:
         found = board.pin(pin)
         signal.pin = found.name

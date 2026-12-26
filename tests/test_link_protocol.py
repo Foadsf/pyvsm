@@ -238,3 +238,118 @@ def test_values_outside_the_range_are_limited():
     assert signal.convert(9) == 5.0 and signal.convert(-1) == 0.0
     with pytest.raises(SignalError):
         signal.convert(float("nan"))
+
+
+class OptionalLoopback:
+    """Loopback board implementing the optional `safe` and `auxiliary` conformance profile."""
+
+    def __init__(self):
+        desc = CASES["optional"]["description"]
+        self.step_s = desc["step_s"]
+        signals = [
+            Signal(s["name"], s["direction"], s["type"], s.get("unit", ""), s.get("min"), s.get("max"),
+                   s.get("initial"), choices=s.get("choices"), safe=s.get("safe"))
+            for s in desc["signals"]
+        ]
+        auxiliary = [
+            Signal(s["name"], s["direction"], s["type"], s.get("unit", ""), s.get("min"), s.get("max"),
+                   s.get("initial", [0.0] * s["size"] if "size" in s else 0.0), size=s.get("size"))
+            for s in desc.get("auxiliary", [])
+        ]
+        self.profile = Profile(SimpleNamespace(capabilities=[]), signals,
+                               step_s=self.step_s, watchdog_s=desc.get("watchdog_s"), auxiliary=auxiliary)
+        self._inputs = self.profile.inputs()
+        self._outputs = self.profile.outputs()
+        self._aux_outputs = self.profile.auxiliary_outputs()
+        self.closed = False
+        self.reset()
+
+    check = LinkSimulation.check
+
+    def reset(self):
+        self.sim_time_s = 0.0
+        self.uart_tx = bytearray()
+        self.values = {n: s.initial for n, s in self._outputs.items() if s.type != "bytes"}
+        self.auxiliary_values = {n: s.initial for n, s in self._aux_outputs.items()}
+
+    def write(self, values):
+        for name, value in values.items():
+            if name in self.values:
+                self.values[name] = value
+
+    def queue_uart(self, data):
+        self.uart_tx.extend(data)
+
+    def step(self, dt_s=None):
+        self.sim_time_s += dt_s or self.step_s
+
+    def describe(self):
+        return CASES["optional"]["description"]
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def optional_board():
+    runner = SimulationRunner(OptionalLoopback(), paused=False)
+    server = LinkServer(runner)
+    runner.start()
+    server.start()
+    yield SimpleNamespace(runner=runner, server=server, sim=runner.sim)
+    server.stop()
+    runner.stop()
+
+
+@pytest.mark.parametrize("session", CASES["optional"]["sessions"], ids=lambda s: s["name"])
+def test_conformance_optional_session(optional_board, session):
+    clients: dict[str, Client] = {}
+    try:
+        for step in session["exchanges"]:
+            if "wait_s" in step:
+                time.sleep(step["wait_s"])
+                continue
+            cid = step["client"]
+            if step.get("close"):
+                before = len(optional_board.server._connections)
+                clients.pop(cid).close()
+                deadline = time.monotonic() + 2.0
+                while len(optional_board.server._connections) >= before and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                continue
+            if cid not in clients:
+                clients[cid] = Client(optional_board.server.port)
+            reply = clients[cid].ask(**step["send"])
+            assert reply["ok"] is True
+            assert reply["values"] == step["values"]
+    finally:
+        for client in clients.values():
+            client.close()
+
+
+def test_parse_profile_supports_safe_watchdog_and_auxiliary():
+    from pyvsm.link.profile import parse_profile
+    from pyvsm.model import CircuitGraph, ComponentKind as K
+
+    circuit = CircuitGraph()
+    mcu_ref = circuit.add_component(K.ATMEGA328P, (0, 0), ref="U1")
+    sw_ref = circuit.add_component(K.SWITCH, (6, 0), ref="SW1")
+    mcu = circuit.components[mcu_ref]
+    circuit.add_probe((0, 0), label="VOUT")
+    data = {
+        "format": "board-link-profile/1",
+        "timing": {"step_s": 0.01, "watchdog_s": 0.5},
+        "signals": [
+            {"name": "enable", "direction": "in", "type": "bool", "initial": False, "safe": False,
+             "sink": {"param": f"{sw_ref}.closed"}},
+            {"name": "vout", "direction": "out", "type": "float", "source": {"probe": "VOUT"}},
+        ],
+        "auxiliary": [
+            {"name": "debug_v", "direction": "out", "type": "float", "unit": "V", "source": {"probe": "VOUT"}},
+        ],
+    }
+    profile = parse_profile(data, circuit, mcu)
+    assert profile.watchdog_s == 0.5
+    assert profile.safe_values() == {"enable": False}
+    assert list(profile.auxiliary_outputs()) == ["debug_v"]
+    assert profile.inputs()["enable"].to_dict()["safe"] is False

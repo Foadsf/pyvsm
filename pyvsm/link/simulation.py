@@ -109,6 +109,7 @@ class LinkSimulation:
         self._parameters = {ref: dict(c.params) for ref, c in self.circuit.components.items()}
         self._inputs = self.profile.inputs()
         self._outputs = self.profile.outputs()
+        self._aux_outputs = self.profile.auxiliary_outputs()
         fields = {s.name: s.source["uart"] for s in self._outputs.values() if "uart" in s.source}
         lines = [s.name for s in self._outputs.values() if "uart_line" in s.source]
         self._parser = LineParser(self.profile.uart.get("line", {}), fields, lines)
@@ -160,6 +161,7 @@ class LinkSimulation:
         self._solutions: OrderedDict[str, Any] = OrderedDict()
         self.duty: dict[str, float] = {}
         self.values = {name: s.initial for name, s in self._outputs.items() if s.type != "bytes"}
+        self.auxiliary_values = {name: s.initial for name, s in self._aux_outputs.items() if s.type != "bytes"}
         self.input_values = {name: s.initial for name, s in self._inputs.items() if s.initial is not None}
 
         operating_point = self.engine.run_dc_op(self._deck({}))
@@ -203,6 +205,11 @@ class LinkSimulation:
 
     def describe(self) -> dict[str, Any]:
         uart = {key: self.profile.uart[key] for key in ("baud", "poll", "poll_s", "line") if key in self.profile.uart}
+        capabilities = list(self.profile.board.capabilities) + ["time", "control"]
+        if self.profile.safe_values() or self.profile.watchdog_s is not None:
+            capabilities.append("safe")
+        if self.profile.auxiliary:
+            capabilities.append("auxiliary")
         return {
             "format": DESCRIPTION_FORMAT,
             "title": self.profile.title or self.plant.stem,
@@ -212,9 +219,11 @@ class LinkSimulation:
             "execution": "firmware in the loop: real firmware, simulated controller and circuit, not real time",
             "backend": self.backend,
             "step_s": self.step_s,
-            "capabilities": self.profile.board.capabilities + ["time", "control"],
+            **({"watchdog_s": self.profile.watchdog_s} if self.profile.watchdog_s is not None else {}),
+            "capabilities": capabilities,
             **({"uart": uart} if uart else {}),
             "signals": [s.to_dict() for s in self.profile.signals],
+            **({"auxiliary": [s.to_dict() for s in self.profile.auxiliary]} if self.profile.auxiliary else {}),
         }
 
     # ---------------------------------------------------------------- inputs
@@ -347,21 +356,26 @@ class LinkSimulation:
         return 0.0 if node == "0" else round(float(self._electrical.v(node)), 4)
 
     def _refresh_values(self) -> None:
+        self._refresh_target(self._outputs, self.values)
+        if self._aux_outputs:
+            self._refresh_target(self._aux_outputs, self.auxiliary_values)
+
+    def _refresh_target(self, signals: dict[str, Signal], target: dict[str, Any]) -> None:
         rules = []
-        for name, signal in self._outputs.items():
+        for name, signal in signals.items():
             source = signal.source
             if "pin" in source:
                 volts = self.pin_voltage(source["pin"])
-                self.values[name] = volts >= self.supply_v / 2 if signal.type == "bool" else (
+                target[name] = volts >= self.supply_v / 2 if signal.type == "bool" else (
                     int(volts >= self.supply_v / 2) if signal.type == "int" else volts)
             elif "pwm" in source:
-                self.values[name] = round(self.duty.get(self.profile.board.pin(source["pwm"]).mcu, 0.0), 4)
+                target[name] = round(self.duty.get(self.profile.board.pin(source["pwm"]).mcu, 0.0), 4)
             elif "probe" in source:
-                self.values[name] = self._probe(source["probe"])
+                target[name] = self._probe(source["probe"])
             elif "rules" in source:
                 rules.append((name, source["rules"]))
         for name, items in rules:
-            self.values[name] = apply_rules(items, self.values)
+            target[name] = apply_rules(items, self.values)
 
     def _probe(self, label: str) -> float:
         probe = next(p for p in self.circuit.probes.values() if p.label == label)

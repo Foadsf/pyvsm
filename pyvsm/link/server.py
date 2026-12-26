@@ -52,6 +52,10 @@ class SimulationRunner:
         self.error = ""
         self._history: deque[tuple[float, float]] = deque(maxlen=4096)
         self._uart_sinks: list[Callable[[bytes], None]] = []
+        profile = getattr(simulation, "profile", None)
+        self._watchdog_s: float | None = getattr(profile, "watchdog_s", None)
+        self._safe_values: dict[str, Any] = profile.safe_values() if profile and hasattr(profile, "safe_values") else {}
+        self._writers: dict[int, float] = {}
         self._publish()
         self._thread = threading.Thread(target=self._run, name="board-link-simulation", daemon=True)
 
@@ -101,6 +105,7 @@ class SimulationRunner:
 
     def _advance(self, dt_s: float | None) -> None:
         with self._condition:
+            self._expire_writers_locked()
             pending, self._pending, sequence = self._pending, [], self._requested
         try:
             for values in pending:
@@ -121,7 +126,32 @@ class SimulationRunner:
 
     def _publish(self) -> None:
         self._snapshot = dict(self.sim.values)
+        self._aux_snapshot = dict(getattr(self.sim, "auxiliary_values", {}))
         self._sim_time = self.sim.sim_time_s
+
+    def _expire_writers_locked(self) -> None:
+        if self._watchdog_s is None or not self._safe_values or not self._writers:
+            return
+        now = time.monotonic()
+        expired = [sid for sid, last_seen in self._writers.items() if now - last_seen > self._watchdog_s]
+        if expired:
+            for sid in expired:
+                self._writers.pop(sid, None)
+            self._pending.append(dict(self._safe_values))
+            self._requested += 1
+
+    def touch_writer(self, session_id: int) -> None:
+        with self._condition:
+            if session_id in self._writers:
+                self._writers[session_id] = time.monotonic()
+
+    def disconnect_writer(self, session_id: int) -> None:
+        with self._condition:
+            was_writer = self._writers.pop(session_id, None) is not None
+            if was_writer and self._safe_values:
+                self._pending.append(dict(self._safe_values))
+                self._requested += 1
+                self._wake.set()
 
     def call(self, function: Callable[[], Any]) -> Any:
         """Execute a function in the simulation thread, between two steps."""
@@ -146,11 +176,19 @@ class SimulationRunner:
             if sink in self._uart_sinks:
                 self._uart_sinks.remove(sink)
 
-    def exchange(self, values: dict[str, Any], sync: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    def exchange(self, values: dict[str, Any], sync: bool,
+                 writer_id: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        regular, _aux, now = self.exchange_with_aux(values, sync, writer_id=writer_id)
+        return regular, now
+
+    def exchange_with_aux(self, values: dict[str, Any], sync: bool,
+                          writer_id: int | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         checked = self.sim.check(values)
         with self._condition:
             if checked:
                 self._pending.append(checked)
+                if writer_id is not None:
+                    self._writers[writer_id] = time.monotonic()
             if checked or sync:
                 self._requested += 1
             wanted = self._requested
@@ -161,7 +199,7 @@ class SimulationRunner:
                         raise LinkError("simulation_failed", "the simulation does not advance")
             if self.state == "failed":
                 raise LinkError("simulation_failed", self.error)
-            return dict(self._snapshot), self.time()
+            return dict(self._snapshot), dict(self._aux_snapshot), self.time()
 
     def send_uart(self, data: bytes) -> None:
         self.call(lambda: self.sim.queue_uart(data))
@@ -235,6 +273,7 @@ class LinkSession:
             runner.add_uart_sink(self._on_uart)
 
     def close(self) -> None:
+        self.runner.disconnect_writer(id(self))
         self.runner.remove_uart_sink(self._on_uart)
 
     def _on_uart(self, data: bytes) -> None:
@@ -266,6 +305,7 @@ class LinkSession:
         return reply
 
     def _handle(self, request: dict[str, Any]) -> dict[str, Any]:
+        self.runner.touch_writer(id(self))
         op = request.get("op")
         if op == "hello":
             return self._hello(request)
@@ -302,11 +342,13 @@ class LinkSession:
         names = request.get("get")
         if not isinstance(values, dict) or not (names is None or isinstance(names, list)):
             raise LinkError("bad_request", "`set` is an object, `get` a list of names")
-        outputs = self.runner.sim.profile.outputs()
+        profile = self.runner.sim.profile
+        outputs = profile.outputs()
+        aux_outputs = profile.auxiliary_outputs() if hasattr(profile, "auxiliary_outputs") else {}
         for name in names or ():
-            if name not in outputs:
+            if name not in outputs and name not in aux_outputs:
                 raise SignalError("unknown_signal", f"there is no output {name!r}", str(name))
-        result, now = self.runner.exchange(values, bool(request.get("sync", False)))
+        result, aux_result, now = self.runner.exchange_with_aux(values, bool(request.get("sync", False)), writer_id=id(self))
         reply: dict[str, Any] = {"time": now}
         for name in self._uart_names:
             if names is None or name in names:
@@ -316,7 +358,11 @@ class LinkSession:
                     if self._uart_lost:
                         reply["uart_overflow"] = True
                         self._uart_lost = False
-        reply["values"] = result if names is None else {name: result[name] for name in names}
+        if names is None:
+            reply["values"] = result
+        else:
+            combined = {**aux_result, **result}
+            reply["values"] = {name: combined[name] for name in names}
         return reply
 
 
