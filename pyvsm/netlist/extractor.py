@@ -178,14 +178,18 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         if kind in (ComponentKind.GND, ComponentKind.POWER_RAIL, ComponentKind.NET_LABEL,
                     ComponentKind.MCU_PLACEHOLDER, ComponentKind.OSCILLOSCOPE,
                     ComponentKind.LOGIC_ANALYSER, ComponentKind.VIRTUAL_TERMINAL,
-                    ComponentKind.PATTERN_GEN):
+                    ComponentKind.PATTERN_GEN, ComponentKind.COUNTER_TIMER,
+                    ComponentKind.I2C_DEBUGGER, ComponentKind.SPI_DEBUGGER,
+                    ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2):
             continue
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):
             continue
+        if kind == ComponentKind.RELAY_SPDT and pin in ("NO", "NC"):
+            continue
         if pins_per_node[node] == 1:
             diags.append(Diagnostic("warning", "ERC_FLOATING_PIN", f"{key} is not connected to anything.", [ref]))
     for comp in circuit.components.values():
-        if comp.kind == ComponentKind.V_SOURCE and out.pin_to_node[f"{comp.ref}.+"] == out.pin_to_node[f"{comp.ref}.-"]:
+        if comp.kind in (ComponentKind.V_SOURCE, ComponentKind.SIGNAL_GEN) and out.pin_to_node[f"{comp.ref}.+"] == out.pin_to_node[f"{comp.ref}.-"]:
             diags.append(Diagnostic("error", "ERC_VOLTAGE_SHORT",
                                     f"{comp.ref}: both terminals are on the same node (short circuit).", [comp.ref]))

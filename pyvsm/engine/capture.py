@@ -11,7 +11,7 @@ from ..netlist import NetlistCompiler, ExtractedNetlist
 
 def requires_full_transient(circuit):
     return bool(circuit.simulation) or any(
-        c.kind.value in ("NE555", "LM741", "DCLOCK", "PATTERN_GEN", "CD4518", "SN7448", "DFF") or
+        c.kind.value in ("NE555", "LM741", "DCLOCK", "PATTERN_GEN", "SIGNAL_GEN", "CD4518", "SN7448", "DFF") or
         (c.kind.value in ("V_SOURCE", "I_SOURCE") and c.params.get("waveform", "DC") != "DC")
         for c in circuit.components.values())
 

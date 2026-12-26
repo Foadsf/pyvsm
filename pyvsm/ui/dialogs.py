@@ -400,5 +400,117 @@ class NoiseDialog(QDialog):
         }
 
 
+class OperatingPointDialog(QDialog):
+    """Displays all DC operating-point (.op) node voltages and branch currents."""
+
+    def __init__(self, node_voltages: dict[str, float], branch_currents: dict[str, float], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("DC Operating Point (.op)")
+        self.resize(560, 440)
+        from ..model import format_si
+
+        tabs = QTabWidget()
+        v_table = QTableWidget(len(node_voltages), 2)
+        v_table.setObjectName("opVoltageTable")
+        v_table.setHorizontalHeaderLabels(["Node", "Voltage"])
+        v_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        for r, (node, val) in enumerate(sorted(node_voltages.items())):
+            v_table.setItem(r, 0, QTableWidgetItem(node))
+            v_table.setItem(r, 1, QTableWidgetItem(format_si(val, "V")))
+        tabs.addTab(v_table, f"Node Voltages ({len(node_voltages)})")
+
+        i_table = QTableWidget(len(branch_currents), 2)
+        i_table.setObjectName("opCurrentTable")
+        i_table.setHorizontalHeaderLabels(["Branch", "Current"])
+        i_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        i_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        for r, (br, val) in enumerate(sorted(branch_currents.items())):
+            i_table.setItem(r, 0, QTableWidgetItem(br))
+            i_table.setItem(r, 1, QTableWidgetItem(format_si(val, "A")))
+        tabs.addTab(i_table, f"Branch Currents ({len(branch_currents)})")
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs, 1)
+        lay.addWidget(close_btn, alignment=Qt.AlignRight)
+
+
+class ParametricSweepDialog(QDialog):
+    """Configure a multi-run ngspice Parametric Sweep over any passive component value."""
+
+    def __init__(self, circuit: CircuitGraph, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Parametric Sweep")
+        refs = sorted(
+            c.ref for c in circuit.components.values()
+            if c.kind in (ComponentKind.RESISTOR, ComponentKind.CAPACITOR,
+                          ComponentKind.INDUCTOR, ComponentKind.POTENTIOMETER)
+        )
+        form = QFormLayout()
+        self.ref_box = QComboBox()
+        self.ref_box.setObjectName("paramRef")
+        self.ref_box.addItems(refs or ["R1"])
+        form.addRow("Component:", self.ref_box)
+        self.values_edit = QLineEdit("500, 1k, 2k, 5k")
+        self.values_edit.setObjectName("paramValues")
+        form.addRow("Values (comma-separated):", self.values_edit)
+        self.analysis_box = QComboBox()
+        self.analysis_box.setObjectName("paramAnalysis")
+        self.analysis_box.addItems(["ac", "tran"])
+        form.addRow("Analysis:", self.analysis_box)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(buttons)
+
+    def parameters(self) -> dict:
+        vals = [v.strip() for v in self.values_edit.text().split(",") if v.strip()]
+        return {
+            "ref": self.ref_box.currentText(),
+            "param_name": "value",
+            "values": vals,
+            "analysis": self.analysis_box.currentText(),
+        }
+
+
+class MonteCarloDialog(QDialog):
+    """Configure a real ngspice Monte Carlo tolerance analysis."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Monte Carlo Tolerance Analysis")
+        form = QFormLayout()
+        self.tol_edit = QLineEdit("5")
+        self.tol_edit.setObjectName("mcTolerance")
+        form.addRow("Passive Tolerance (+/- %):", self.tol_edit)
+        self.runs_spin = QSpinBox()
+        self.runs_spin.setObjectName("mcRuns")
+        self.runs_spin.setRange(2, 50)
+        self.runs_spin.setValue(8)
+        form.addRow("Number of Runs:", self.runs_spin)
+        self.analysis_box = QComboBox()
+        self.analysis_box.setObjectName("mcAnalysis")
+        self.analysis_box.addItems(["ac", "tran"])
+        form.addRow("Analysis:", self.analysis_box)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(buttons)
+
+    def parameters(self) -> dict:
+        return {
+            "tolerance_pct": float(self.tol_edit.text()),
+            "runs": self.runs_spin.value(),
+            "analysis": self.analysis_box.currentText(),
+        }
+
+
 __all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog", "DCSweepDialog",
-           "NoiseDialog", "PickDeviceDialog"]
+           "NoiseDialog", "PickDeviceDialog", "OperatingPointDialog",
+           "ParametricSweepDialog", "MonteCarloDialog"]

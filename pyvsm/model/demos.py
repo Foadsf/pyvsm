@@ -91,11 +91,76 @@ def opamp_amplifier() -> CircuitGraph:
     return _finish(c)
 
 
+def siggen_filter_bench() -> CircuitGraph:
+    """Signal Generator (1 kHz) -> RC low-pass filter -> Oscilloscope + Counter/Timer."""
+    c = CircuitGraph()
+    c.add_component(K.SIGNAL_GEN, (6, 8), params={"waveform": "SINE", "amplitude": "5", "frequency": "1k"})
+    c.add_component(K.RESISTOR, (16, 7), params={"value": "1k"})
+    c.add_component(K.CAPACITOR, (22, 11), 90, {"value": "100n"})
+    c.add_component(K.OSCILLOSCOPE, (32, 10))
+    c.add_component(K.COUNTER_TIMER, (32, 20), params={"threshold": "0"})
+    c.add_component(K.GND, (10, 15))
+    c.add_component(K.GND, (22, 15))
+    # SG1.+ at (10, 7), SG1.- at (10, 9); R1.A at (14, 7), R1.B at (18, 7)
+    # C1.A at (22, 9), C1.B at (22, 13); OSC1.A at (28, 7), OSC1.B at (28, 9); CT1.IN at (28, 20)
+    c.add_wire_path([(10, 7), (14, 7)])
+    c.add_wire_path([(10, 9), (10, 15)])
+    c.add_wire_path([(12, 7), (12, 4), (26, 4), (26, 7), (28, 7)])  # Scope A = input
+    c.add_wire_path([(18, 7), (22, 7), (22, 9)])
+    c.add_wire_path([(22, 9), (28, 9)])                             # Scope B = filtered output
+    c.add_wire_path([(24, 9), (24, 20), (28, 20)])                  # Counter/Timer = output
+    c.add_wire_path([(22, 13), (22, 15)])
+    c.add_probe((12, 7), "VIN")
+    c.add_probe((24, 9), "VOUT")
+    c.set_simulation(duration_s=0.005, max_step_s=2e-5)
+    return _finish(c)
+
+
+def electromechanical_bench() -> CircuitGraph:
+    """12 V -> 7805 Regulator -> Switch -> SPDT Relay -> DC Motor + Buzzer + Voltmeter."""
+    c = CircuitGraph()
+    c.add_component(K.V_SOURCE, (4, 10), params={"dc": "12"})
+    c.add_component(K.REGULATOR_7805, (14, 8), params={"v_out": "5.0"})
+    c.add_component(K.SWITCH, (24, 8), params={"closed": True})
+    c.add_component(K.RELAY_SPDT, (34, 10), params={"r_coil": "100", "v_pull": "3.5"})
+    c.add_component(K.DC_MOTOR, (46, 8), params={"r_arm": "10", "kv": "300"})
+    c.add_component(K.BUZZER, (46, 12), params={"r_load": "32", "v_thresh": "1.5"})
+    c.add_component(K.VOLTMETER, (20, 14))
+    c.add_component(K.GND, (4, 16))
+    c.add_component(K.GND, (14, 16))
+    c.add_component(K.GND, (30, 16))
+    c.add_component(K.GND, (48, 16))
+    # V1.+ (4,8), V1.- (4,12); VR1.IN (10,8), VR1.GND (14,11), VR1.OUT (18,8)
+    # SW1.A (22,8), SW1.B (26,8); RL1.COIL+ (30,8), RL1.COIL- (30,12), RL1.COM (38,10), RL1.NO (38,8), RL1.NC (38,12)
+    # MOT1.+ (44,8), MOT1.- (48,8); BZ1.+ (44,12), BZ1.- (48,12); VM1.+ (20,12), VM1.- (20,16)
+    c.add_wire_path([(4, 8), (10, 8)])
+    c.add_wire_path([(4, 12), (4, 16)])
+    c.add_wire_path([(14, 11), (14, 16)])
+    c.add_wire_path([(18, 8), (22, 8)])
+    c.add_wire_path([(20, 8), (20, 12)])
+    c.add_wire_path([(20, 16), (14, 16)])
+    c.add_wire_path([(26, 8), (30, 8)])
+    c.add_wire_path([(30, 12), (30, 16)])
+    c.add_wire_path([(18, 8), (18, 4), (40, 4), (40, 10), (38, 10)])  # 5 V to relay COM
+    c.add_wire_path([(38, 8), (44, 8)])                               # relay NO to motor+
+    c.add_wire_path([(38, 12), (44, 12)])                             # relay NC to buzzer+
+    c.add_wire_path([(48, 8), (48, 16)])                              # motor- & buzzer- to GND
+    c.add_probe((20, 8), "V5")
+    c.add_probe((42, 8), "VMOT")
+    return _finish(c)
+
+
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "Voltage Divider": voltage_divider,
     "RC Filter + Switch": rc_switch,
     "Potentiometer + LED Dimmer": pot_led,
     "Op-Amp Amplifier": opamp_amplifier,
+    "Electromechanical Bench (7805 + Relay + Motor)": electromechanical_bench,
 }
 
-__all__ = ["DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier", "Point"]
+INSTRUMENT_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
+    "Signal Gen + RC Filter + Scope & Counter": siggen_filter_bench,
+}
+
+__all__ = ["DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+           "siggen_filter_bench", "electromechanical_bench", "Point"]

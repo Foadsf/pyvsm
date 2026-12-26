@@ -47,6 +47,43 @@ def _fit(ladder: list[float], needed: float) -> float:
     return next((v for v in ladder if v >= needed), ladder[-1])
 
 
+def _waveform_stats(t: np.ndarray, y: np.ndarray) -> dict[str, float]:
+    """Compute Vpp, Vrms, Vmean, Vmin, Vmax, frequency, duty cycle, rise time (10-90%), fall time (90-10%)."""
+    if len(y) < 2:
+        return {"vpp": math.nan, "vrms": math.nan, "vmean": math.nan, "vmin": math.nan, "vmax": math.nan,
+                "frequency": math.nan, "duty_pct": math.nan, "rise_s": math.nan, "fall_s": math.nan}
+    vmin, vmax = float(np.min(y)), float(np.max(y))
+    vpp = vmax - vmin
+    vmean = float(np.mean(y))
+    vrms = float(np.sqrt(np.mean(y * y)))
+    freq = _frequency(t, y)
+    duty = math.nan
+    rise_s = math.nan
+    fall_s = math.nan
+    if vpp > 1e-9:
+        mid = (vmin + vmax) * 0.5
+        duty = 100.0 * float(np.mean(y >= mid))
+        lo = vmin + 0.1 * vpp
+        hi = vmin + 0.9 * vpp
+        # First rising transition from 10% to 90%
+        r10 = np.flatnonzero((y[:-1] < lo) & (y[1:] >= lo))
+        r90 = np.flatnonzero((y[:-1] < hi) & (y[1:] >= hi))
+        if len(r10) and len(r90):
+            t10 = float(t[r10[0]])
+            nxt = [float(t[i]) for i in r90 if float(t[i]) > t10]
+            if nxt:
+                rise_s = nxt[0] - t10
+        f90 = np.flatnonzero((y[:-1] > hi) & (y[1:] <= hi))
+        f10 = np.flatnonzero((y[:-1] > lo) & (y[1:] <= lo))
+        if len(f90) and len(f10):
+            t90 = float(t[f90[0]])
+            nxt = [float(t[i]) for i in f10 if float(t[i]) > t90]
+            if nxt:
+                fall_s = nxt[0] - t90
+    return {"vpp": vpp, "vrms": vrms, "vmean": vmean, "vmin": vmin, "vmax": vmax,
+            "frequency": freq, "duty_pct": duty, "rise_s": rise_s, "fall_s": fall_s}
+
+
 def _frequency(t: np.ndarray, y: np.ndarray) -> float:
     """Mean frequency from rising crossings of the mid level; NaN if under two crossings."""
     if len(y) < 3 or np.ptp(y) <= 1e-9:
@@ -406,11 +443,20 @@ class OscilloscopeDock(QDockWidget):
             x = (self._t[visible] - start) / self.seconds_per_div()
             self.curves[c].setData(x, y[visible] / self.volts_per_div(c) + self.position[c].value())
             raw = self._raw[c][visible]
-            frequency = _frequency(self._t[visible], raw)
-            lines.append(f"{c} [{self._nets[c] or 'net'}] {format_si(self.volts_per_div(c), 'V')}/div "
-                         f"{self.coupling[c].currentText()}  Vpp={format_si(float(np.ptp(raw)), 'V')}  "
-                         f"Vmean={format_si(float(np.mean(raw)), 'V')}"
-                         + (f"  f={format_si(frequency, 'Hz')}" if math.isfinite(frequency) else ""))
+            st = _waveform_stats(self._t[visible], raw)
+            extras = []
+            if math.isfinite(st["frequency"]):
+                extras.append(f"f={format_si(st['frequency'], 'Hz')}")
+            if math.isfinite(st["duty_pct"]):
+                extras.append(f"Duty={st['duty_pct']:.1f}%")
+            if math.isfinite(st["rise_s"]):
+                extras.append(f"tr={format_si(st['rise_s'], 's')}")
+            lines.append(
+                f"{c} [{self._nets[c] or 'net'}] {format_si(self.volts_per_div(c), 'V')}/div "
+                f"{self.coupling[c].currentText()}  Vpp={format_si(st['vpp'], 'V')}  "
+                f"Vrms={format_si(st['vrms'], 'V')}  Vmean={format_si(st['vmean'], 'V')}"
+                + ("  " + "  ".join(extras) if extras else "")
+            )
 
         # Math traces A+B and C+D
         for enabled, curve, p1, p2 in (
@@ -444,8 +490,7 @@ class OscilloscopeDock(QDockWidget):
             if self._raw[c] is None or not visible.any():
                 continue
             raw = self._raw[c][visible]
-            out[c] = {"vpp": float(np.ptp(raw)), "vmean": float(np.mean(raw)),
-                      "frequency": _frequency(self._t[visible], raw)}
+            out[c] = _waveform_stats(self._t[visible], raw)
         return out
 
 

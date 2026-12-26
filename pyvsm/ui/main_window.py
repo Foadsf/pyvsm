@@ -13,45 +13,34 @@ from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QInputDialog, QLabel
                                QToolBar, QStyle, QVBoxLayout, QWidget)
 
 from .. import __version__
-from ..engine import SimulationCoordinator, SimulationEngine, SimulationError, best_engine
+from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
+                      run_monte_carlo, run_parametric_sweep)
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_project, parse_spice_value, save_project)
-from ..model.demos import DEMOS
+from ..model.demos import DEMOS, INSTRUMENT_DEMOS
+from ..model.kicad_import import load_kicad_schematic
 from ..netlist import NetlistCompiler
 from .canvas_scene import PROBE, CircuitScene
 from .canvas_view import CircuitView
-from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, NoiseDialog,
+from .counter_dock import CounterTimerDock
+from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, MonteCarloDialog,
+                      NoiseDialog, OperatingPointDialog, ParametricSweepDialog,
                       PickDeviceDialog, SimulationLogDialog)
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
+from .inspector_dock import PropertyInspectorDock
 from .logic_analyser import LogicAnalyserDock
 from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
+from .protocol_dock import ProtocolDebuggerDock
+from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
+from .themes import LIGHT_QSS, THEMES, apply_canvas_palette
 from .palette_dock import PaletteDock, edit_component
 from .icons import tool_icon
 
 SLICE_DT = 1e-3        # simulated seconds per slice
 TICK_MS = 30           # wall-clock pause between slices while playing
-
-STYLE = """
-QMainWindow, QDockWidget, QDialog { background:#e9ecee; color:#27363e; }
-QWidget { color:#27363e; font-family:"Segoe UI"; font-size:9pt; }
-QListWidget, QLineEdit, QComboBox { background:white; border:1px solid #b4bdc3; padding:4px; }
-QListWidget::item { padding:4px; }
-QListWidget::item:selected { background:#d0e1ee; color:#173750; }
-QToolBar { background:#eef0f2; border:1px solid #c9ced1; spacing:2px; padding:2px; }
-QToolButton { padding:4px; border:1px solid transparent; }
-QToolButton:hover { background:#deebf4; border-color:#98b8cd; }
-QToolButton:checked { background:#c6deed; border-color:#6c9bb9; }
-QToolButton:disabled { color:#92999d; }
-QMenuBar, QMenu { background:#f3f4f5; color:#27363e; }
-QMenu::item:selected { background:#d0e1ee; }
-QStatusBar { background:#e3e7ea; border-top:1px solid #bbc3c9; }
-QDockWidget::title { background:#d9e0e5; padding:5px; font-weight:bold; }
-QPushButton { background:#edf0f2; border:1px solid #a9b4bc; padding:5px 12px; }
-QPushButton:hover { background:#deebf4; }
-QLabel#SheetHeader { background:#dbe6ee; padding:6px 10px; color:#254660; font-weight:bold; }
-"""
+STYLE = LIGHT_QSS
 
 
 def install_instructions() -> str:
@@ -102,27 +91,47 @@ class MainWindow(QMainWindow):
         self.logic_analyser = LogicAnalyserDock(self)
         self.terminal = VirtualTerminalDock(self)
         self.debugger = DebuggerDock(self)
+        self.inspector = PropertyInspectorDock(self)
+        self.siggen = SignalGeneratorDock(self)
+        self.counter = CounterTimerDock(self)
+        self.protocol_debugger = ProtocolDebuggerDock(self)
+        self.current_theme = "Modern Light"
         self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.graph)
         self.addDockWidget(Qt.RightDockWidgetArea, self.scope)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.inspector)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.siggen)
         self.addDockWidget(Qt.RightDockWidgetArea, self.debugger)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.logic_analyser)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.terminal)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.counter)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.protocol_debugger)
         self.tabifyDockWidget(self.graph, self.logic_analyser)
         self.tabifyDockWidget(self.graph, self.terminal)
+        self.tabifyDockWidget(self.graph, self.counter)
+        self.tabifyDockWidget(self.graph, self.protocol_debugger)
+        self.tabifyDockWidget(self.scope, self.inspector)
+        self.tabifyDockWidget(self.scope, self.siggen)
         self.tabifyDockWidget(self.scope, self.debugger)
         self.graph.raise_()
         self.scope.hide()
+        self.inspector.hide()
+        self.siggen.hide()
         self.debugger.hide()
         self.logic_analyser.hide()
         self.terminal.hide()
+        self.counter.hide()
+        self.protocol_debugger.hide()
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.graph.ac_sweep_requested.connect(self.run_ac_sweep_dialog)
         self.graph.dc_sweep_requested.connect(self.run_dc_sweep_dialog)
         self.graph.noise_requested.connect(self.run_noise_dialog)
+        self.graph.parametric_requested.connect(self.run_parametric_sweep_dialog)
+        self.graph.monte_carlo_requested.connect(self.run_monte_carlo_dialog)
         self.terminal.tx_submitted.connect(self._on_terminal_tx)
         self.debugger.step_requested.connect(self._step_live_mcu_dt)
         self.debugger.reset_requested.connect(self._reset_live_mcu)
+        self.siggen.bind_circuit(self.circuit)
         self.palette.kind_selected.connect(self._on_palette)
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
@@ -133,7 +142,7 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self._tick)
         self.sim_label = QLabel("STOPPED")
         self.selection_label = QLabel("0 selected")
-        self.scene.selection_refs_changed.connect(lambda refs: self.selection_label.setText(f"{len(refs)} selected"))
+        self.scene.selection_refs_changed.connect(self._on_selection_changed)
         self.statusBar().addPermanentWidget(self.selection_label)
         self.engine_label = QLabel("")
         self.cursor_label = QLabel("X 0  Y 0  |  100%")
@@ -169,6 +178,8 @@ class MainWindow(QMainWindow):
         self.act_save = self._act("Save", self.save_dialog, "Ctrl+S")
         self.act_save_as = self._act("Save As...", lambda: self.save_dialog(True), "Ctrl+Shift+S")
         self.act_export = self._act("Export SPICE Netlist...", self.export_dialog, "Ctrl+E")
+        self.act_export_schematic = self._act("Export Schematic (SVG/PDF/PNG)...", self.export_schematic_dialog)
+        self.act_import_kicad = self._act("Import KiCad Schematic (.kicad_sch)...", self.import_kicad_dialog)
         self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
         self.act_undo = self._act("Undo", self.undo, "Ctrl+Z")
         self.act_redo = self._act("Redo", self.redo, "Ctrl+Y")
@@ -190,14 +201,18 @@ class MainWindow(QMainWindow):
         self.act_step = self._act("Step", self.step, "F10")
         self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
         self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
+        self.act_dc_op = self._act("DC Operating Point (.op)...", self.run_dc_op_dialog)
         self.act_ac_sweep = self._act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
         self.act_dc_sweep = self._act("DC Transfer Sweep...", self.run_dc_sweep_dialog)
         self.act_noise = self._act("Spectral Noise Analysis...", self.run_noise_dialog)
+        self.act_param_sweep = self._act("Parametric Sweep...", self.run_parametric_sweep_dialog)
+        self.act_monte_carlo = self._act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
         self.act_live_mcu = self._act("Live Interactive MCU Mode", self._on_live_mcu_toggled, None, True)
         self.act_sim_log = self._act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
         self.act_bom = self._act("Bill of Materials / Explorer...", self.show_bom_explorer, "Ctrl+B")
         self.act_grid = self._act("Show Grid", self.scene.set_show_grid, "G", True)
         self.act_grid.setChecked(True)
+        self.act_op_labels = self._act("Show Operating Point Labels", self.scene.set_show_op_annotations, None, True)
         self.act_current_probe = self._act("Add current probe...", self.add_current_probe_dialog)
         self.act_differential_probe = self._act("Add differential voltage probe...", self.add_differential_probe_dialog)
         self.act_select = self._act("Select", self.select_mode, "Esc", True)
@@ -217,7 +232,8 @@ class MainWindow(QMainWindow):
 
         mb = self.menuBar()
         m = mb.addMenu("&File")
-        for a in (self.act_new, self.act_open, self.act_save, self.act_save_as, None, self.act_export, None, self.act_quit):
+        for a in (self.act_new, self.act_open, self.act_import_kicad, self.act_save, self.act_save_as,
+                  None, self.act_export, self.act_export_schematic, None, self.act_quit):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Edit")
         for a in (self.act_undo, self.act_redo, None, self.act_copy, self.act_paste, self.act_duplicate, None,
@@ -225,18 +241,33 @@ class MainWindow(QMainWindow):
                   self.act_pick_device, self.act_bom):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
-        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area, self.act_center, None, self.act_grid):
+        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area, self.act_center,
+                  None, self.act_grid, self.act_op_labels):
             m.addSeparator() if a is None else m.addAction(a)
+        theme_menu = m.addMenu("Theme")
+        self.theme_actions: dict[str, QAction] = {}
+        for tname in THEMES:
+            tact = QAction(tname, self)
+            tact.setCheckable(True)
+            tact.setChecked(tname == self.current_theme)
+            tact.triggered.connect(lambda _=False, n=tname: self.set_theme(n))
+            theme_menu.addAction(tact)
+            self.theme_actions[tname] = tact
         m.addSeparator()
         m.addAction(self.palette.toggleViewAction())
+        m.addAction(self.inspector.toggleViewAction())
         m.addAction(self.graph.toggleViewAction())
         m.addAction(self.scope.toggleViewAction())
+        m.addAction(self.siggen.toggleViewAction())
+        m.addAction(self.counter.toggleViewAction())
         m.addAction(self.logic_analyser.toggleViewAction())
+        m.addAction(self.protocol_debugger.toggleViewAction())
         m.addAction(self.terminal.toggleViewAction())
         m.addAction(self.debugger.toggleViewAction())
         m = mb.addMenu("&Simulate")
         for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
-                  self.act_live_mcu, None, self.act_ac_sweep, self.act_dc_sweep, self.act_noise,
+                  self.act_live_mcu, None, self.act_dc_op, self.act_ac_sweep, self.act_dc_sweep,
+                  self.act_noise, self.act_param_sweep, self.act_monte_carlo,
                   None, self.act_check, self.act_sim_log):
             m.addSeparator() if a is None else m.addAction(a)
         m.addAction(self.act_current_probe)
@@ -248,6 +279,10 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_mcu_backends)
         m = mb.addMenu("&Demos")
         for name in DEMOS:
+            act = QAction(name, self)
+            act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
+            m.addAction(act)
+        for name in INSTRUMENT_DEMOS:
             act = QAction(name, self)
             act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
             m.addAction(act)
@@ -435,7 +470,30 @@ class MainWindow(QMainWindow):
         if pos is not None:
             self._cursor_pos = self.scene.snap(pos)
         x, y = getattr(self, "_cursor_pos", (0, 0))
-        self.cursor_label.setText(f"X {x}  Y {y}  |  {self.view.transform().m11() * 100:.0f}%")
+        hover = self.scene.hover_net_text((x, y))
+        tail = f"  |  {hover}" if hover else ""
+        self.cursor_label.setText(f"X {x}  Y {y}  |  {self.view.transform().m11() * 100:.0f}%{tail}")
+
+    def set_theme(self, name: str) -> None:
+        if name not in THEMES:
+            raise ValueError(f"unknown theme {name!r}")
+        theme = THEMES[name]
+        self.current_theme = name
+        apply_canvas_palette(theme)
+        self.setStyleSheet(theme.stylesheet)
+        self.scene.set_theme_colors(theme.canvas_bg, theme.grid_color)
+        if hasattr(self.palette, "overview"):
+            self.palette.overview.update()
+        for tname, act in getattr(self, "theme_actions", {}).items():
+            act.setChecked(tname == name)
+
+    def _on_selection_changed(self, refs: list[str]) -> None:
+        self.selection_label.setText(f"{len(refs)} selected")
+        comp_refs = [r for r in refs if r in self.circuit.components]
+        co = self.coordinator
+        ext = co.extracted if co and co.extracted else self.compiler.extract(self.circuit)
+        volts = co.latest_node_voltages if co else None
+        self.inspector.inspect(self.circuit, comp_refs[0] if comp_refs else None, ext, volts)
 
     @property
     def is_dirty(self) -> bool:
@@ -489,7 +547,7 @@ class MainWindow(QMainWindow):
             return
         self.stop()
         self.select_mode()
-        demo = DEMOS[name]()
+        demo = (DEMOS.get(name) or INSTRUMENT_DEMOS[name])()
         self.circuit.load_dict(demo.to_dict())
         self.circuit.clear_history()
         self.circuit._notify()
@@ -677,6 +735,42 @@ class MainWindow(QMainWindow):
                 if not self.suppress_dialogs:
                     QMessageBox.warning(self, "Cannot export SPICE", str(exc))
 
+    def export_schematic_dialog(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(
+            self, "Export Schematic", "schematic.svg",
+            "SVG vector (*.svg);;PDF document (*.pdf);;PNG image (*.png)"
+        )
+        if p:
+            self.scene.export_schematic(p)
+            self.statusBar().showMessage(f"Exported schematic to {p}", 4000)
+
+    def import_kicad_schematic(self, path: str | Path) -> None:
+        if self._capture_worker is not None:
+            return
+        loaded = load_kicad_schematic(path)
+        if not self._confirm_discard():
+            return
+        self.stop()
+        self.select_mode()
+        self.circuit.load_dict(loaded.to_dict())
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self.project_path = None
+        self.project_name = Path(path).name
+        self._saved_snapshot = self.circuit.to_dict()
+        self._update_title()
+        self.view.fit_all()
+        self._sync_capture_controls()
+
+    def import_kicad_dialog(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Import KiCad Schematic", "", "KiCad Schematic (*.kicad_sch)")
+        if p:
+            try:
+                self.import_kicad_schematic(p)
+            except (ValueError, OSError) as exc:
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Cannot import KiCad schematic", str(exc))
+
     # ------------------------------------------------------------------- edit
     def undo(self) -> None:
         self.circuit.undo()
@@ -687,6 +781,7 @@ class MainWindow(QMainWindow):
     def _on_circuit_changed(self) -> None:
         self._update_actions()
         self._update_title()
+        self.siggen.bind_circuit(self.circuit)
         if self.last_capture is not None:
             self.last_capture = None
             self.scene.clear_results()
@@ -861,6 +956,86 @@ class MainWindow(QMainWindow):
                 if not self.suppress_dialogs:
                     QMessageBox.warning(self, "Noise analysis failed", str(exc))
 
+    def run_dc_op(self):
+        """Run a real ngspice DC operating point (.op), annotate schematic, and return SimulationResult."""
+        if not self._ensure_engine():
+            return None
+        if not self.show_erc():
+            return None
+        assert self.coordinator is not None
+        res = self.coordinator.solve_dc(self.circuit)
+        co = self.coordinator
+        self.act_op_labels.setChecked(True)
+        self.scene.set_show_op_annotations(True)
+        self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
+        self._set_hint(f"DC Operating Point complete: {len(co.latest_node_voltages) - 1} active nodes")
+        return res
+
+    def run_dc_op_dialog(self) -> None:
+        try:
+            res = self.run_dc_op()
+        except (ValueError, SimulationError) as exc:
+            self._set_hint(f"DC OP error: {exc}")
+            if not self.suppress_dialogs:
+                QMessageBox.warning(self, "DC Operating Point failed", str(exc))
+            return
+        if res is not None and not self.suppress_dialogs and self.coordinator is not None:
+            OperatingPointDialog(self.coordinator.latest_node_voltages,
+                                 self.coordinator.latest_currents, self).exec()
+
+    def run_parametric_sweep(self, ref: str, param_name: str, values: list[str], analysis: str = "ac"):
+        if not self._ensure_engine():
+            return None
+        if not self.show_erc():
+            return None
+        assert self.engine is not None
+        res = run_parametric_sweep(self.engine, self.circuit, ref, param_name, values, analysis=analysis)
+        self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
+                                   res.y_label, res.y_unit, log_x=res.log_x)
+        self.graph.show()
+        self.graph.raise_()
+        self._set_hint(res.summary)
+        return res
+
+    def run_parametric_sweep_dialog(self) -> None:
+        if not self._ensure_engine():
+            return
+        dlg = ParametricSweepDialog(self.circuit, self)
+        if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
+            try:
+                self.run_parametric_sweep(**dlg.parameters())
+            except (ValueError, SimulationError) as exc:
+                self._set_hint(f"Parametric sweep error: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Parametric sweep failed", str(exc))
+
+    def run_monte_carlo(self, tolerance_pct: float = 5.0, runs: int = 8, analysis: str = "ac", seed: int = 42):
+        if not self._ensure_engine():
+            return None
+        if not self.show_erc():
+            return None
+        assert self.engine is not None
+        res = run_monte_carlo(self.engine, self.circuit, tolerance_pct=tolerance_pct,
+                              runs=runs, seed=seed, analysis=analysis)
+        self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
+                                   res.y_label, res.y_unit, log_x=res.log_x)
+        self.graph.show()
+        self.graph.raise_()
+        self._set_hint(res.summary)
+        return res
+
+    def run_monte_carlo_dialog(self) -> None:
+        if not self._ensure_engine():
+            return
+        dlg = MonteCarloDialog(self)
+        if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
+            try:
+                self.run_monte_carlo(**dlg.parameters())
+            except (ValueError, SimulationError) as exc:
+                self._set_hint(f"Monte Carlo error: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Monte Carlo failed", str(exc))
+
     def open_pic_firmware(self) -> None:
         self.pause()
         from .firmware_dialog import FirmwareDialog
@@ -985,8 +1160,10 @@ class MainWindow(QMainWindow):
             self.graph.set_data(co.history_t, series, currents)
             self._update_scope()
             self._update_logic_analyser()
+            self._update_counter_and_protocols()
             self._update_terminal_from_capture()
             self._update_debugger_from_capture()
+            self.inspector.update_live_pins(co.extracted, co.latest_node_voltages)
             self._arm_timeline()
             self.graph.capture_status.setText(
                 f"{self._capture_label()} | {result.backend} | {len(co.history_t)} samples | {len(series)} voltage, {len(currents)} current probes")
@@ -1058,7 +1235,9 @@ class MainWindow(QMainWindow):
                 {p.label: co.current_probe_series(self.circuit, p.probe_id) for p in self.circuit.current_probes.values()})
         self._update_scope()
         self._update_logic_analyser()
+        self._update_counter_and_protocols()
         self._update_debugger_from_capture()
+        self.inspector.update_live_pins(co.extracted, co.latest_node_voltages)
         self.sim_label.setText(f"t = {co.current_time_s * 1e3:.1f} ms   {self.sim_state.upper()}")
         return True
 
@@ -1155,6 +1334,8 @@ class MainWindow(QMainWindow):
         self.logic_analyser.clear()
         self.terminal.clear_buffer()
         self.debugger.clear()
+        self.counter.clear()
+        self.protocol_debugger.clear()
 
     # ---------------------------------------------------------- capture replay
     def _reset_timeline(self) -> None:
@@ -1263,15 +1444,88 @@ class MainWindow(QMainWindow):
 
     def _update_terminal_from_capture(self) -> None:
         terms = [c for c in self.circuit.components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        lcds = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LCD_16X2]
         co = self.coordinator
-        if not terms or co is None or co.extracted is None or len(co.history_t) < 4:
+        if co is None or co.extracted is None or len(co.history_t) < 4:
             return
-        comp, ext = terms[0], co.extracted
-        rx_node = ext.pin_to_node.get(f"{comp.ref}.RX")
-        if rx_node and rx_node != "0":
-            baud = parse_spice_value(comp.params.get("baud", "9600"))
-            self.terminal.decode_waveform(co.history_t, co._node_series(rx_node), baud=baud)
-            self.terminal.show()
+        ext = co.extracted
+        if terms:
+            comp = terms[0]
+            rx_node = ext.pin_to_node.get(f"{comp.ref}.RX")
+            if rx_node and rx_node != "0":
+                baud = parse_spice_value(comp.params.get("baud", "9600"))
+                self.terminal.decode_waveform(co.history_t, co._node_series(rx_node), baud=baud)
+                self.terminal.show()
+        for lcd in lcds:
+            rx_node = ext.pin_to_node.get(f"{lcd.ref}.RX")
+            if rx_node and rx_node != "0":
+                from .protocol_decoders import decode_uart
+                baud = parse_spice_value(lcd.params.get("baud", "9600"))
+                frames = decode_uart(co.history_t, co._node_series(rx_node), baud=baud)
+                if frames:
+                    text = "".join(str(f.get("char", "")) for f in frames)
+                    lines = text.splitlines()
+                    item = self.scene._items.get(lcd.ref)
+                    if item is not None:
+                        item.lcd_lines = (lines[0][:16] if lines else "", lines[1][:16] if len(lines) > 1 else "")
+                        item.update()
+
+    def _update_counter_and_protocols(self) -> None:
+        co = self.coordinator
+        if co is None or co.extracted is None or len(co.history_t) < 2:
+            return
+        ext = co.extracted
+        counters = [c for c in self.circuit.components.values() if c.kind == ComponentKind.COUNTER_TIMER]
+        if counters:
+            comp = counters[0]
+            node = ext.pin_to_node.get(f"{comp.ref}.IN")
+            if node and node != "0":
+                thr = parse_spice_value(comp.params.get("threshold", "2.5"))
+                self.counter.set_capture(comp.ref, co.history_t, co._node_series(node), threshold=thr)
+                item = self.scene._items.get(comp.ref)
+                if item is not None:
+                    item.meter_text = self.counter.summary_text()
+                    item.update()
+                self.counter.show()
+
+        from .protocol_dock import format_i2c_event, format_spi_frame
+        all_rows: list[tuple[str, float, str, str]] = []
+        for comp in self.circuit.components.values():
+            if comp.kind == ComponentKind.I2C_DEBUGGER:
+                scl = ext.pin_to_node.get(f"{comp.ref}.SCL")
+                sda = ext.pin_to_node.get(f"{comp.ref}.SDA")
+                if scl and sda and scl != "0" and sda != "0":
+                    thr = parse_spice_value(comp.params.get("threshold", "2.5"))
+                    from .protocol_decoders import decode_i2c
+                    events = decode_i2c(co.history_t, co._node_series(scl), co._node_series(sda), threshold=thr)
+                    all_rows.extend((comp.ref, float(ev["time_s"]), "I2C", format_i2c_event(ev)) for ev in events)
+                    item = self.scene._items.get(comp.ref)
+                    if item is not None:
+                        item.meter_text = f"{len(events)} ev" if events else "I2C IDLE"
+                        item.update()
+            elif comp.kind == ComponentKind.SPI_DEBUGGER:
+                sck = ext.pin_to_node.get(f"{comp.ref}.SCK")
+                mosi = ext.pin_to_node.get(f"{comp.ref}.MOSI")
+                miso = ext.pin_to_node.get(f"{comp.ref}.MISO")
+                cs = ext.pin_to_node.get(f"{comp.ref}.CS")
+                if sck and mosi and sck != "0" and mosi != "0":
+                    thr = parse_spice_value(comp.params.get("threshold", "2.5"))
+                    mode = int(comp.params.get("mode", "0"))
+                    from .protocol_decoders import decode_spi
+                    frames = decode_spi(
+                        co.history_t, co._node_series(sck), co._node_series(mosi),
+                        miso_v=co._node_series(miso) if miso and miso != "0" else None,
+                        cs_v=co._node_series(cs) if cs and cs != "0" else None,
+                        threshold=thr, cpol=(mode >> 1) & 1, cpha=mode & 1,
+                    )
+                    all_rows.extend((comp.ref, float(ev["time_s"]), "SPI", format_spi_frame(ev)) for ev in frames)
+                    item = self.scene._items.get(comp.ref)
+                    if item is not None:
+                        item.meter_text = f"{len(frames)} B" if frames else "SPI IDLE"
+                        item.update()
+        if all_rows:
+            self.protocol_debugger.set_events(all_rows)
+            self.protocol_debugger.show()
 
     def _update_debugger_from_capture(self) -> None:
         co = self.coordinator
