@@ -32,7 +32,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paused", action="store_true", help="do not run until a client asks for it")
     parser.add_argument("--exit-with-stdin", action="store_true", help="stop the server when standard input closes")
     parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
+    parser.add_argument("--inspect-pdsprj", metavar="FILE", help="inspect a .pdsprj project container and emit a JSON report")
     args = parser.parse_args(argv)
+    if args.inspect_pdsprj:
+        from .pdsprj.cli.main import main as pdsprj_main
+        cli_args = ["inspect", "--project", args.inspect_pdsprj]
+        if args.output:
+            cli_args += ["--output", args.output]
+        return pdsprj_main(cli_args)
     if args.hil_server:
         from .engine.base import SimulationError
         from .mcu.hil_server import serve_hil
