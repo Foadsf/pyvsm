@@ -105,8 +105,20 @@ Writes inputs and reads outputs. All keys except `op` are optional.
 | `unit`, `min`, `max`, `initial`, `description`, `choices` | optional. Numbers outside of `min`..`max` are limited, other strings than `choices` are refused. |
 | `pin`, `mode` | the pin of the board and its use, if the signal belongs to one: `input`, `output`, `analog` or `pwm`, seen from the board |
 | `uart` | how the signal is carried in the lines of the firmware, see below. A client can use this with a real board. |
+| `safe` | an input's value when nobody commands it any more, see [Optional capabilities](#optional-capabilities) |
 
 Outputs of type `bytes` are streams: each client gets every byte once. If a client does not read for so long that more than 64 KiB are waiting, the oldest are dropped and the reply contains `"uart_overflow": true`.
+
+### Optional capabilities
+
+A server that has one of them names it in `capabilities`. Clients and servers without them work as before, because unknown keys are ignored. The section `optional` of the conformance cases has the tests.
+
+| Capability | Meaning |
+|---|---|
+| `safe` | An input may have the key `safe`. When a client that has written any input closes its connection, or sends nothing for longer than `watchdog_s` (a number of seconds in the description), the server sets all inputs that have `safe` to that value. The other inputs keep theirs. A client that has only read changes nothing when it leaves. The server does not return to the old values when the client comes back: it has to write again. A client should send something at least every third of `watchdog_s`. |
+| `auxiliary` | The description may have the list `auxiliary` with further outputs, in the form of `signals`. They are sent only when `get` names them, so that a client that creates a pin for every signal does not get them. An output with `size` is a list of that many numbers. |
+
+`safe` lets a motor stop when its panel is gone. It does not replace an emergency stop: with a real machine that is hardware.
 
 ## Raw UART port
 

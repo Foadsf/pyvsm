@@ -22,6 +22,26 @@
       {"name": "serial", "direction": "out", "type": "bytes"}
     ]
   },
+  "optional": {
+    "note": "For servers that name the capability. The simulation runs; every client says hello first; close and wait_s are actions of the test.",
+    "description": {
+      "format": "board-link-description/1", "title": "Loopback motor", "step_s": 0.01, "watchdog_s": 0.3,
+      "capabilities": ["time", "control", "safe", "auxiliary"],
+      "signals": [
+        {"name": "voltage", "direction": "in", "type": "float", "unit": "V", "min": -24, "max": 24, "initial": 0.0, "safe": 0.0},
+        {"name": "lamp", "direction": "in", "type": "bool", "initial": false},
+        {"name": "voltage", "direction": "out", "type": "float", "unit": "V", "initial": 0.0},
+        {"name": "lamp", "direction": "out", "type": "bool", "initial": false}
+      ],
+      "auxiliary": [{"name": "position", "direction": "out", "type": "float", "unit": "mm", "size": 3}]
+    },
+    "sessions": [
+      {"capability": "safe", "name": "safe values when the connection of a writer closes", "exchanges": [{"client": "a", "send": {"op": "exchange", "sync": true, "set": {"voltage": 5.0, "lamp": true}}, "values": {"voltage": 5.0, "lamp": true}}, {"client": "a", "close": true}, {"client": "b", "send": {"op": "exchange", "sync": true}, "values": {"voltage": 0.0, "lamp": true}}]},
+      {"capability": "safe", "name": "safe values when a writer is silent, until it writes again", "exchanges": [{"client": "a", "send": {"op": "exchange", "sync": true, "set": {"voltage": 5.0}}, "values": {"voltage": 5.0, "lamp": false}}, {"wait_s": 0.9}, {"client": "a", "send": {"op": "exchange", "sync": true}, "values": {"voltage": 0.0, "lamp": false}}, {"client": "a", "send": {"op": "exchange", "sync": true, "set": {"voltage": 2.0}}, "values": {"voltage": 2.0, "lamp": false}}]},
+      {"capability": "safe", "name": "a client that only reads changes nothing when it leaves", "exchanges": [{"client": "a", "send": {"op": "exchange", "sync": true, "set": {"voltage": 5.0}}, "values": {"voltage": 5.0, "lamp": false}}, {"client": "b", "send": {"op": "exchange", "sync": true}, "values": {"voltage": 5.0, "lamp": false}}, {"client": "b", "close": true}, {"client": "a", "send": {"op": "exchange", "sync": true}, "values": {"voltage": 5.0, "lamp": false}}]},
+      {"capability": "auxiliary", "name": "auxiliary outputs come only when they are named", "exchanges": [{"client": "a", "send": {"op": "exchange", "sync": true}, "values": {"voltage": 0.0, "lamp": false}}, {"client": "a", "send": {"op": "exchange", "sync": true, "get": ["position"]}, "values": {"position": [0.0, 0.0, 0.0]}}]}
+    ]
+  },
   "sessions": [
     {"name": "values are applied by the next step and read back", "closes": false, "exchanges": [
       {"send": {"id": 1, "op": "hello", "protocol": "board-link", "version": "1.0", "client": "conformance"},
