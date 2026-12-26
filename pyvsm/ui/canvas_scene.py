@@ -38,10 +38,15 @@ class CircuitScene(QGraphicsScene):
         self._probes: dict[str, ProbeItem] = {}
         self._current_markers = {}
         self._last_ext = None
+        self.show_grid = True
         self.setBackgroundBrush(QBrush(QColor("#ffffef")))
         circuit.add_listener(self.refresh)
         self.selectionChanged.connect(lambda: self.selection_refs_changed.emit(self.selected_refs()))
         self.refresh()
+
+    def set_show_grid(self, on: bool) -> None:
+        self.show_grid = bool(on)
+        self.invalidate(self.sceneRect(), QGraphicsScene.BackgroundLayer)
 
     # --------------------------------------------------------------- helpers
     @staticmethod
@@ -155,6 +160,8 @@ class CircuitScene(QGraphicsScene):
             it.led_level = 0.0
             it.pin_colors = {}
             it.segments = {}
+            it.meter_text = ""
+            it.logic_level = None
             it.update()
         for pr in self._probes.values():
             pr.set_reading(None)
@@ -182,6 +189,18 @@ class CircuitScene(QGraphicsScene):
                 item.led_level = led_level_from_current(r["i"].get(f"i(vsense_{ref.lower()})", 0.0))
             elif item.comp.kind == K.SEVEN_SEG:
                 item.segments = lit_segments(item.comp, ext.pin_to_node, volts)
+            elif item.comp.kind == K.VOLTMETER:
+                np_node = ext.pin_to_node.get(f"{ref}.+")
+                nm_node = ext.pin_to_node.get(f"{ref}.-")
+                if np_node in volts and nm_node in volts:
+                    dv = volts[np_node] - volts[nm_node]
+                    item.meter_text = format_si(dv, "V")
+                else:
+                    item.meter_text = "-- V"
+            elif item.comp.kind == K.LOGIC_PROBE:
+                in_node = ext.pin_to_node.get(f"{ref}.IN")
+                thr = parse_spice_value(item.comp.params.get("threshold", "2.5"))
+                item.logic_level = (1 if volts[in_node] >= thr else 0) if in_node in volts else None
             item.update()
         for pid, item in self._probes.items():
             probe = self.circuit.probes[pid]
@@ -407,6 +426,8 @@ class CircuitScene(QGraphicsScene):
     # ------------------------------------------------------------ background
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawBackground(painter, rect)
+        if not self.show_grid:
+            return
         painter.setPen(QPen(QColor("#c8c9b6"), 1.1))
         x0, y0 = int(rect.left() // GRID) * GRID, int(rect.top() // GRID) * GRID
         pts = [QPointF(x, y) for x in range(x0, int(rect.right()) + GRID, GRID)

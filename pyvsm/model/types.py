@@ -29,6 +29,10 @@ class ComponentKind(str, Enum):
     PIC18F452 = "PIC18F452"
     PIC16F84A = "PIC16F84A"
     OSCILLOSCOPE = "OSCILLOSCOPE"
+    LOGIC_ANALYSER = "LOGIC_ANALYSER"
+    VOLTMETER = "VOLTMETER"
+    LOGIC_STATE = "LOGIC_STATE"
+    LOGIC_PROBE = "LOGIC_PROBE"
     DCLOCK = "DCLOCK"
     CD4518 = "CD4518"
     SN7448 = "SN7448"
@@ -38,6 +42,7 @@ class ComponentKind(str, Enum):
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
 LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448))
 SEGMENTS = "ABCDEFG"
+LOGIC_ANALYSER_CHANNELS = tuple(f"D{i}" for i in range(8))
 
 
 MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,

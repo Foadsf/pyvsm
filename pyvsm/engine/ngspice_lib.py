@@ -13,16 +13,20 @@ import sys
 import threading
 from pathlib import Path
 
-from .base import (SimulationEngine, SimulationError, SimulationResult, build_result, tran_card,
-                   with_analysis)
+from .base import (ACResult, SimulationEngine, SimulationError, SimulationResult, ac_card,
+                   build_ac_result, build_result, tran_card, with_analysis)
 
 _LOCK = threading.RLock()
 _TYPE_NAMES = {1: "time", 2: "frequency", 3: "voltage", 4: "current"}
 
 
+class _NgComplex(ctypes.Structure):
+    _fields_ = [("cx_real", ctypes.c_double), ("cx_imag", ctypes.c_double)]
+
+
 class _VectorInfo(ctypes.Structure):
     _fields_ = [("v_name", ctypes.c_char_p), ("v_type", ctypes.c_int), ("v_flags", ctypes.c_short),
-                ("v_realdata", ctypes.POINTER(ctypes.c_double)), ("v_compdata", ctypes.c_void_p),
+                ("v_realdata", ctypes.POINTER(ctypes.c_double)), ("v_compdata", ctypes.POINTER(_NgComplex)),
                 ("v_length", ctypes.c_int)]
 
 
@@ -202,3 +206,45 @@ class LibNgspiceEngine(SimulationEngine):
                       uic: bool | None = None) -> SimulationResult:
         use_ic = (" ic=" in spice_deck.lower() or ".ic " in spice_deck.lower()) if uic is None else uic
         return self._run(with_analysis(spice_deck, tran_card(t_step, t_stop, use_ic)))
+
+    def run_ac(self, spice_deck: str, sweep_mode: str, points: int,
+               f_start: float, f_stop: float) -> ACResult:
+        deck = with_analysis(spice_deck, ac_card(sweep_mode, points, f_start, f_stop))
+        lib = self._ensure_loaded()
+        with _LOCK:
+            LibNgspiceEngine._log.clear()
+            lines = [ln for ln in deck.splitlines() if ln.strip()]
+            arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
+            lib.ngSpice_Command(b"destroy all")
+            if lib.ngSpice_Circ(arr) != 0:
+                raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            if lib.ngSpice_Command(b"run") != 0:
+                raise SimulationError("ngspice AC run failed:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            plot = lib.ngSpice_CurPlot()
+            log = "\n".join(LibNgspiceEngine._log)
+            if not plot or plot == b"const" or any(term in log.lower() for term in (
+                    "run simulation(s) aborted", "fatal error", "error on line")):
+                raise SimulationError("ngspice AC analysis failed:\n" + log[-1500:])
+            names = lib.ngSpice_AllVecs(plot)
+            vectors: list[tuple[str, str, list[complex]]] = []
+            k = 0
+            while names and names[k]:
+                nm = names[k].decode()
+                k += 1
+                vec = lib.ngGet_Vec_Info(f"{plot.decode()}.{nm}".encode())
+                if not vec:
+                    continue
+                info = vec.contents
+                vtype = _TYPE_NAMES.get(info.v_type, "other")
+                if info.v_compdata:
+                    samples = [complex(info.v_compdata[j].cx_real, info.v_compdata[j].cx_imag)
+                               for j in range(info.v_length)]
+                    vectors.append((nm, vtype, samples))
+                elif info.v_realdata:
+                    samples = [complex(info.v_realdata[j], 0.0) for j in range(info.v_length)]
+                    vectors.append((nm, vtype, samples))
+            log = "".join(LibNgspiceEngine._log)
+            lib.ngSpice_Command(b"remcirc")
+            if not vectors:
+                raise SimulationError("ngspice AC returned no vectors:\n" + log[-1500:])
+            return build_ac_result(vectors, log)

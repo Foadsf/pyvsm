@@ -22,7 +22,8 @@ MODELS: dict[K, str] = {
 }
 
 _ELEMENT_PREFIX = {K.LED: "D", K.SWITCH: "R", K.POTENTIOMETER: "R", K.MCU_PLACEHOLDER: "R", K.OPAMP: "X", K.NE555: "X",
-                   K.LM741: "X", K.OSCILLOSCOPE: "R", K.DCLOCK: "V", K.CD4518: "X", K.SN7448: "X",
+                   K.LM741: "X", K.OSCILLOSCOPE: "R", K.LOGIC_ANALYSER: "R", K.VOLTMETER: "R",
+                   K.LOGIC_STATE: "V", K.LOGIC_PROBE: "R", K.DCLOCK: "V", K.CD4518: "X", K.SN7448: "X",
                    K.SEVEN_SEG: "D"}
 _LOGIC_PINS = {K.CD4518: ("CLK", "E", "MR", "Q0", "Q1", "Q2", "Q3"),
                K.SN7448: ("A", "B", "C", "D", "BI/RBO", "RBI", "LT", *(f"Q{s}" for s in SEGMENTS))}
@@ -53,13 +54,17 @@ class NetlistCompiler:
     def to_spice(self, circuit: CircuitGraph, extracted: ExtractedNetlist | None = None,
                  analysis_cmd: str | None = None,
                  initial_conditions: dict[str, float] | None = None,
-                 mcu_lines: dict[str, list[str]] | None = None) -> str:
+                 mcu_lines: dict[str, list[str]] | None = None,
+                 ac_source: str | None = None) -> str:
         """Build a deck. `initial_conditions` maps C/L refs to start voltage/current (IC=...).
         `analysis_cmd` (e.g. '.tran 1u 1m uic') is optional; engines add their own when it is omitted."""
         ext = extracted or self.extract(circuit)
         ic = initial_conditions or {}
         n = ext.pin_to_node
         lines = ["* PyVSM generated netlist"]
+        ac_target = ac_source
+        if ac_target == "auto":
+            ac_target = next((c.ref for c in circuit.components.values() if c.kind == K.V_SOURCE), None)
         used = {c.kind for c in circuit.components.values()}
         lines += [MODELS[k] for k in MODELS if k in used]
         if K.SEVEN_SEG in used and K.LED not in used:
@@ -107,7 +112,8 @@ class NetlistCompiler:
                 elif waveform == "PULSE":
                     tail = " PULSE(" + " ".join(str(p[key]) for key in
                                                ("low", "high", "delay", "rise", "fall", "width", "period")) + ")"
-                lines.append(f"{name} {node('+')} {node('-')} DC {p['dc']}{tail}")
+                ac_tail = " AC 1" if ac_target == ref else ""
+                lines.append(f"{name} {node('+')} {node('-')} DC {p['dc']}{ac_tail}{tail}")
             elif kind == K.RESISTOR:
                 lines.append(f"{name} {node('A')} {node('B')} {p['value']}")
             elif kind == K.CAPACITOR:
@@ -150,9 +156,17 @@ class NetlistCompiler:
             elif kind == K.SEVEN_SEG:
                 for segment in SEGMENTS:
                     lines.append(f"{name}_{segment} {node(segment)} {node('COM')} DLED")
-            elif kind == K.OSCILLOSCOPE:
+            elif kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER):
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 {R_SCOPE_INPUT}")
+            elif kind == K.VOLTMETER:
+                lines.append(f"R{ref} {node('+')} {node('-')} {R_SCOPE_INPUT}")
+            elif kind == K.LOGIC_STATE:
+                level = p["v_high"] if p["high"] else "0"
+                lines.append(f"V{ref}_drv {ref}_drv 0 DC {level}")
+                lines.append(f"R{ref}_out {node('OUT')} {ref}_drv 100")
+            elif kind == K.LOGIC_PROBE:
+                lines.append(f"R{ref} {node('IN')} 0 10Meg")
             elif kind == K.MCU_PLACEHOLDER:
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")  # high-Z sense load

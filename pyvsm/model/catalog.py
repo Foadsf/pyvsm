@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from .types import SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
+from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
 
 
@@ -118,6 +118,22 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
     # Virtual instrument: four high-impedance inputs measured against ground.
     ComponentSpec(K.OSCILLOSCOPE, "OSC", "Oscilloscope (virtual instrument, 4 channels)",
                   tuple(Pin(name, (-4, -3 + 2 * index)) for index, name in enumerate("ABCD"))),
+    # Virtual instrument: eight high-impedance digital inputs measured against ground.
+    ComponentSpec(K.LOGIC_ANALYSER, "LA", "Logic Analyser (virtual instrument, 8 channels)",
+                  tuple(Pin(name, (-4, -7 + 2 * index)) for index, name in enumerate(LOGIC_ANALYSER_CHANNELS)),
+                  (ParamSpec("threshold", "2.5", "number", "Logic threshold (V)", positive=True),)),
+    # Active schematic meter: differential DC voltmeter (1 Gohm input resistance).
+    ComponentSpec(K.VOLTMETER, "VM", "DC Voltmeter (active meter)",
+                  (Pin("+", (0, -2)), Pin("-", (0, 2)))),
+    # Interactive digital source: click while simulating to toggle 0 / 1.
+    ComponentSpec(K.LOGIC_STATE, "LS", "Logic State (interactive 0/1 input)",
+                  (Pin("OUT", (2, 0)),),
+                  (ParamSpec("high", False, "bool", "Logic high (1)"),
+                   ParamSpec("v_high", "5", "number", "High level (V)", positive=True))),
+    # Active digital indicator: displays 0 / 1 directly on the schematic sheet.
+    ComponentSpec(K.LOGIC_PROBE, "LP", "Logic Probe (0/1 digital indicator)",
+                  (Pin("IN", (-2, 0)),),
+                  (ParamSpec("threshold", "2.5", "number", "Logic threshold (V)", positive=True),)),
     # Proteus DCLOCK generator: a 0 V / high square wave on one terminal, referenced to ground.
     ComponentSpec(K.DCLOCK, "CLK", "Digital clock generator (DCLOCK)", (Pin("OUT", (2, 0)),),
                   (ParamSpec("frequency", "10", "number", "Frequency (Hz)", positive=True),

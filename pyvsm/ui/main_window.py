@@ -14,12 +14,15 @@ from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QInputDialog, QLabel
 
 from .. import __version__
 from ..engine import SimulationCoordinator, SimulationEngine, SimulationError, best_engine
-from ..model import MCU_KINDS, CircuitGraph, ComponentKind, format_si, load_project, save_project
+from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
+                     load_project, parse_spice_value, save_project)
 from ..model.demos import DEMOS
 from ..netlist import NetlistCompiler
 from .canvas_scene import PROBE, CircuitScene
 from .canvas_view import CircuitView
+from .dialogs import ACSweepDialog, BomExplorerDialog, SimulationLogDialog
 from .graph_dock import GraphDock
+from .logic_analyser import LogicAnalyserDock
 from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
 from .palette_dock import PaletteDock, edit_component
 from .icons import tool_icon
@@ -92,11 +95,17 @@ class MainWindow(QMainWindow):
         self.palette = PaletteDock(self, self.view)
         self.graph = GraphDock(self)
         self.scope = OscilloscopeDock(self)
+        self.logic_analyser = LogicAnalyserDock(self)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.graph)
         self.addDockWidget(Qt.RightDockWidgetArea, self.scope)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.logic_analyser)
+        self.tabifyDockWidget(self.graph, self.logic_analyser)
+        self.graph.raise_()
         self.scope.hide()
+        self.logic_analyser.hide()
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+        self.graph.ac_sweep_requested.connect(self.run_ac_sweep_dialog)
         self.palette.kind_selected.connect(self._on_palette)
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
@@ -157,6 +166,11 @@ class MainWindow(QMainWindow):
         self.act_step = self._act("Step", self.step, "F10")
         self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
         self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
+        self.act_ac_sweep = self._act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
+        self.act_sim_log = self._act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
+        self.act_bom = self._act("Bill of Materials / Explorer...", self.show_bom_explorer, "Ctrl+B")
+        self.act_grid = self._act("Show Grid", self.scene.set_show_grid, "G", True)
+        self.act_grid.setChecked(True)
         self.act_current_probe = self._act("Add current probe...", self.add_current_probe_dialog)
         self.act_differential_probe = self._act("Add differential voltage probe...", self.add_differential_probe_dialog)
         self.act_select = self._act("Select", self.select_mode, "Esc", True)
@@ -179,17 +193,19 @@ class MainWindow(QMainWindow):
         for a in (self.act_new, self.act_open, self.act_save, self.act_save_as, None, self.act_export, None, self.act_quit):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Edit")
-        for a in (self.act_undo, self.act_redo, None, self.act_rotate, self.act_delete):
+        for a in (self.act_undo, self.act_redo, None, self.act_rotate, self.act_delete, None, self.act_bom):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
-        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_center):
-            m.addAction(a)
+        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_center, None, self.act_grid):
+            m.addSeparator() if a is None else m.addAction(a)
         m.addSeparator()
         m.addAction(self.palette.toggleViewAction())
         m.addAction(self.graph.toggleViewAction())
         m.addAction(self.scope.toggleViewAction())
+        m.addAction(self.logic_analyser.toggleViewAction())
         m = mb.addMenu("&Simulate")
-        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None, self.act_check):
+        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
+                  self.act_ac_sweep, self.act_check, self.act_sim_log):
             m.addSeparator() if a is None else m.addAction(a)
         m.addAction(self.act_current_probe)
         m.addAction(self.act_differential_probe)
@@ -660,6 +676,80 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Simulation backend setup", current + "\n\n"
                                     + install_instructions())
 
+    def show_simulation_log(self) -> None:
+        ext = self.compiler.extract(self.circuit)
+        erc_lines = [f"[{d.severity.upper()}] {d.code}: {d.message}" for d in ext.diagnostics]
+        if not erc_lines:
+            erc_lines.append("ERC: no problems found.")
+        erc_lines.append("")
+        erc_lines.append("Pin-to-Node Map:")
+        for pin_key in sorted(ext.pin_to_node):
+            erc_lines.append(f"  {pin_key} -> {ext.pin_to_node[pin_key]}")
+        deck = self.coordinator.last_deck if self.coordinator else ""
+        if not deck:
+            try:
+                deck = self.compiler.to_spice(self.circuit, ext)
+            except Exception as exc:
+                deck = f"(Could not generate static SPICE deck: {exc})"
+        log = self.coordinator.last_log if self.coordinator else ""
+        dlg = SimulationLogDialog(deck, log, "\n".join(erc_lines), self)
+        if not self.suppress_dialogs:
+            dlg.exec()
+
+    def show_bom_explorer(self) -> None:
+        ext = self.compiler.extract(self.circuit)
+        dlg = BomExplorerDialog(self.circuit, ext, self)
+        dlg.component_selected.connect(self._locate_component)
+        if not self.suppress_dialogs:
+            dlg.exec()
+
+    def _locate_component(self, ref: str) -> None:
+        item = self.scene._items.get(ref)
+        if item is not None:
+            self.scene.clearSelection()
+            item.setSelected(True)
+            self.view.centerOn(item)
+
+    def run_ac_sweep(self, sweep_mode: str = "dec", points: int = 25,
+                     f_start: float = 10.0, f_stop: float = 1e6,
+                     ac_source: str = "auto"):
+        """Run a real ngspice AC frequency sweep and publish Bode curves to GraphDock."""
+        if not self._ensure_engine():
+            return None
+        if not self.show_erc():
+            return None
+        assert self.coordinator is not None
+        ac_res, ext = self.coordinator.run_ac(self.circuit, sweep_mode, points, f_start, f_stop, ac_source)
+        mag_db: dict[str, list[float]] = {}
+        phase_deg: dict[str, list[float]] = {}
+        for probe in self.circuit.probes.values():
+            node = ext.point_to_node.get(probe.grid_pos)
+            if node and (node == "0" or node in ac_res.node_complex):
+                mag_db[probe.label] = ac_res.mag_db(node)
+                phase_deg[probe.label] = ac_res.phase_deg(node)
+        if not mag_db:
+            for node in sorted(ac_res.node_complex)[:6]:
+                mag_db[node] = ac_res.mag_db(node)
+                phase_deg[node] = ac_res.phase_deg(node)
+        self.graph.set_ac_data(ac_res.freq_hz, mag_db, phase_deg)
+        self.graph.show()
+        self.graph.raise_()
+        self._set_hint(f"AC Sweep complete: {len(ac_res.freq_hz)} frequency points ({f_start:g}..{f_stop:g} Hz)")
+        return ac_res
+
+    def run_ac_sweep_dialog(self) -> None:
+        if not self._ensure_engine():
+            return
+        dlg = ACSweepDialog(self.circuit, self)
+        if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
+            try:
+                params = dlg.parameters()
+                self.run_ac_sweep(**params)
+            except (ValueError, SimulationError) as exc:
+                self._set_hint(f"AC sweep error: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "AC frequency sweep failed", str(exc))
+
     def open_pic_firmware(self) -> None:
         self.pause()
         from .firmware_dialog import FirmwareDialog
@@ -773,7 +863,8 @@ class MainWindow(QMainWindow):
             if self.coordinator is None:
                 # The firmware runner owns its backend; publishing needs no analog engine.
                 self.coordinator = SimulationCoordinator(self.engine)
-            self.coordinator.publish_capture(self.circuit, result.simulation, result.extracted)
+            self.coordinator.publish_capture(self.circuit, result.simulation, result.extracted,
+                                             deck=result.metadata.get("deck", ""))
             co = self.coordinator
             self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
             series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
@@ -781,6 +872,7 @@ class MainWindow(QMainWindow):
                         for p in self.circuit.current_probes.values()}
             self.graph.set_data(co.history_t, series, currents)
             self._update_scope()
+            self._update_logic_analyser()
             self._arm_timeline()
             self.graph.capture_status.setText(
                 f"{self._capture_label()} | {result.backend} | {len(co.history_t)} samples | {len(series)} voltage, {len(currents)} current probes")
@@ -849,6 +941,7 @@ class MainWindow(QMainWindow):
         self.graph.set_data(co.history_t, series,
                 {p.label: co.current_probe_series(self.circuit, p.probe_id) for p in self.circuit.current_probes.values()})
         self._update_scope()
+        self._update_logic_analyser()
         self.sim_label.setText(f"t = {co.current_time_s * 1e3:.1f} ms   {self.sim_state.upper()}")
         return True
 
@@ -857,6 +950,7 @@ class MainWindow(QMainWindow):
         self._reset_timeline()
         self.graph.clear()
         self.scope.clear()
+        self.logic_analyser.clear()
 
     # ---------------------------------------------------------- capture replay
     def _reset_timeline(self) -> None:
@@ -940,6 +1034,28 @@ class MainWindow(QMainWindow):
         self.scope.set_capture(comp.ref, co.history_t, channels, nets)
         self.scope.show()
         self.scope.raise_()
+
+    def _update_logic_analyser(self) -> None:
+        """Feed the first LOGIC_ANALYSER part's D0-D7 nets from the published capture."""
+        las = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
+        co = self.coordinator
+        if not las or co is None or co.extracted is None:
+            return
+        comp, ext = las[0], co.extracted
+        nodes = ext.pin_to_node
+        shared: dict[str, int] = {}
+        for node in nodes.values():
+            shared[node] = shared.get(node, 0) + 1
+        channels, nets = {}, {}
+        for ch in LOGIC_ANALYSER_CHANNELS:
+            node = nodes[f"{comp.ref}.{ch}"]
+            connected = shared[node] > 1
+            channels[ch] = co._node_series(node) if connected else None
+            nets[ch] = node if connected else None
+        thr = parse_spice_value(comp.params.get("threshold", "2.5"))
+        self.logic_analyser.set_capture(comp.ref, co.history_t, channels, nets, threshold_v=thr)
+        self.logic_analyser.show()
+        self.logic_analyser.raise_()
 
 
 __all__ = ["MainWindow", "install_instructions", "PROBE"]

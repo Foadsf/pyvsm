@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import EngineStatus, SimulationEngine, SimulationError, SimulationResult
+from .base import ACResult, EngineStatus, SimulationEngine, SimulationError, SimulationResult
 from .coordinator import SimulationCoordinator
 from .ngspice_cli import CliNgspiceEngine
 from .ngspice_lib import LibNgspiceEngine
@@ -17,6 +17,6 @@ def best_engine() -> SimulationEngine | None:
     return found[0] if found else None
 
 
-__all__ = ["EngineStatus", "SimulationEngine", "SimulationError", "SimulationResult",
+__all__ = ["ACResult", "EngineStatus", "SimulationEngine", "SimulationError", "SimulationResult",
            "SimulationCoordinator", "CliNgspiceEngine", "LibNgspiceEngine", "available_engines",
            "best_engine"]

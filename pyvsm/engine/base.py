@@ -33,6 +33,23 @@ class SimulationResult:
 
 
 @dataclass
+class ACResult:
+    freq_hz: list[float] = field(default_factory=list)
+    node_complex: dict[str, list[complex]] = field(default_factory=dict)     # "n1" -> complex samples
+    raw_log: str = ""
+
+    def mag_db(self, node: str) -> list[float]:
+        if node == "0":
+            return [-240.0] * len(self.freq_hz)
+        return [20.0 * math.log10(max(abs(z), 1e-12)) for z in self.node_complex[node.lower()]]
+
+    def phase_deg(self, node: str) -> list[float]:
+        if node == "0":
+            return [0.0] * len(self.freq_hz)
+        return [math.degrees(math.atan2(z.imag, z.real)) for z in self.node_complex[node.lower()]]
+
+
+@dataclass
 class EngineStatus:
     name: str
     available: bool
@@ -54,6 +71,10 @@ class SimulationEngine(ABC):
     def run_transient(self, spice_deck: str, t_step: float, t_stop: float,
                       uic: bool | None = None) -> SimulationResult: ...
 
+    def run_ac(self, spice_deck: str, sweep_mode: str, points: int,
+               f_start: float, f_stop: float) -> ACResult:
+        raise SimulationError(f"{self.name} does not support AC frequency sweep analysis")
+
     def status(self) -> EngineStatus:
         return EngineStatus(self.name, self.is_available())
 
@@ -69,6 +90,41 @@ def tran_card(t_step: float, t_stop: float, uic: bool) -> str:
         raise SimulationError("transient step and stop must be finite, positive, and step <= stop")
     # tmax = t_step keeps the adaptive stepper from skipping over fast switching inside a slice.
     return f".tran {t_step:.9g} {t_stop:.9g} 0 {t_step:.9g}" + (" uic" if uic else "")
+
+
+def ac_card(sweep_mode: str, points: int, f_start: float, f_stop: float) -> str:
+    mode = sweep_mode.strip().lower()
+    if mode in ("decades", "dec"):
+        mode = "dec"
+    elif mode in ("octaves", "oct"):
+        mode = "oct"
+    elif mode in ("linear", "lin"):
+        mode = "lin"
+    else:
+        raise SimulationError(f"unsupported AC sweep mode {sweep_mode!r}; use dec, oct, or lin")
+    if isinstance(points, bool) or not isinstance(points, int) or points < 2 or points > 10000:
+        raise SimulationError("AC sweep points must be an integer between 2 and 10000")
+    if not all(math.isfinite(f) and f > 0 for f in (f_start, f_stop)) or f_start >= f_stop:
+        raise SimulationError("AC start and stop frequencies must be finite, positive, and f_start < f_stop")
+    return f".ac {mode} {points} {f_start:.9g} {f_stop:.9g}"
+
+
+def build_ac_result(vectors: list[tuple[str, str, list[complex]]], log: str = "") -> ACResult:
+    res = ACResult(raw_log=log)
+    lengths = {len(s) for _, _, s in vectors}
+    if not vectors or len(lengths) != 1 or 0 in lengths:
+        raise SimulationError("ngspice returned empty or unequal-length AC vectors")
+    for raw, vtype, samples in vectors:
+        n = raw.strip().lower()
+        if n == "frequency" or vtype == "frequency":
+            res.freq_hz = [float(z.real) for z in samples]
+            continue
+        norm = normalize_vector(raw, vtype)
+        if norm is not None and norm[0] == "v":
+            res.node_complex[norm[1]] = list(samples)
+    if not res.freq_hz:
+        raise SimulationError("ngspice AC analysis returned no frequency vector")
+    return res
 
 
 _BRANCH = re.compile(r"^(.+)#branch$")

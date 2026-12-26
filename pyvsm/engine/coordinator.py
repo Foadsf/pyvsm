@@ -9,7 +9,7 @@ import math
 
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import ExtractedNetlist, NetlistCompiler, element_name, sense_name
-from .base import SimulationEngine, SimulationError, SimulationResult
+from .base import ACResult, SimulationEngine, SimulationError, SimulationResult
 
 MAX_HISTORY = 20000
 
@@ -33,6 +33,8 @@ class SimulationCoordinator:
         self.history_t: list[float] = []
         self.history_v: dict[str, list[float]] = {}
         self.history_i: dict[str, list[float]] = {}
+        self.last_deck: str = ""
+        self.last_log: str = ""
         self._topology = None
 
     def _prepare(self, circuit: CircuitGraph) -> ExtractedNetlist:
@@ -62,7 +64,7 @@ class SimulationCoordinator:
 
     # ------------------------------------------------------------------ API
     def publish_capture(self, circuit: CircuitGraph, result: SimulationResult,
-                        extracted: ExtractedNetlist) -> None:
+                        extracted: ExtractedNetlist, deck: str = "") -> None:
         """Publish a completed native MCU capture, never a partial worker result."""
         self.reset()
         self._validate_result(result, extracted)
@@ -71,10 +73,25 @@ class SimulationCoordinator:
         self.history_t = list(result.time_s)
         self.history_v = {n: list(v) for n, v in result.node_voltages.items()}
         self.history_i = {n: list(v) for n, v in result.branch_currents.items()}
+        self.last_deck = deck
+        self.last_log = result.raw_log
+
+    def run_ac(self, circuit: CircuitGraph, sweep_mode: str = "dec", points: int = 20,
+               f_start: float = 1.0, f_stop: float = 1e6,
+               ac_source: str = "auto") -> tuple[ACResult, ExtractedNetlist]:
+        ext = self._extract(circuit)
+        deck = self.compiler.to_spice(circuit, ext, ac_source=ac_source)
+        self.last_deck = deck
+        res = self.engine.run_ac(deck, sweep_mode, points, f_start, f_stop)
+        self.last_log = res.raw_log
+        return res, ext
 
     def solve_dc(self, circuit: CircuitGraph) -> SimulationResult:
         ext = self._prepare(circuit)
-        res = self.engine.run_dc_op(self.compiler.to_spice(circuit, ext))
+        deck = self.compiler.to_spice(circuit, ext)
+        self.last_deck = deck
+        res = self.engine.run_dc_op(deck)
+        self.last_log = res.raw_log
         self._validate_result(res, ext)
         self._capture_state(circuit, ext, res, [c for c in circuit.components.values()
                             if c.kind in (K.CAPACITOR, K.INDUCTOR)])
@@ -91,7 +108,10 @@ class SimulationCoordinator:
         reactive = [c for c in circuit.components.values()
                     if c.kind in (K.CAPACITOR, K.INDUCTOR)]
         if not reactive:
-            res = self.engine.run_dc_op(self.compiler.to_spice(circuit, ext))
+            deck = self.compiler.to_spice(circuit, ext)
+            self.last_deck = deck
+            res = self.engine.run_dc_op(deck)
+            self.last_log = res.raw_log
             self._validate_result(res, ext)
             res.time_s = [self.current_time_s + dt_s]
             res.node_voltages = {k: v[-1:] for k, v in res.node_voltages.items()}
@@ -99,7 +119,9 @@ class SimulationCoordinator:
         else:
             ic = {c.ref: self.state.get(c.ref, 0.0) for c in reactive}
             deck = self.compiler.to_spice(circuit, ext, None, ic)
+            self.last_deck = deck
             res = self.engine.run_transient(deck, dt_s / self.substeps, dt_s, uic=True)
+            self.last_log = res.raw_log
             self._validate_result(res, ext)
             if abs(res.time_s[-1] - dt_s) > max(dt_s * 1e-8, 1e-15):
                 raise SimulationError("ngspice returned a partial transient before the requested stop time")

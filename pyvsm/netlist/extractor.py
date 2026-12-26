@@ -150,8 +150,9 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
     for key, node in out.pin_to_node.items():
         ref, pin = key.split(".", 1)
         kind = circuit.components[ref].kind
-        # Unused placeholder pins and oscilloscope channels are normal, not wiring mistakes.
-        if kind in (ComponentKind.GND, ComponentKind.MCU_PLACEHOLDER, ComponentKind.OSCILLOSCOPE):
+        # Unused placeholder pins and virtual instrument channels are normal, not wiring mistakes.
+        if kind in (ComponentKind.GND, ComponentKind.MCU_PLACEHOLDER,
+                    ComponentKind.OSCILLOSCOPE, ComponentKind.LOGIC_ANALYSER):
             continue
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):

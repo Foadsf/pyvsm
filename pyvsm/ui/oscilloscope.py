@@ -3,6 +3,9 @@
 The instrument only displays nets of the user's schematic: each channel is the
 captured native node voltage at the OSCILLOSCOPE part's A-D pin (measured
 against ground). Unconnected channels are shown as OFF, never synthesised.
+
+Includes edge triggering (source, slope, level), X-Y Lissajous mode (A vs B),
+A+B and C+D math traces, and interactive dual cursors.
 """
 
 from __future__ import annotations
@@ -12,13 +15,14 @@ import math
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
-                               QPushButton, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox, QGridLayout,
+                               QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from ..model import format_si
 
 CHANNELS = "ABCD"
 CHANNEL_COLORS = {"A": "#f5e400", "B": "#3aa0ff", "C": "#ff4d6d", "D": "#3ddc84"}
+MATH_COLORS = {"A+B": "#ff9e64", "C+D": "#c792ea", "XY": "#73daca"}
 COUPLINGS = ("DC", "AC", "GND", "OFF")
 DIVISIONS_X, DIVISIONS_Y = 10, 8
 
@@ -52,7 +56,6 @@ def _frequency(t: np.ndarray, y: np.ndarray) -> float:
     index = np.flatnonzero(~above[:-1] & above[1:])
     if len(index) < 2:
         return math.nan
-    # Interpolate each crossing instant, then average the whole periods.
     t0, t1, y0, y1 = t[index], t[index + 1], y[index], y[index + 1]
     crossings = t0 + (mid - y0) * (t1 - t0) / (y1 - y0)
     return (len(crossings) - 1) / (crossings[-1] - crossings[0])
@@ -80,6 +83,21 @@ class OscilloscopeDock(QDockWidget):
         for y in range(-DIVISIONS_Y // 2, DIVISIONS_Y // 2 + 1):
             self.screen.addItem(pg.InfiniteLine(y, angle=0, pen=pg.mkPen("#3f7a52", width=1) if y == 0 else grid))
         self.curves = {c: self.screen.plot([], [], pen=pg.mkPen(CHANNEL_COLORS[c], width=2)) for c in CHANNELS}
+        self.math_ab_curve = self.screen.plot([], [], pen=pg.mkPen(MATH_COLORS["A+B"], width=1.8, style=Qt.DashLine))
+        self.math_cd_curve = self.screen.plot([], [], pen=pg.mkPen(MATH_COLORS["C+D"], width=1.8, style=Qt.DashLine))
+        self.xy_curve = self.screen.plot([], [], pen=pg.mkPen(MATH_COLORS["XY"], width=2))
+        self.trigger_marker = pg.InfiniteLine(0, angle=0, movable=False,
+                                              pen=pg.mkPen("#f5e400", width=1, style=Qt.DashDotLine))
+        self.trigger_marker.setVisible(False)
+        self.cursor1 = pg.InfiniteLine(2.0, angle=90, movable=True, pen=pg.mkPen("#73daca", width=1.5))
+        self.cursor2 = pg.InfiniteLine(7.0, angle=90, movable=True, pen=pg.mkPen("#f7768e", width=1.5))
+        self.cursor1.setVisible(False)
+        self.cursor2.setVisible(False)
+        for item in (self.trigger_marker, self.cursor1, self.cursor2):
+            self.screen.addItem(item)
+        self.cursor1.sigPositionChanged.connect(self._redraw)
+        self.cursor2.sigPositionChanged.connect(self._redraw)
+        self.screen.scene().sigMouseClicked.connect(self._on_screen_click)
 
         controls = QGridLayout()
         controls.setHorizontalSpacing(6)
@@ -111,6 +129,7 @@ class OscilloscopeDock(QDockWidget):
             self.volts[c], self.position[c], self.coupling[c] = volts, position, coupling
             for column, widget in enumerate((label, volts, position, coupling)):
                 controls.addWidget(widget, row, column)
+
         self.timebase = QComboBox()
         self.timebase.setObjectName("scopeTimebase")
         self.timebase.addItems([f"{format_si(v, 's')}/div" for v in SECONDS_PER_DIV])
@@ -130,6 +149,56 @@ class OscilloscopeDock(QDockWidget):
         timebase_row.addWidget(self.timebase)
         timebase_row.addWidget(self.horizontal, 1)
         timebase_row.addWidget(self.auto_button)
+
+        # Trigger & Mode / Math / Cursor controls
+        trigger_row = QHBoxLayout()
+        trigger_row.setSpacing(6)
+        trigger_row.addWidget(QLabel("Trigger:"))
+        self.trigger_source = QComboBox()
+        self.trigger_source.setObjectName("scopeTriggerSource")
+        self.trigger_source.addItems(["Free", *CHANNELS])
+        self.trigger_source.currentIndexChanged.connect(self._redraw)
+        trigger_row.addWidget(self.trigger_source)
+        self.trigger_slope = QComboBox()
+        self.trigger_slope.setObjectName("scopeTriggerSlope")
+        self.trigger_slope.addItems(["Rising", "Falling"])
+        self.trigger_slope.currentIndexChanged.connect(self._redraw)
+        trigger_row.addWidget(self.trigger_slope)
+        self.trigger_level = QDoubleSpinBox()
+        self.trigger_level.setObjectName("scopeTriggerLevel")
+        self.trigger_level.setRange(-100.0, 100.0)
+        self.trigger_level.setDecimals(2)
+        self.trigger_level.setSingleStep(0.25)
+        self.trigger_level.setSuffix(" V")
+        self.trigger_level.valueChanged.connect(self._redraw)
+        trigger_row.addWidget(self.trigger_level)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
+        mode_row.addWidget(QLabel("Mode:"))
+        self.display_mode = QComboBox()
+        self.display_mode.setObjectName("scopeDisplayMode")
+        self.display_mode.addItems(["Y-T", "X-Y (A vs B)"])
+        self.display_mode.currentIndexChanged.connect(self._redraw)
+        mode_row.addWidget(self.display_mode)
+        self.add_ab = QCheckBox("A+B")
+        self.add_ab.setObjectName("scopeAddAB")
+        self.add_ab.toggled.connect(self._redraw)
+        mode_row.addWidget(self.add_ab)
+        self.add_cd = QCheckBox("C+D")
+        self.add_cd.setObjectName("scopeAddCD")
+        self.add_cd.toggled.connect(self._redraw)
+        mode_row.addWidget(self.add_cd)
+        self.cursors_check = QCheckBox("Cursors")
+        self.cursors_check.setObjectName("scopeCursors")
+        self.cursors_check.toggled.connect(self._toggle_cursors)
+        mode_row.addWidget(self.cursors_check)
+        self.clear_cursors_btn = QPushButton("Clear")
+        self.clear_cursors_btn.setObjectName("scopeClearCursors")
+        self.clear_cursors_btn.clicked.connect(self.clear_cursors)
+        mode_row.addWidget(self.clear_cursors_btn)
+        mode_row.addStretch(1)
+
         self.readout = QLabel("")
         self.readout.setObjectName("scopeReadout")
         self.readout.setStyleSheet("font-family:Consolas; padding:3px;")
@@ -139,10 +208,12 @@ class OscilloscopeDock(QDockWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.screen, 1)
         layout.addLayout(timebase_row)
+        layout.addLayout(trigger_row)
+        layout.addLayout(mode_row)
         layout.addLayout(controls)
         layout.addWidget(self.readout)
         self.setWidget(body)
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(410)
         self.clear()
 
     # ------------------------------------------------------------------ data
@@ -169,8 +240,9 @@ class OscilloscopeDock(QDockWidget):
     def clear(self) -> None:
         self._t = np.array([])
         self._raw = {c: None for c in CHANNELS}
-        for curve in self.curves.values():
+        for curve in (*self.curves.values(), self.math_ab_curve, self.math_cd_curve, self.xy_curve):
             curve.setData([], [])
+        self.trigger_marker.setVisible(False)
         self.readout.setText("Run the simulation (F12) to capture the scope inputs A-D.")
 
     def auto_setup(self) -> None:
@@ -184,7 +256,6 @@ class OscilloscopeDock(QDockWidget):
         self.timebase.setCurrentIndex(SECONDS_PER_DIV.index(_fit(SECONDS_PER_DIV, duration / DIVISIONS_X)))
         self.horizontal.setValue(0)
         active = [c for c in CHANNELS if self._raw[c] is not None]
-        # Stack the active traces so they do not cover one another, as one would on a bench scope.
         lanes = {c: (len(active) - 1) / 2 - i for i, c in enumerate(active)}
         lane_height = DIVISIONS_Y / max(1, len(active))
         for c in active:
@@ -202,10 +273,38 @@ class OscilloscopeDock(QDockWidget):
     def seconds_per_div(self) -> float:
         return SECONDS_PER_DIV[self.timebase.currentIndex()]
 
+    def trigger_time(self) -> float | None:
+        """Return the first interpolated crossing matching Trigger Source / Slope / Level, or None."""
+        src = self.trigger_source.currentText()
+        if src == "Free" or self._raw.get(src) is None or self.coupling[src].currentText() == "OFF":
+            return None
+        if len(self._t) < 2:
+            return None
+        y = self._display(src)
+        lvl = self.trigger_level.value()
+        if self.trigger_slope.currentText() == "Rising":
+            hits = np.flatnonzero((y[:-1] < lvl) & (y[1:] >= lvl))
+        else:
+            hits = np.flatnonzero((y[:-1] > lvl) & (y[1:] <= lvl))
+        if not len(hits):
+            return None
+        idx = int(hits[0])
+        y0, y1 = float(y[idx]), float(y[idx + 1])
+        t0, t1 = float(self._t[idx]), float(self._t[idx + 1])
+        if abs(y1 - y0) <= 1e-15:
+            return t1
+        return t0 + (lvl - y0) * (t1 - t0) / (y1 - y0)
+
     def window(self) -> tuple[float, float]:
         if len(self._t) < 2:
             return (0.0, DIVISIONS_X * self.seconds_per_div())
         span = DIVISIONS_X * self.seconds_per_div()
+        trig = self.trigger_time()
+        if trig is not None:
+            # Place trigger at 1 division from left, shiftable by horizontal slider around that origin.
+            offset = (self.horizontal.value() / 1000.0) * max(0.0, (self._t[-1] - self._t[0]) - span)
+            start = max(float(self._t[0]), trig - self.seconds_per_div() + offset)
+            return (start, start + span)
         slack = max(0.0, (self._t[-1] - self._t[0]) - span)
         start = self._t[0] + slack * self.horizontal.value() / 1000
         return (start, start + span)
@@ -222,10 +321,81 @@ class OscilloscopeDock(QDockWidget):
     def _timebase_changed(self) -> None:
         self._redraw()
 
+    def _toggle_cursors(self, checked: bool) -> None:
+        self.cursor1.setVisible(checked and self.display_mode.currentText() == "Y-T")
+        self.cursor2.setVisible(checked and self.display_mode.currentText() == "Y-T")
+        self._redraw()
+
+    def clear_cursors(self) -> None:
+        self.cursors_check.setChecked(False)
+        self.cursor1.setVisible(False)
+        self.cursor2.setVisible(False)
+        self._redraw()
+
+    def _on_screen_click(self, ev) -> None:
+        if ev.button() != Qt.LeftButton or not self.cursors_check.isChecked():
+            return
+        if self.display_mode.currentText() != "Y-T":
+            return
+        if not self.screen.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        x = float(np.clip(self.screen.getPlotItem().vb.mapSceneToView(ev.scenePos()).x(), 0.0, DIVISIONS_X))
+        line = self.cursor2 if ev.modifiers() & Qt.ControlModifier else self.cursor1
+        line.setPos(x)
+        line.setVisible(True)
+        self._redraw()
+
+    def cursor_delta(self) -> tuple[float, dict[str, float]] | None:
+        """Return (dt_s, {ch: dV}) when scope cursors are active in Y-T mode, else None."""
+        if not (self.cursors_check.isChecked() and self.display_mode.currentText() == "Y-T" and len(self._t) >= 2):
+            return None
+        start, _end = self.window()
+        t1 = start + self.cursor1.value() * self.seconds_per_div()
+        t2 = start + self.cursor2.value() * self.seconds_per_div()
+        dv = {}
+        for c in CHANNELS:
+            if self._raw[c] is not None and self.coupling[c].currentText() != "OFF":
+                y = self._display(c)
+                dv[c] = float(np.interp(t1, self._t, y) - np.interp(t2, self._t, y))
+        return (t1 - t2, dv)
+
     def _redraw(self) -> None:
         start, end = self.window()
         visible = (self._t >= start) & (self._t <= end) if len(self._t) else np.array([], bool)
-        lines = [f"Timebase {format_si(self.seconds_per_div(), 's')}/div  window {format_si(start, 's')} .. {format_si(end, 's')}"]
+        xy_mode = self.display_mode.currentText() != "Y-T"
+
+        if xy_mode:
+            for curve in (*self.curves.values(), self.math_ab_curve, self.math_cd_curve):
+                curve.setData([], [])
+            self.trigger_marker.setVisible(False)
+            self.cursor1.setVisible(False)
+            self.cursor2.setVisible(False)
+            if self._raw["A"] is not None and self._raw["B"] is not None and visible.any():
+                xa = self._display("A")[visible] / self.volts_per_div("A") + DIVISIONS_X / 2.0
+                yb = self._display("B")[visible] / self.volts_per_div("B") + self.position["B"].value()
+                self.xy_curve.setData(xa, yb)
+                self.readout.setText(
+                    f"X-Y Mode: X = A ({format_si(self.volts_per_div('A'), 'V')}/div), "
+                    f"Y = B ({format_si(self.volts_per_div('B'), 'V')}/div)  |  window {format_si(start, 's')} .. {format_si(end, 's')}"
+                )
+            else:
+                self.xy_curve.setData([], [])
+                self.readout.setText("X-Y Mode requires both Channel A and Channel B connected.")
+            return
+
+        self.xy_curve.setData([], [])
+        trig = self.trigger_time()
+        src = self.trigger_source.currentText()
+        if src != "Free" and self._raw.get(src) is not None and self.coupling[src].currentText() != "OFF":
+            y_trig = self.trigger_level.value() / self.volts_per_div(src) + self.position[src].value()
+            self.trigger_marker.setPos(y_trig)
+            self.trigger_marker.setVisible(True)
+            trig_text = f"  TRIG {src} {self.trigger_slope.currentText()} @ {format_si(trig, 's')}" if trig is not None else f"  AUTO (no {src} trig)"
+        else:
+            self.trigger_marker.setVisible(False)
+            trig_text = ""
+
+        lines = [f"Timebase {format_si(self.seconds_per_div(), 's')}/div  window {format_si(start, 's')} .. {format_si(end, 's')}{trig_text}"]
         for c in CHANNELS:
             if self._raw[c] is None or self.coupling[c].currentText() == "OFF" or not visible.any():
                 self.curves[c].setData([], [])
@@ -241,6 +411,28 @@ class OscilloscopeDock(QDockWidget):
                          f"{self.coupling[c].currentText()}  Vpp={format_si(float(np.ptp(raw)), 'V')}  "
                          f"Vmean={format_si(float(np.mean(raw)), 'V')}"
                          + (f"  f={format_si(frequency, 'Hz')}" if math.isfinite(frequency) else ""))
+
+        # Math traces A+B and C+D
+        for enabled, curve, p1, p2 in (
+            (self.add_ab.isChecked(), self.math_ab_curve, "A", "B"),
+            (self.add_cd.isChecked(), self.math_cd_curve, "C", "D"),
+        ):
+            if enabled and self._raw[p1] is not None and self._raw[p2] is not None and visible.any():
+                ysum = self._display(p1)[visible] + self._display(p2)[visible]
+                x = (self._t[visible] - start) / self.seconds_per_div()
+                curve.setData(x, ysum / self.volts_per_div(p1) + self.position[p1].value())
+                lines.append(f"{p1}+{p2}: Vpp={format_si(float(np.ptp(ysum)), 'V')}  Vmean={format_si(float(np.mean(ysum)), 'V')}")
+            else:
+                curve.setData([], [])
+
+        # Scope cursor readout
+        delta = self.cursor_delta()
+        if delta is not None:
+            dt, dv = delta
+            freq = f"  1/|\u0394t|={format_si(1.0 / abs(dt), 'Hz')}" if abs(dt) > 1e-15 else ""
+            dv_str = "  ".join(f"\u0394{ch}={format_si(val, 'V')}" for ch, val in dv.items())
+            lines.append(f"Cursors: \u0394t={format_si(dt, 's')}{freq}  {dv_str}")
+
         self.readout.setText("\n".join(lines))
 
     def measurements(self) -> dict[str, dict[str, float]]:

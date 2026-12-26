@@ -127,10 +127,20 @@ class ComponentItem(QGraphicsObject):
         ys = [p.rel[1] * GRID for p in comp.pins]
         self._rect = QRectF(min(xs) - 14, min(ys) - 22, max(xs) - min(xs) + 28, max(ys) - min(ys) + 44)
         self.segments: dict[str, bool] = {}  # SEVEN_SEG: lit state per segment at the shown instant
+        self.meter_text: str = ""            # VOLTMETER: live formatted differential voltage
+        self.logic_level: int | None = None  # LOGIC_PROBE: 0, 1, or None
         if comp.kind in MCU_KINDS:
             self._rect.setTop(min(ys) - 56)
         elif comp.kind == K.OSCILLOSCOPE:
             self._rect = QRectF(-94, -92, 198, 184)  # the panel extends right of its input pins
+        elif comp.kind == K.LOGIC_ANALYSER:
+            self._rect = QRectF(-94, -170, 210, 340)
+        elif comp.kind == K.VOLTMETER:
+            self._rect = QRectF(-44, -44, 88, 88)
+        elif comp.kind == K.LOGIC_STATE:
+            self._rect = QRectF(-34, -22, 80, 44)
+        elif comp.kind == K.LOGIC_PROBE:
+            self._rect = QRectF(-46, -22, 80, 44)
         elif comp.kind == K.SEVEN_SEG:
             self._rect = QRectF(-94, -164, 168, 358)  # the digit body lies right of the segment pins
         elif comp.kind == K.DCLOCK:
@@ -146,12 +156,12 @@ class ComponentItem(QGraphicsObject):
         return area.adjusted(-6, -6, 6, 6)
 
     def _is_vertical(self) -> bool:
-        return (self.comp.kind in (K.V_SOURCE, K.POTENTIOMETER)) == (self.comp.rotation_deg % 180 == 0)
+        return (self.comp.kind in (K.V_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
 
     def _label_area(self) -> QRectF:
         """Screen-aligned rectangle (component origin) that _draw_labels may paint."""
         center = self._rect.center()
-        if self.comp.kind in MCU_KINDS or self.comp.kind == K.OSCILLOSCOPE:
+        if self.comp.kind in MCU_KINDS or self.comp.kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER):
             return QRectF(-40, self._rect.top() - 30, 240, 30)
         if self.comp.kind == K.NE555:
             return QRectF(center.x() - 34, self._rect.top() - 28, 240, 18).united(
@@ -212,6 +222,8 @@ class ComponentItem(QGraphicsObject):
             spot = QPointF(-30, min(pin.rel[1] * GRID for pin in self.comp.pins) - 48)
         elif self.comp.kind == K.OSCILLOSCOPE:
             spot = QPointF(-34, -82)
+        elif self.comp.kind == K.LOGIC_ANALYSER:
+            spot = QPointF(-34, -162)
         elif self.comp.kind == K.NE555 and self.comp.rotation_deg % 180 == 0:
             spot = QPointF(62, -64)  # the RESET and VCC leads leave the top edge
         p.drawText(spot, self.ref)
@@ -237,6 +249,8 @@ class ComponentItem(QGraphicsObject):
             return "TLC555 CMOS (TI)" if prm.get("model_variant", "TLC555ng") == "TLC555ng" else "NE555 bipolar: RESET unqualified"
         if c.kind == K.SWITCH:
             return "closed" if prm["closed"] else "open"
+        if c.kind == K.LOGIC_STATE:
+            return "HIGH" if prm["high"] else "LOW"
         if c.kind == K.DCLOCK:
             return f"DCLOCK {prm['frequency']} Hz"
         if c.kind in (K.CD4518, K.SN7448):
@@ -407,6 +421,73 @@ class ComponentItem(QGraphicsObject):
         p.setFont(QFont("Consolas", 7))
         p.drawText(QRectF(-34, 30, 112, 40), Qt.AlignCenter, "OSCILLOSCOPE\nA B C D vs GND")
 
+    def _draw_logic_analyser(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-60, -156, 162, 312))
+        p.setBrush(QBrush(QColor("#0c1118")))
+        p.drawRect(QRectF(-32, -142, 122, 244))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        lane_colors = ("#f5e400", "#3aa0ff", "#ff4d6d", "#3ddc84", "#c792ea", "#ff9e64", "#73daca", "#f7768e")
+        for idx, pin in enumerate(self.comp.pins):
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-60, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(-58, y - 9, 24, 18), Qt.AlignCenter, pin.name)
+            yy = -126 + idx * 30
+            path = QPainterPath(QPointF(-26, yy + 6))
+            for k in range(8):
+                hi = ((k + idx) % 2) == 0
+                xx0, xx1 = -26 + k * 14, -26 + (k + 1) * 14
+                path.lineTo(xx0, yy - 5 if hi else yy + 6)
+                path.lineTo(xx1, yy - 5 if hi else yy + 6)
+            p.setPen(QPen(QColor(lane_colors[idx % len(lane_colors)]), 1.4))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        p.setPen(QPen(col))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-32, 108, 122, 40), Qt.AlignCenter, "LOGIC ANALYSER\nD0..D7 + BUS")
+
+    def _draw_voltmeter(self, p, col):
+        _lead(p, (0, -40), (0, -24))
+        _lead(p, (0, 24), (0, 40))
+        p.setBrush(QBrush(QColor("#fbf6c8")))
+        p.drawRoundedRect(QRectF(-36, -24, 72, 48), 4, 4)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QPen(QColor("#111")))
+        p.drawText(QRectF(-34, -22, 68, 16), Qt.AlignCenter, "DC VOLTS")
+        p.setBrush(QBrush(QColor("#11191d")))
+        p.setPen(QPen(QColor("#526068"), 1))
+        p.drawRect(QRectF(-32, -4, 64, 22))
+        p.setPen(QPen(QColor("#3ddc84")))
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-32, -4, 64, 22), Qt.AlignCenter, self.meter_text or "-- V")
+        p.setPen(QPen(QColor("#a01818")))
+        p.drawText(QPointF(5, -26), "+")
+        p.setPen(QPen(col))
+        p.drawText(QPointF(5, 36), "-")
+
+    def _draw_logic_state(self, p, col):
+        _lead(p, (14, 0), (40, 0))
+        hi = bool(self.comp.params.get("high", False))
+        p.setBrush(QBrush(QColor("#d93829") if hi else QColor("#2a62b6")))
+        p.setPen(QPen(col, 2))
+        p.drawRoundedRect(QRectF(-26, -15, 40, 30), 4, 4)
+        p.setPen(QPen(Qt.white))
+        p.setFont(QFont("Consolas", 12, QFont.Bold))
+        p.drawText(QRectF(-26, -15, 40, 30), Qt.AlignCenter, "1" if hi else "0")
+
+    def _draw_logic_probe(self, p, col):
+        _lead(p, (-40, 0), (-14, 0))
+        lvl = self.logic_level
+        bg = QColor("#d93829") if lvl == 1 else (QColor("#2a62b6") if lvl == 0 else QColor("#7c878e"))
+        p.setBrush(QBrush(bg))
+        p.setPen(QPen(col, 2))
+        p.drawRoundedRect(QRectF(-14, -15, 40, 30), 4, 4)
+        p.setPen(QPen(Qt.white))
+        p.setFont(QFont("Consolas", 12, QFont.Bold))
+        p.drawText(QRectF(-14, -15, 40, 30), Qt.AlignCenter, "?" if lvl is None else str(lvl))
+
     def _draw_dclock(self, p, col):
         # Proteus generator terminal: a flag pointing at the net, with a square-wave mark.
         _lead(p, (14, 0), (40, 0))
@@ -512,6 +593,10 @@ class ComponentItem(QGraphicsObject):
         if sc.interactive and ev.button() == Qt.LeftButton:
             if self.comp.kind == K.SWITCH:
                 sc.circuit.set_param(self.ref, "closed", not self.comp.params["closed"], record=False)
+                ev.accept()
+                return
+            if self.comp.kind == K.LOGIC_STATE:
+                sc.circuit.set_param(self.ref, "high", not self.comp.params["high"], record=False)
                 ev.accept()
                 return
             if self.comp.kind == K.POTENTIOMETER:
