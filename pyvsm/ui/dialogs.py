@@ -6,12 +6,14 @@ import csv
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+                               QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
-from ..model import CircuitGraph, ComponentKind, parse_spice_value
+from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value
 
 
 class SimulationLogDialog(QDialog):
@@ -204,4 +206,199 @@ class ACSweepDialog(QDialog):
         }
 
 
-__all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog"]
+class PickDeviceDialog(QDialog):
+    """Categorized Pick Devices modal with live keyword filter and symbol preview."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Pick Devices")
+        self.resize(720, 460)
+        self.selected_kind: ComponentKind | None = None
+
+        categories = ["All", *sorted({spec.category for spec in SPECS.values()})]
+        self.category_box = QComboBox()
+        self.category_box.setObjectName("pickCategory")
+        self.category_box.addItems(categories)
+        self.category_box.currentIndexChanged.connect(self._filter)
+
+        self.search = QLineEdit()
+        self.search.setObjectName("pickSearch")
+        self.search.setPlaceholderText("Keywords (e.g. mosfet, logic, meter, avr, zener)...")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Category:"))
+        top.addWidget(self.category_box)
+        top.addWidget(self.search, 1)
+
+        self.list = QListWidget()
+        self.list.setObjectName("pickList")
+        self.list.currentItemChanged.connect(self._preview_current)
+        self.list.itemDoubleClicked.connect(lambda _it: self._accept_current())
+
+        self._preview_scene = QGraphicsScene(-200, -200, 400, 400)
+        self._preview_scene.setBackgroundBrush(QBrush(QColor("#ffffef")))
+        self.preview = QGraphicsView(self._preview_scene)
+        self.preview.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        self.preview.setMinimumWidth(260)
+        self.details = QLabel("")
+        self.details.setWordWrap(True)
+        self.details.setStyleSheet("font-family:Consolas; padding:4px; color:#27363e;")
+
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Symbol Preview"))
+        right.addWidget(self.preview, 1)
+        right.addWidget(self.details)
+
+        mid = QHBoxLayout()
+        mid.addWidget(self.list, 1)
+        mid.addLayout(right, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept_current)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addLayout(mid, 1)
+        layout.addWidget(buttons)
+
+        for kind, spec in SPECS.items():
+            it = QListWidgetItem(f"{spec.title}  [{spec.category}]")
+            it.setData(Qt.UserRole, kind)
+            self.list.addItem(it)
+        self._filter()
+
+    def _filter(self) -> None:
+        cat = self.category_box.currentText()
+        needle = self.search.text().strip().casefold()
+        first = None
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            kind = ComponentKind(item.data(Qt.UserRole))
+            spec = SPECS[kind]
+            ok = (cat == "All" or spec.category == cat) and (
+                not needle or needle in spec.title.casefold() or needle in kind.value.casefold()
+                or needle in spec.category.casefold()
+            )
+            item.setHidden(not ok)
+            if ok and first is None:
+                first = item
+        if first is not None:
+            self.list.setCurrentItem(first)
+
+    def _preview_current(self, current, _prev=None) -> None:
+        self._preview_scene.clear()
+        if current is None:
+            self.details.setText("")
+            return
+        kind = ComponentKind(current.data(Qt.UserRole))
+        spec = SPECS[kind]
+        from .graphics_items import ComponentItem
+
+        class _DummyScene:
+            interactive = False
+
+        comp = create_component(kind, f"{spec.prefix}1", (0, 0))
+        item = ComponentItem(comp, _DummyScene())
+        self._preview_scene.addItem(item)
+        rect = item.boundingRect().adjusted(-20, -20, 20, 20)
+        self._preview_scene.setSceneRect(rect)
+        self.preview.fitInView(rect, Qt.KeepAspectRatio)
+        pins = ", ".join(p.name for p in spec.pins)
+        self.details.setText(f"{kind.value} ({spec.category})\nPins ({len(spec.pins)}): {pins}")
+
+    def _accept_current(self) -> None:
+        item = self.list.currentItem()
+        if item is not None and not item.isHidden():
+            self.selected_kind = ComponentKind(item.data(Qt.UserRole))
+            self.accept()
+
+
+class DCSweepDialog(QDialog):
+    """Configure an ngspice DC transfer sweep (.dc)."""
+
+    def __init__(self, circuit: CircuitGraph, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("DC Transfer Sweep")
+        sources = [c.ref for c in circuit.components.values()
+                   if c.kind in (ComponentKind.V_SOURCE, ComponentKind.I_SOURCE)]
+        form = QFormLayout()
+        self.source_box = QComboBox()
+        self.source_box.setObjectName("dcSource")
+        self.source_box.addItems(sources or ["V1"])
+        form.addRow("Sweep Source:", self.source_box)
+        self.start_edit = QLineEdit("0")
+        self.start_edit.setObjectName("dcStart")
+        form.addRow("Start Value:", self.start_edit)
+        self.stop_edit = QLineEdit("5")
+        self.stop_edit.setObjectName("dcStop")
+        form.addRow("Stop Value:", self.stop_edit)
+        self.step_edit = QLineEdit("0.1")
+        self.step_edit.setObjectName("dcStep")
+        form.addRow("Step Size:", self.step_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def parameters(self) -> dict:
+        return {
+            "source": self.source_box.currentText(),
+            "v_start": parse_spice_value(self.start_edit.text()),
+            "v_stop": parse_spice_value(self.stop_edit.text()),
+            "v_step": parse_spice_value(self.step_edit.text()),
+        }
+
+
+class NoiseDialog(QDialog):
+    """Configure an ngspice spectral noise analysis (.noise)."""
+
+    def __init__(self, circuit: CircuitGraph, nodes: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Spectral Noise Analysis")
+        sources = [c.ref for c in circuit.components.values() if c.kind == ComponentKind.V_SOURCE]
+        non_gnd = [n for n in nodes if n != "0"]
+        form = QFormLayout()
+        self.node_box = QComboBox()
+        self.node_box.setObjectName("noiseNode")
+        self.node_box.addItems(non_gnd or ["n1"])
+        form.addRow("Output Node:", self.node_box)
+        self.source_box = QComboBox()
+        self.source_box.setObjectName("noiseSource")
+        self.source_box.addItems(sources or ["V1"])
+        form.addRow("Input Reference Source:", self.source_box)
+        self.mode_box = QComboBox()
+        self.mode_box.addItems(["DECADES", "OCTAVES", "LINEAR"])
+        form.addRow("Step Mode:", self.mode_box)
+        self.points_spin = QSpinBox()
+        self.points_spin.setRange(2, 1000)
+        self.points_spin.setValue(20)
+        form.addRow("Points:", self.points_spin)
+        self.start_edit = QLineEdit("10")
+        form.addRow("Start Frequency (Hz):", self.start_edit)
+        self.stop_edit = QLineEdit("1Meg")
+        form.addRow("Stop Frequency (Hz):", self.stop_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def parameters(self) -> dict:
+        return {
+            "out_node": self.node_box.currentText(),
+            "source": self.source_box.currentText(),
+            "sweep_mode": self.mode_box.currentText().lower(),
+            "points": self.points_spin.value(),
+            "f_start": parse_spice_value(self.start_edit.text()),
+            "f_stop": parse_spice_value(self.stop_edit.text()),
+        }
+
+
+__all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog", "DCSweepDialog",
+           "NoiseDialog", "PickDeviceDialog"]

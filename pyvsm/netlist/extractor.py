@@ -94,6 +94,30 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
     for g in gnd_points[1:]:  # every ground symbol is the same net
         uf.union(g, gnd_points[0])
 
+    # Named net labels and power rails connect electrically across the sheet by name.
+    named_groups: dict[str, list[Point]] = {}
+    for comp in circuit.components.values():
+        if comp.kind == ComponentKind.NET_LABEL:
+            name = str(comp.params.get("label", "")).strip()
+            pt = comp.pin_world("P")
+            if name.upper() in ("GND", "0"):
+                gnd_points.append(pt)
+            elif name:
+                named_groups.setdefault(name, []).append(pt)
+        elif comp.kind == ComponentKind.POWER_RAIL:
+            name = str(comp.params.get("rail", "")).strip()
+            pt = comp.pin_world("P")
+            if name.upper() in ("GND", "0"):
+                gnd_points.append(pt)
+            elif name:
+                named_groups.setdefault(name, []).append(pt)
+    if len(gnd_points) > 1:
+        for g in gnd_points[1:]:
+            uf.union(g, gnd_points[0])
+    for pts in named_groups.values():
+        for pt in pts[1:]:
+            uf.union(pt, pts[0])
+
     roots_with_pins: dict[Point, list[str]] = {}
     for key, pt in pin_points.items():
         roots_with_pins.setdefault(uf.find(pt), []).append(key)
@@ -150,9 +174,11 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
     for key, node in out.pin_to_node.items():
         ref, pin = key.split(".", 1)
         kind = circuit.components[ref].kind
-        # Unused placeholder pins and virtual instrument channels are normal, not wiring mistakes.
-        if kind in (ComponentKind.GND, ComponentKind.MCU_PLACEHOLDER,
-                    ComponentKind.OSCILLOSCOPE, ComponentKind.LOGIC_ANALYSER):
+        # Unused placeholder pins, virtual instrument channels, and power rails are normal.
+        if kind in (ComponentKind.GND, ComponentKind.POWER_RAIL, ComponentKind.NET_LABEL,
+                    ComponentKind.MCU_PLACEHOLDER, ComponentKind.OSCILLOSCOPE,
+                    ComponentKind.LOGIC_ANALYSER, ComponentKind.VIRTUAL_TERMINAL,
+                    ComponentKind.PATTERN_GEN):
             continue
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):

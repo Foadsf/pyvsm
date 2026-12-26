@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QFileDial
                                QLabel, QPushButton, QVBoxLayout, QWidget)
 
 from ..model import LOGIC_ANALYSER_CHANNELS, format_si
+from .protocol_decoders import decode_i2c, decode_spi, decode_uart
 
 CHANNELS = LOGIC_ANALYSER_CHANNELS
 LANE_COLORS = {
@@ -78,6 +79,18 @@ class LogicAnalyserDock(QDockWidget):
         self.trigger_edge.addItems(["Rising", "Falling"])
         self.trigger_edge.currentIndexChanged.connect(self._redraw)
         bar.addWidget(self.trigger_edge)
+
+        bar.addWidget(QLabel("Decode:"))
+        self.protocol_box = QComboBox()
+        self.protocol_box.setObjectName("laProtocol")
+        self.protocol_box.addItems([
+            "Hex Bus",
+            "I2C (D0=SCL, D1=SDA)",
+            "SPI (D0=SCK, D1=MOSI, D2=MISO, D3=CS)",
+            "UART (D0=RX, 9600)",
+        ])
+        self.protocol_box.currentIndexChanged.connect(self._update_readout)
+        bar.addWidget(self.protocol_box)
 
         self.clear_cursors_btn = QPushButton("Clear Cursors")
         self.clear_cursors_btn.setObjectName("laClearCursors")
@@ -232,7 +245,61 @@ class LogicAnalyserDock(QDockWidget):
             dt = self.cursor1.value() - self.cursor2.value()
             freq = f"  f={format_si(1.0 / abs(dt), 'Hz')}" if abs(dt) > 1e-15 else ""
             parts.append(f"\u0394t={format_si(dt, 's')}{freq}")
+        decoded = self.decoded_protocol_summary()
+        if decoded:
+            parts.append(decoded)
         self.readout.setText("   |   ".join(parts))
+
+    def decoded_protocol_frames(self) -> list[dict]:
+        mode = self.protocol_box.currentText()
+        thr = self.threshold.value()
+        if not len(self._t):
+            return []
+        if mode.startswith("I2C"):
+            if self._raw["D0"] is None or self._raw["D1"] is None:
+                return []
+            return decode_i2c(self._t, self._raw["D0"], self._raw["D1"], threshold=thr)
+        if mode.startswith("SPI"):
+            if self._raw["D0"] is None or self._raw["D1"] is None:
+                return []
+            return decode_spi(self._t, self._raw["D0"], self._raw["D1"],
+                              self._raw["D2"], self._raw["D3"], threshold=thr)
+        if mode.startswith("UART"):
+            if self._raw["D0"] is None:
+                return []
+            return decode_uart(self._t, self._raw["D0"], baud=9600.0, threshold=thr)
+        return []
+
+    def decoded_protocol_summary(self) -> str:
+        mode = self.protocol_box.currentText()
+        if mode == "Hex Bus":
+            return ""
+        frames = self.decoded_protocol_frames()
+        if mode.startswith("I2C"):
+            if not frames:
+                return "I2C: no frames"
+            toks = []
+            for f in frames[:12]:
+                ev = f["event"]
+                if ev == "ADDR":
+                    toks.append(f"0x{f['addr']:02X}:{f['rw']}:{'ACK' if f['ack'] else 'NACK'}")
+                elif ev == "DATA":
+                    toks.append(f"0x{f['data']:02X}:{'ACK' if f['ack'] else 'NACK'}")
+                else:
+                    toks.append(ev)
+            return "I2C: " + " ".join(toks)
+        if mode.startswith("SPI"):
+            if not frames:
+                return "SPI: no frames"
+            toks = [f"0x{f['mosi']:02X}" + (f"/0x{f['miso']:02X}" if f["miso"] is not None else "")
+                    for f in frames[:10]]
+            return "SPI: " + " ".join(toks)
+        if mode.startswith("UART"):
+            if not frames:
+                return "UART: no frames"
+            text = "".join(f["char"] for f in frames[:32])
+            return f"UART ({len(frames)}B): {text!r}"
+        return ""
 
     def cursor_delta(self) -> tuple[float, int, int] | None:
         if not (self.cursor1.isVisible() and self.cursor2.isVisible() and len(self._t)):

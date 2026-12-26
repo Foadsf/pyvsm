@@ -38,6 +38,7 @@ class CircuitScene(QGraphicsScene):
         self._probes: dict[str, ProbeItem] = {}
         self._current_markers = {}
         self._last_ext = None
+        self._clipboard: dict | None = None
         self.show_grid = True
         self.setBackgroundBrush(QBrush(QColor("#ffffef")))
         circuit.add_listener(self.refresh)
@@ -197,6 +198,18 @@ class CircuitScene(QGraphicsScene):
                     item.meter_text = format_si(dv, "V")
                 else:
                     item.meter_text = "-- V"
+            elif item.comp.kind == K.AMMETER:
+                amps = r["i"].get(f"i(vsense_am_{ref.lower()})", math.nan)
+                item.meter_text = format_si(amps, "A") if math.isfinite(amps) else "-- A"
+            elif item.comp.kind == K.WATTMETER:
+                vp_node = ext.pin_to_node.get(f"{ref}.V+")
+                vm_node = ext.pin_to_node.get(f"{ref}.V-")
+                amps = r["i"].get(f"i(vsense_wm_{ref.lower()})", math.nan)
+                if vp_node in volts and vm_node in volts and math.isfinite(amps):
+                    watts = (volts[vp_node] - volts[vm_node]) * amps
+                    item.meter_text = format_si(watts, "W")
+                else:
+                    item.meter_text = "-- W"
             elif item.comp.kind == K.LOGIC_PROBE:
                 in_node = ext.pin_to_node.get(f"{ref}.IN")
                 thr = parse_spice_value(item.comp.params.get("threshold", "2.5"))
@@ -398,6 +411,38 @@ class CircuitScene(QGraphicsScene):
         for r in refs:
             self.circuit.rotate_component(r)
 
+    def mirror_selection(self, axis: str = "x") -> None:
+        refs = [r for r in self.selected_refs() if r in self.circuit.components]
+        for r in refs:
+            self.circuit.mirror_component(r, axis)
+
+    def copy_selection(self) -> int:
+        comps = [r for r in self.selected_refs() if r in self.circuit.components]
+        wires = [r for r in self.selected_refs() if r in self.circuit.wires]
+        if not comps and not wires:
+            return 0
+        self._clipboard = self.circuit.copy_selection(comps, wires)
+        self.status_message.emit(f"Copied {len(comps)} component(s) and {len(wires)} wire(s)")
+        return len(comps) + len(wires)
+
+    def paste_selection(self, offset: Point = (4, 4)) -> list[str]:
+        if not self._clipboard:
+            return []
+        new_refs, new_wids = self.circuit.paste_clipboard(self._clipboard, offset=offset)
+        self.clearSelection()
+        for ref in new_refs:
+            if ref in self._items:
+                self._items[ref].setSelected(True)
+        for wid in new_wids:
+            if wid in self._wires:
+                self._wires[wid].setSelected(True)
+        return new_refs
+
+    def duplicate_selection(self, offset: Point = (4, 4)) -> list[str]:
+        if self.copy_selection():
+            return self.paste_selection(offset=offset)
+        return []
+
     def delete_selection(self) -> None:
         for r in self.selected_refs():
             if r in self.circuit.components:
@@ -414,12 +459,22 @@ class CircuitScene(QGraphicsScene):
         menu = QMenu()
         act_prop = menu.addAction("Edit Properties...")
         act_rot = menu.addAction("Rotate 90\u00b0")
+        act_mx = menu.addAction("Mirror Horizontal")
+        act_my = menu.addAction("Mirror Vertical")
+        act_dup = menu.addAction("Duplicate")
+        menu.addSeparator()
         act_del = menu.addAction("Delete")
         chosen = menu.exec(ev.screenPos())
         if chosen is act_prop:
             self.edit_properties_requested.emit(item.ref)
         elif chosen is act_rot:
             self.circuit.rotate_component(item.ref)
+        elif chosen is act_mx:
+            self.circuit.mirror_component(item.ref, "x")
+        elif chosen is act_my:
+            self.circuit.mirror_component(item.ref, "y")
+        elif chosen is act_dup:
+            self.circuit.duplicate_selection([item.ref], [])
         elif chosen is act_del:
             self.circuit.remove_component(item.ref)
 

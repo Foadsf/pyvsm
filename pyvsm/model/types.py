@@ -11,15 +11,24 @@ Point = tuple[int, int]
 
 class ComponentKind(str, Enum):
     V_SOURCE = "V_SOURCE"
+    I_SOURCE = "I_SOURCE"
     GND = "GND"
+    NET_LABEL = "NET_LABEL"
+    POWER_RAIL = "POWER_RAIL"
     RESISTOR = "RESISTOR"
     CAPACITOR = "CAPACITOR"
     INDUCTOR = "INDUCTOR"
     DIODE = "DIODE"
+    ZENER = "ZENER"
+    SCHOTTKY = "SCHOTTKY"
     LED = "LED"
     SWITCH = "SWITCH"
+    PUSHBUTTON = "PUSHBUTTON"
     POTENTIOMETER = "POTENTIOMETER"
     NPN = "NPN"
+    PNP = "PNP"
+    NMOS = "NMOS"
+    PMOS = "PMOS"
     OPAMP = "OPAMP"
     NE555 = "NE555"
     LM741 = "LM741"
@@ -30,17 +39,31 @@ class ComponentKind(str, Enum):
     PIC16F84A = "PIC16F84A"
     OSCILLOSCOPE = "OSCILLOSCOPE"
     LOGIC_ANALYSER = "LOGIC_ANALYSER"
+    VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
+    PATTERN_GEN = "PATTERN_GEN"
     VOLTMETER = "VOLTMETER"
+    AMMETER = "AMMETER"
+    WATTMETER = "WATTMETER"
     LOGIC_STATE = "LOGIC_STATE"
     LOGIC_PROBE = "LOGIC_PROBE"
     DCLOCK = "DCLOCK"
+    AND2 = "AND2"
+    OR2 = "OR2"
+    NAND2 = "NAND2"
+    NOR2 = "NOR2"
+    XOR2 = "XOR2"
+    NOT1 = "NOT1"
+    DFF = "DFF"
     CD4518 = "CD4518"
     SN7448 = "SN7448"
     SEVEN_SEG = "SEVEN_SEG"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
-LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448))
+GATE_KINDS = frozenset((ComponentKind.AND2, ComponentKind.OR2, ComponentKind.NAND2,
+                        ComponentKind.NOR2, ComponentKind.XOR2, ComponentKind.NOT1,
+                        ComponentKind.DFF))
+LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448)) | GATE_KINDS
 SEGMENTS = "ABCDEFG"
 LOGIC_ANALYSER_CHANNELS = tuple(f"D{i}" for i in range(8))
 
@@ -75,6 +98,8 @@ class ComponentInstance:
     grid_pos: Point
     rotation_deg: int = 0
     params: dict[str, Any] = field(default_factory=dict)
+    mirror_x: bool = False
+    mirror_y: bool = False
 
     @property
     def pins(self) -> tuple[Pin, ...]:
@@ -85,7 +110,9 @@ class ComponentInstance:
     def pin_world(self, pin_name: str) -> Point:
         for pin in self.pins:
             if pin.name == pin_name:
-                dx, dy = rotate_point(pin.rel, self.rotation_deg)
+                rx = -pin.rel[0] if self.mirror_x else pin.rel[0]
+                ry = -pin.rel[1] if self.mirror_y else pin.rel[1]
+                dx, dy = rotate_point((rx, ry), self.rotation_deg)
                 return (self.grid_pos[0] + dx, self.grid_pos[1] + dy)
         raise KeyError(f"{self.ref} has no pin {pin_name!r}")
 
@@ -93,13 +120,18 @@ class ComponentInstance:
         return {p.name: self.pin_world(p.name) for p in self.pins}
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ref": self.ref,
             "kind": self.kind.value,
             "grid_pos": list(self.grid_pos),
             "rotation_deg": self.rotation_deg,
             "params": dict(self.params),
         }
+        if self.mirror_x:
+            out["mirror_x"] = True
+        if self.mirror_y:
+            out["mirror_y"] = True
+        return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "ComponentInstance":
@@ -110,6 +142,8 @@ class ComponentInstance:
             grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
             rotation_deg=int(d.get("rotation_deg", 0)),
             params=dict(d.get("params", {})),
+            mirror_x=bool(d.get("mirror_x", False)),
+            mirror_y=bool(d.get("mirror_y", False)),
         )
 
 

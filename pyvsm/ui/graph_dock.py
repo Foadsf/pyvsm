@@ -18,6 +18,8 @@ TRACE_COLORS = ["#89b4fa", "#f9e2af", "#a6e3a1", "#f38ba8", "#cba6f7", "#89dceb"
 
 class GraphDock(QDockWidget):
     ac_sweep_requested = Signal()
+    dc_sweep_requested = Signal()
+    noise_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__("ANALOGUE GRAPH - voltage probes", parent)
@@ -65,13 +67,27 @@ class GraphDock(QDockWidget):
         header.addWidget(QLabel("View:"))
         self.view_mode = QComboBox()
         self.view_mode.setObjectName("graphViewMode")
-        self.view_mode.addItems(["Transient", "FFT Spectrum (dB)", "AC Bode (dB / deg)"])
+        self.view_mode.addItems([
+            "Transient",
+            "FFT Spectrum (dB)",
+            "AC Bode (dB / deg)",
+            "DC Sweep",
+            "Noise (V/sqrt(Hz))",
+        ])
         self.view_mode.currentIndexChanged.connect(self._render_mode)
         header.addWidget(self.view_mode)
         self.ac_button = QPushButton("AC Sweep...")
         self.ac_button.setObjectName("graphAcSweep")
         self.ac_button.clicked.connect(self.ac_sweep_requested.emit)
         header.addWidget(self.ac_button)
+        self.dc_button = QPushButton("DC Sweep...")
+        self.dc_button.setObjectName("graphDcSweep")
+        self.dc_button.clicked.connect(self.dc_sweep_requested.emit)
+        header.addWidget(self.dc_button)
+        self.noise_button = QPushButton("Noise...")
+        self.noise_button.setObjectName("graphNoise")
+        self.noise_button.clicked.connect(self.noise_requested.emit)
+        header.addWidget(self.noise_button)
         self.export_csv_btn = QPushButton("Export CSV...")
         self.export_csv_btn.setObjectName("graphExportCsv")
         self.export_csv_btn.clicked.connect(self._export_csv_dialog)
@@ -99,6 +115,11 @@ class GraphDock(QDockWidget):
         self._ac_freq = np.array([])
         self._ac_mag_db: dict[str, np.ndarray] = {}
         self._ac_phase_deg: dict[str, np.ndarray] = {}
+        self._dc_x = np.array([])
+        self._dc_label = "V"
+        self._dc_series: dict[str, np.ndarray] = {}
+        self._noise_freq = np.array([])
+        self._noise_series: dict[str, np.ndarray] = {}
         self.setMinimumHeight(215)
 
     # ------------------------------------------------------------------ data
@@ -127,7 +148,7 @@ class GraphDock(QDockWidget):
         self._units = {k: "A" if k in currents else "V" for k in self._traces}
         if currents:
             self.capture_status.setText(f"{len(t)} samples | {len(series)} voltage probes | {len(currents)} current probes")
-        if self.view_mode.currentText() == "AC Bode (dB / deg)":
+        if self.view_mode.currentText() in ("AC Bode (dB / deg)", "DC Sweep", "Noise (V/sqrt(Hz))"):
             self.view_mode.blockSignals(True)
             self.view_mode.setCurrentText("Transient")
             self.view_mode.blockSignals(False)
@@ -141,6 +162,29 @@ class GraphDock(QDockWidget):
         self.capture_status.setText(f"AC Sweep | {len(freq_hz)} freq points | {len(mag_db)} probes")
         self.view_mode.blockSignals(True)
         self.view_mode.setCurrentText("AC Bode (dB / deg)")
+        self.view_mode.blockSignals(False)
+        self._render_mode()
+
+    def set_dc_sweep_data(self, sweep_name: str, sweep_vals: list[float],
+                          series: dict[str, list[float]]) -> None:
+        self._dc_label = sweep_name
+        self._dc_x = np.asarray(sweep_vals, dtype=float)
+        self._dc_series = {k: np.asarray(v, dtype=float) for k, v in series.items()}
+        self.capture_status.setText(f"DC Sweep ({sweep_name}) | {len(sweep_vals)} points | {len(series)} traces")
+        self.view_mode.blockSignals(True)
+        self.view_mode.setCurrentText("DC Sweep")
+        self.view_mode.blockSignals(False)
+        self._render_mode()
+
+    def set_noise_data(self, freq_hz: list[float], onoise: list[float],
+                       inoise: list[float] | None = None) -> None:
+        self._noise_freq = np.asarray(freq_hz, dtype=float)
+        self._noise_series = {"onoise": np.asarray(onoise, dtype=float)}
+        if inoise and len(inoise) == len(freq_hz):
+            self._noise_series["inoise"] = np.asarray(inoise, dtype=float)
+        self.capture_status.setText(f"Noise Analysis | {len(freq_hz)} freq points")
+        self.view_mode.blockSignals(True)
+        self.view_mode.setCurrentText("Noise (V/sqrt(Hz))")
         self.view_mode.blockSignals(False)
         self._render_mode()
 
@@ -190,7 +234,7 @@ class GraphDock(QDockWidget):
                         curve.setData(freqs, mag_db)
                         self._y_active[name] = mag_db
                         self._active_units[name] = "dB"
-        else:  # AC Bode (dB / deg)
+        elif mode == "AC Bode (dB / deg)":
             self.plot.setLabel("bottom", "frequency", units="Hz")
             self.plot.setLabel("left", "magnitude", units="dB")
             self.plot.getAxis("right").setLabel("phase", units="deg")
@@ -217,6 +261,31 @@ class GraphDock(QDockWidget):
                     self._y_active[f"{name} (deg)"] = ph
                     self._active_units[f"{name} (deg)"] = "deg"
             self.plot.showAxis("right", has_phase)
+        elif mode == "DC Sweep":
+            self.plot.setLabel("bottom", self._dc_label, units="V")
+            self.plot.setLabel("left", "voltage", units="V")
+            self.plot.showAxis("right", False)
+            self._x_active = self._dc_x
+            self._y_active = dict(self._dc_series)
+            self._active_units = {k: "V" for k in self._dc_series}
+            for i, (name, y) in enumerate(self._dc_series.items()):
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                self._curves[name] = curve
+                self.plot.addItem(curve)
+                curve.setData(self._dc_x, y)
+        else:  # Noise (V/sqrt(Hz))
+            self.plot.setLabel("bottom", "frequency", units="Hz")
+            self.plot.setLabel("left", "noise spectral density", units="V/sqrt(Hz)")
+            self.plot.setLogMode(x=True, y=True)
+            self.plot.showAxis("right", False)
+            self._x_active = self._noise_freq
+            self._y_active = dict(self._noise_series)
+            self._active_units = {k: "V/rtHz" for k in self._noise_series}
+            for i, (name, y) in enumerate(self._noise_series.items()):
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                self._curves[name] = curve
+                self.plot.addItem(curve)
+                curve.setData(self._noise_freq, np.maximum(y, 1e-20))
         self._align_current_view()
         self._update_readout()
 
@@ -246,7 +315,7 @@ class GraphDock(QDockWidget):
         self._update_readout()
 
     def _x_value_from_cursor(self, x_pos: float) -> float:
-        return 10.0 ** x_pos if self.view_mode.currentText() == "AC Bode (dB / deg)" else x_pos
+        return 10.0 ** x_pos if self.view_mode.currentText() in ("AC Bode (dB / deg)", "Noise (V/sqrt(Hz))") else x_pos
 
     def _sample(self, name: str, x: float) -> float:
         if not len(self._x_active) or name not in self._y_active:

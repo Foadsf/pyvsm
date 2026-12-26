@@ -192,6 +192,66 @@ class CircuitGraph:
                     w.end = new_pins[name]
         self._notify()
 
+    def mirror_component(self, ref: str, axis: str = "x") -> None:
+        comp = self.components[ref]
+        if axis not in ("x", "y"):
+            raise ValueError("mirror axis must be 'x' or 'y'")
+        self._push(f"mirror {ref} {axis}")
+        old_pins = comp.world_pins()
+        if axis == "x":
+            comp.mirror_x = not comp.mirror_x
+        else:
+            comp.mirror_y = not comp.mirror_y
+        new_pins = comp.world_pins()
+        for w in self.wires.values():
+            for name, old in old_pins.items():
+                if w.start == old:
+                    w.start = new_pins[name]
+                if w.end == old:
+                    w.end = new_pins[name]
+        self._notify()
+
+    def copy_selection(self, comp_refs: list[str], wire_ids: list[str]) -> dict[str, Any]:
+        return {
+            "components": [self.components[r].to_dict() for r in comp_refs if r in self.components],
+            "wires": [self.wires[w].to_dict() for w in wire_ids if w in self.wires],
+        }
+
+    def paste_clipboard(self, payload: dict[str, Any], offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
+        comps = payload.get("components", [])
+        wires = payload.get("wires", [])
+        if not comps and not wires:
+            return ([], [])
+        dx, dy = offset
+        self._push("paste")
+        new_refs: list[str] = []
+        for item in comps:
+            kind = ComponentKind(item["kind"])
+            ref = self.next_ref(kind)
+            pos = (int(item["grid_pos"][0]) + dx, int(item["grid_pos"][1]) + dy)
+            comp = create_component(
+                kind, ref, pos, int(item.get("rotation_deg", 0)),
+                dict(item.get("params", {})),
+                mirror_x=bool(item.get("mirror_x", False)),
+                mirror_y=bool(item.get("mirror_y", False)),
+            )
+            self.components[ref] = comp
+            new_refs.append(ref)
+        new_wids: list[str] = []
+        for item in wires:
+            a = (int(item["start"][0]) + dx, int(item["start"][1]) + dy)
+            b = (int(item["end"][0]) + dx, int(item["end"][1]) + dy)
+            if a != b:
+                wid = self._new_wire_id()
+                self.wires[wid] = WireSegment(wid, a, b)
+                new_wids.append(wid)
+        self._notify()
+        return (new_refs, new_wids)
+
+    def duplicate_selection(self, comp_refs: list[str], wire_ids: list[str],
+                            offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
+        return self.paste_clipboard(self.copy_selection(comp_refs, wire_ids), offset=offset)
+
     def remove_component(self, ref: str) -> None:
         if ref not in self.components:
             return

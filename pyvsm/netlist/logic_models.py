@@ -31,9 +31,79 @@ COMMON_MODELS = "\n".join((
     "t_rise=20n t_fall=20n)",
     ".model PYVSM_AND d_and(rise_delay=20n fall_delay=20n)",
     ".model PYVSM_OR d_or(rise_delay=20n fall_delay=20n)",
+    ".model PYVSM_NAND d_nand(rise_delay=20n fall_delay=20n)",
+    ".model PYVSM_NOR d_nor(rise_delay=20n fall_delay=20n)",
     ".model PYVSM_XOR d_xor(rise_delay=20n fall_delay=20n)",
+    ".model PYVSM_INV d_inverter(rise_delay=20n fall_delay=20n)",
     ".model PYVSM_DFF d_dff(clk_delay=50n set_delay=50n reset_delay=50n ic=0 rise_delay=20n fall_delay=20n)",
 ))
+
+GATE_SUBCKTS: dict[str, str] = {
+    "AND2": """\
+.subckt PYVSM_AND2 a b y
+Rla a 0 10Meg
+Rlb b 0 10Meg
+Ain [a b] [da db] PYVSM_CMOS_IN
+Ag [da db] dy PYVSM_AND
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_AND2""",
+    "OR2": """\
+.subckt PYVSM_OR2 a b y
+Rla a 0 10Meg
+Rlb b 0 10Meg
+Ain [a b] [da db] PYVSM_CMOS_IN
+Ag [da db] dy PYVSM_OR
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_OR2""",
+    "NAND2": """\
+.subckt PYVSM_NAND2 a b y
+Rla a 0 10Meg
+Rlb b 0 10Meg
+Ain [a b] [da db] PYVSM_CMOS_IN
+Ag [da db] dy PYVSM_NAND
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_NAND2""",
+    "NOR2": """\
+.subckt PYVSM_NOR2 a b y
+Rla a 0 10Meg
+Rlb b 0 10Meg
+Ain [a b] [da db] PYVSM_CMOS_IN
+Ag [da db] dy PYVSM_NOR
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_NOR2""",
+    "XOR2": """\
+.subckt PYVSM_XOR2 a b y
+Rla a 0 10Meg
+Rlb b 0 10Meg
+Ain [a b] [da db] PYVSM_CMOS_IN
+Ag [da db] dy PYVSM_XOR
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_XOR2""",
+    "NOT1": """\
+.subckt PYVSM_NOT1 a y
+Rla a 0 10Meg
+Ain [a] [da] PYVSM_CMOS_IN
+Ag da dy PYVSM_INV
+Aout [dy] [oy] PYVSM_LOGIC_OUT
+Ro oy y 200
+.ends PYVSM_NOT1""",
+    "DFF": """\
+.subckt PYVSM_DFF d clk rst q qn
+Rld d 0 10Meg
+Rlc clk 0 10Meg
+Rlr rst 0 10Meg
+Ain [d clk rst] [dd dclk drst] PYVSM_CMOS_IN
+Aff dd dclk NULL drst dq dqn PYVSM_DFF
+Aout [dq dqn] [oq oqn] PYVSM_LOGIC_OUT
+Roq oq q 200
+Roqn oqn qn 200
+.ends PYVSM_DFF""",
+}
 
 # One section of a CD4518 dual synchronous BCD up-counter. The count advances on a rising
 # CLK while E is high, or on a falling E while CLK is low: both are a rising edge of

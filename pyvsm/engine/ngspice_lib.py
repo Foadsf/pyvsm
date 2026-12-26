@@ -13,8 +13,9 @@ import sys
 import threading
 from pathlib import Path
 
-from .base import (ACResult, SimulationEngine, SimulationError, SimulationResult, ac_card,
-                   build_ac_result, build_result, tran_card, with_analysis)
+from .base import (ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError,
+                   SimulationResult, ac_card, build_ac_result, build_dc_sweep_result,
+                   build_noise_result, build_result, dc_card, noise_card, tran_card, with_analysis)
 
 _LOCK = threading.RLock()
 _TYPE_NAMES = {1: "time", 2: "frequency", 3: "voltage", 4: "current"}
@@ -164,6 +165,11 @@ class LibNgspiceEngine(SimulationEngine):
             return lib
 
     def _run(self, deck: str) -> SimulationResult:
+        # Guard against degenerate all-ground decks that have no non-ground nodes (libngspice null matrix crash).
+        if not any(ln.strip() and not ln.strip().startswith(("*", ".")) and
+                   any(tok not in ("0", "gnd") for tok in ln.split()[1:3])
+                   for ln in deck.splitlines()):
+            raise SimulationError("circuit has no non-ground nodes to solve")
         lib = self._ensure_loaded()
         with _LOCK:
             LibNgspiceEngine._log.clear()
@@ -248,3 +254,53 @@ class LibNgspiceEngine(SimulationEngine):
             if not vectors:
                 raise SimulationError("ngspice AC returned no vectors:\n" + log[-1500:])
             return build_ac_result(vectors, log)
+
+    def _run_real_vectors(self, deck: str, select_plot: bytes | None = None) -> tuple[list[tuple[str, str, list[float]]], str]:
+        lib = self._ensure_loaded()
+        with _LOCK:
+            LibNgspiceEngine._log.clear()
+            lines = [ln for ln in deck.splitlines() if ln.strip()]
+            arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
+            lib.ngSpice_Command(b"destroy all")
+            if lib.ngSpice_Circ(arr) != 0:
+                raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            if lib.ngSpice_Command(b"run") != 0:
+                raise SimulationError("ngspice run failed:\n" + "".join(LibNgspiceEngine._log)[-1500:])
+            if select_plot is not None:
+                lib.ngSpice_Command(b"setplot " + select_plot)
+            plot = lib.ngSpice_CurPlot()
+            log = "\n".join(LibNgspiceEngine._log)
+            if not plot or plot == b"const" or any(term in log.lower() for term in (
+                    "run simulation(s) aborted", "fatal error", "error on line")):
+                raise SimulationError("ngspice analysis failed:\n" + log[-1500:])
+            names = lib.ngSpice_AllVecs(plot)
+            vectors: list[tuple[str, str, list[float]]] = []
+            k = 0
+            while names and names[k]:
+                nm = names[k].decode()
+                k += 1
+                vec = lib.ngGet_Vec_Info(f"{plot.decode()}.{nm}".encode())
+                if not vec:
+                    continue
+                info = vec.contents
+                if not info.v_realdata:
+                    continue
+                vectors.append((nm, _TYPE_NAMES.get(info.v_type, "other"),
+                                [info.v_realdata[j] for j in range(info.v_length)]))
+            log = "".join(LibNgspiceEngine._log)
+            lib.ngSpice_Command(b"remcirc")
+            if not vectors:
+                raise SimulationError("ngspice returned no vectors:\n" + log[-1500:])
+            return vectors, log
+
+    def run_dc_sweep(self, spice_deck: str, source: str,
+                     v_start: float, v_stop: float, v_step: float) -> DCSweepResult:
+        deck = with_analysis(spice_deck, dc_card(source, v_start, v_stop, v_step))
+        vectors, log = self._run_real_vectors(deck)
+        return build_dc_sweep_result(vectors, log)
+
+    def run_noise(self, spice_deck: str, out_node: str, source: str,
+                  sweep_mode: str, points: int, f_start: float, f_stop: float) -> NoiseResult:
+        deck = with_analysis(spice_deck, noise_card(out_node, source, sweep_mode, points, f_start, f_stop))
+        vectors, log = self._run_real_vectors(deck, select_plot=b"noise1")
+        return build_noise_result(vectors, log)

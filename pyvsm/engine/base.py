@@ -50,6 +50,23 @@ class ACResult:
 
 
 @dataclass
+class DCSweepResult:
+    sweep_name: str = ""
+    sweep_values: list[float] = field(default_factory=list)
+    node_voltages: dict[str, list[float]] = field(default_factory=dict)
+    branch_currents: dict[str, list[float]] = field(default_factory=dict)
+    raw_log: str = ""
+
+
+@dataclass
+class NoiseResult:
+    freq_hz: list[float] = field(default_factory=list)
+    onoise_spectrum: list[float] = field(default_factory=list)
+    inoise_spectrum: list[float] = field(default_factory=list)
+    raw_log: str = ""
+
+
+@dataclass
 class EngineStatus:
     name: str
     available: bool
@@ -74,6 +91,14 @@ class SimulationEngine(ABC):
     def run_ac(self, spice_deck: str, sweep_mode: str, points: int,
                f_start: float, f_stop: float) -> ACResult:
         raise SimulationError(f"{self.name} does not support AC frequency sweep analysis")
+
+    def run_dc_sweep(self, spice_deck: str, source: str,
+                     v_start: float, v_stop: float, v_step: float) -> DCSweepResult:
+        raise SimulationError(f"{self.name} does not support DC transfer sweep analysis")
+
+    def run_noise(self, spice_deck: str, out_node: str, source: str,
+                  sweep_mode: str, points: int, f_start: float, f_stop: float) -> NoiseResult:
+        raise SimulationError(f"{self.name} does not support noise analysis")
 
     def status(self) -> EngineStatus:
         return EngineStatus(self.name, self.is_available())
@@ -124,6 +149,61 @@ def build_ac_result(vectors: list[tuple[str, str, list[complex]]], log: str = ""
             res.node_complex[norm[1]] = list(samples)
     if not res.freq_hz:
         raise SimulationError("ngspice AC analysis returned no frequency vector")
+    return res
+
+
+def dc_card(source: str, v_start: float, v_stop: float, v_step: float) -> str:
+    src = source.strip()
+    if not src:
+        raise SimulationError("DC sweep requires a source name")
+    if not all(math.isfinite(x) for x in (v_start, v_stop, v_step)) or v_step == 0:
+        raise SimulationError("DC sweep start, stop, and non-zero step must be finite")
+    if (v_stop - v_start) * v_step <= 0:
+        raise SimulationError("DC sweep step sign must move from start toward stop")
+    return f".dc {src} {v_start:.9g} {v_stop:.9g} {v_step:.9g}"
+
+
+def noise_card(out_node: str, source: str, sweep_mode: str, points: int,
+               f_start: float, f_stop: float) -> str:
+    card_ac = ac_card(sweep_mode, points, f_start, f_stop).split(None, 1)[1]
+    node = out_node.strip()
+    src = source.strip()
+    if not node or node == "0":
+        raise SimulationError("Noise analysis requires a non-ground output node")
+    if not src:
+        raise SimulationError("Noise analysis requires an input source")
+    return f".noise v({node}) {src} {card_ac}"
+
+
+def build_dc_sweep_result(vectors: list[tuple[str, str, list[float]]], log: str = "") -> DCSweepResult:
+    if not vectors:
+        raise SimulationError("ngspice DC sweep returned no vectors")
+    sweep_name, _stype, sweep_vals = vectors[0]
+    res = DCSweepResult(sweep_name=sweep_name.strip().lower(), sweep_values=list(sweep_vals), raw_log=log)
+    for raw, vtype, samples in vectors[1:]:
+        norm = normalize_vector(raw, vtype)
+        if norm is None:
+            continue
+        kind, name = norm
+        if kind == "v":
+            res.node_voltages[name] = list(samples)
+        elif kind == "i":
+            res.branch_currents[name] = list(samples)
+    return res
+
+
+def build_noise_result(vectors: list[tuple[str, str, list[float]]], log: str = "") -> NoiseResult:
+    res = NoiseResult(raw_log=log)
+    for raw, vtype, samples in vectors:
+        n = raw.strip().lower()
+        if n == "frequency" or vtype == "frequency":
+            res.freq_hz = list(samples)
+        elif "onoise" in n:
+            res.onoise_spectrum = list(samples)
+        elif "inoise" in n:
+            res.inoise_spectrum = list(samples)
+    if not res.freq_hz or not res.onoise_spectrum:
+        raise SimulationError("ngspice noise analysis returned no frequency/onoise vectors")
     return res
 
 

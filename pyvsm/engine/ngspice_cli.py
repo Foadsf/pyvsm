@@ -10,8 +10,9 @@ import sys
 from pathlib import Path
 
 from ..tempdirs import TemporaryDirectory
-from .base import (ACResult, SimulationEngine, SimulationError, SimulationResult, ac_card,
-                   build_ac_result, build_result, tran_card, with_analysis)
+from .base import (ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError,
+                   SimulationResult, ac_card, build_ac_result, build_dc_sweep_result,
+                   build_noise_result, build_result, dc_card, noise_card, tran_card, with_analysis)
 
 
 def find_ngspice_exe() -> str | None:
@@ -148,14 +149,14 @@ class CliNgspiceEngine(SimulationEngine):
     def is_available(self) -> bool:
         return bool(self.exe and Path(self.exe).is_file())
 
-    def _run_raw(self, deck: str) -> tuple[str, str]:
+    def _run_raw(self, deck: str, pre_write: list[str] | None = None) -> tuple[str, str]:
         if not self.exe:
             raise SimulationError("ngspice executable not found")
         with TemporaryDirectory(prefix="pyvsm_") as tmp:
             raw = Path(tmp) / "out.raw"
             body = [ln for ln in deck.splitlines() if ln.strip().lower() != ".end"]
             body += [".control", "set filetype=ascii", "set noaskquit", "run",
-                     'write out.raw', "quit", ".endc", ".end"]
+                     *(pre_write or []), 'write out.raw', "quit", ".endc", ".end"]
             cir = Path(tmp) / "deck.cir"
             cir.write_text("\n".join(body) + "\n", encoding="utf-8")
             try:
@@ -191,3 +192,14 @@ class CliNgspiceEngine(SimulationEngine):
                f_start: float, f_stop: float) -> ACResult:
         raw_text, log = self._run_raw(with_analysis(spice_deck, ac_card(sweep_mode, points, f_start, f_stop)))
         return build_ac_result(parse_ascii_raw_complex(raw_text), log)
+
+    def run_dc_sweep(self, spice_deck: str, source: str,
+                     v_start: float, v_stop: float, v_step: float) -> DCSweepResult:
+        raw_text, log = self._run_raw(with_analysis(spice_deck, dc_card(source, v_start, v_stop, v_step)))
+        return build_dc_sweep_result(parse_ascii_raw(raw_text), log)
+
+    def run_noise(self, spice_deck: str, out_node: str, source: str,
+                  sweep_mode: str, points: int, f_start: float, f_stop: float) -> NoiseResult:
+        deck = with_analysis(spice_deck, noise_card(out_node, source, sweep_mode, points, f_start, f_stop))
+        raw_text, log = self._run_raw(deck, pre_write=["setplot noise1"])
+        return build_noise_result(parse_ascii_raw(raw_text), log)

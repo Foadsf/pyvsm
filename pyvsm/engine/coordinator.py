@@ -9,7 +9,7 @@ import math
 
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import ExtractedNetlist, NetlistCompiler, element_name, sense_name
-from .base import ACResult, SimulationEngine, SimulationError, SimulationResult
+from .base import ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError, SimulationResult
 
 MAX_HISTORY = 20000
 
@@ -83,6 +83,25 @@ class SimulationCoordinator:
         deck = self.compiler.to_spice(circuit, ext, ac_source=ac_source)
         self.last_deck = deck
         res = self.engine.run_ac(deck, sweep_mode, points, f_start, f_stop)
+        self.last_log = res.raw_log
+        return res, ext
+
+    def run_dc_sweep(self, circuit: CircuitGraph, source: str,
+                     v_start: float, v_stop: float, v_step: float) -> tuple[DCSweepResult, ExtractedNetlist]:
+        ext = self._extract(circuit)
+        deck = self.compiler.to_spice(circuit, ext)
+        self.last_deck = deck
+        res = self.engine.run_dc_sweep(deck, source, v_start, v_stop, v_step)
+        self.last_log = res.raw_log
+        return res, ext
+
+    def run_noise(self, circuit: CircuitGraph, out_node: str, source: str,
+                  sweep_mode: str = "dec", points: int = 20,
+                  f_start: float = 10.0, f_stop: float = 1e6) -> tuple[NoiseResult, ExtractedNetlist]:
+        ext = self._extract(circuit)
+        deck = self.compiler.to_spice(circuit, ext, ac_source=source)
+        self.last_deck = deck
+        res = self.engine.run_noise(deck, out_node, source, sweep_mode, points, f_start, f_stop)
         self.last_log = res.raw_log
         return res, ext
 
