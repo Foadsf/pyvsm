@@ -54,7 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: msys2/setup-msys2@v2
+      - id: msys2
+        uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
@@ -67,9 +68,10 @@ jobs:
       - name: Run core tests with native Windows libngspice
         shell: pwsh
         run: |
-          $env:NGSPICE_LIBRARY_PATH = "C:\msys64\ucrt64\bin\libngspice-0.dll"
-          $env:NGSPICE_CODE_MODEL_DIR = "C:\msys64\ucrt64\lib\ngspice"
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $env:NGSPICE_LIBRARY_PATH = "$msysRoot\ucrt64\bin\libngspice-0.dll"
+          $env:NGSPICE_CODE_MODEL_DIR = "$msysRoot\ucrt64\lib\ngspice"
+          $env:PATH = "$msysRoot\ucrt64\bin;$env:PATH"
           $env:QT_QPA_PLATFORM = "offscreen"
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
