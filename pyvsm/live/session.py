@@ -106,6 +106,10 @@ def _shift_waveform(line: str, origin: float) -> str:
 class LiveSession:
     """Not thread safe, and one per process: libngspice is a singleton."""
 
+    # Whether `stop when time ge T` lands on T. Recent ngspice places a breakpoint of its own there; version 42
+    # (Ubuntu 24.04) stops at the first step after T instead.
+    _exact_stop: bool | None = None
+
     def __init__(self, circuit: CircuitGraph, base_dir: str | Path = ".", engine: LibNgspiceEngine | None = None,
                  coupling_s: float | None = None, max_step: float | None = None) -> None:
         reason = live_support(circuit)
@@ -131,6 +135,7 @@ class LiveSession:
         self._stuck_at = -1.0
         self.failed = False                     # the analysis is lost, not only an edit
         self._pending: list = []
+        self._probe_stop()
         try:
             self._make_cores()
             self._start({})
@@ -369,12 +374,16 @@ class LiveSession:
 
     def _resume(self, until: float) -> None:
         local = until - self._origin
-        # `ge` makes ngspice place a breakpoint of its own there, so it lands on the time exactly. With `>`
-        # it would stop one step late, and a breakpoint set by hand leaves a sliver for the next step.
         self._command("delete all")
         if self._first:
             self._command(self._save)
-        self._command(f"stop when time ge {local:.17g}")
+        if LiveSession._exact_stop:
+            self._command(f"stop when time ge {local:.17g}")
+        else:
+            # The breakpoint makes the integrator land there. Rounding may leave it just short of `local`.
+            if not self._first:
+                self._lib.ngSpice_SetBkpt(local)
+            self._command(f"stop when time > {local - 1e-12:.17g}")
         self._command("run" if self._first else "resume", runs=True)
         if self._first:
             self._first = False
@@ -383,6 +392,20 @@ class LiveSession:
                 self._command(command)
         self._latch()
 
+    def _probe_stop(self) -> None:
+        """Find out once per process how this ngspice stops, see `_exact_stop`."""
+        if LiveSession._exact_stop is not None:
+            return
+        deck = ["stop probe", "V1 1 0 1", "R1 1 0 1k", ".tran 1m 20m 0 1m", ".end"]
+        array = (ctypes.c_char_p * (len(deck) + 1))(*[line.encode() for line in deck], None)
+        with _LOCK:
+            self._lib.ngSpice_Circ(array)
+            for command in ("stop when time ge 1e-5", "run", "delete all", "stop when time ge 4.321e-3", "resume"):
+                self._lib.ngSpice_Command(command.encode())
+            info = self._info("time")
+            LiveSession._exact_stop = abs(info.v_realdata[info.v_length - 1] - 4.321e-3) < 1e-12
+            for command in (b"delete all", b"destroy all", b"remcirc"):
+                self._lib.ngSpice_Command(command)
     def _info(self, name: str):
         pointer = self._lib.ngGet_Vec_Info(name.encode())
         if not pointer or not pointer.contents.v_realdata:
