@@ -21,7 +21,7 @@ from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_project, parse_spice_value, save_project)
-from ..model.demos import DEMOS, INSTRUMENT_DEMOS
+from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS
 from ..model.kicad_import import load_kicad_schematic
 from ..model.sheets import flatten, load_sheets, relative_firmware, sheet_view, unique_refs
 from ..netlist import NetlistCompiler
@@ -206,6 +206,9 @@ class MainWindow(QMainWindow):
         self.terminal.tx_submitted.connect(self._on_terminal_tx)
         self.debugger.step_requested.connect(self._debugger_step)
         self.debugger.reset_requested.connect(self._debugger_reset)
+        self.debugger.source_step_requested.connect(self._source_step)
+        self.debugger.breakpoints_changed.connect(self._send_breakpoints)
+        self.debugger.visibilityChanged.connect(lambda _shown: self._refresh_debugger())
         self.siggen.bind_circuit(self.circuit)
         self.palette.kind_selected.connect(self._on_palette)
         self.scene.status_message.connect(self._set_hint)
@@ -383,7 +386,7 @@ class MainWindow(QMainWindow):
             act = QAction(name, self)
             act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
             m.addAction(act)
-        for name in INSTRUMENT_DEMOS:
+        for name in (*INSTRUMENT_DEMOS, *FIRMWARE_DEMOS):
             act = QAction(name, self)
             act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
             m.addAction(act)
@@ -813,6 +816,7 @@ class MainWindow(QMainWindow):
     def _adopt(self, sheets: list[tuple[str, dict]], name: str, path: Path | None = None, notes: str = "") -> None:
         """Replace the project. Everything that opens something ends here."""
         self.stop()
+        self.debugger.clear_breakpoints()
         self.select_mode()
         sheets, renamed = unique_refs(sheets)
         self._sheets, self._active_sheet_idx = list(sheets), 0
@@ -848,8 +852,12 @@ class MainWindow(QMainWindow):
 
     def load_demo(self, name: str) -> None:
         if self._may_replace():
-            demo = (DEMOS.get(name) or INSTRUMENT_DEMOS[name])()
+            demo = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS}[name]()
             self._adopt([("ROOT SHEET 1", demo.to_dict())], name)
+            if name in FIRMWARE_DEMOS:
+                self.debugger.show()
+                self.debugger.raise_()
+                self.debugger.tabs.setCurrentWidget(self.debugger.source)
 
     def open_project(self, path: str | Path) -> None:
         if self._capture_worker is not None:
@@ -1026,6 +1034,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._update_title()
         self.siggen.bind_circuit(self.circuit)
+        self._refresh_debugger()
         if self._switching:
             return                              # another view of the same circuit
         if self.last_capture is not None:
@@ -1421,6 +1430,7 @@ class MainWindow(QMainWindow):
         if self._run_is_live():
             if self.live.active:
                 self.live.client.run()
+                self.debugger.leave_halt()          # not with the next refresh, which can take 0.25 s
             else:
                 self._start_live(run=True)
         else:
@@ -1468,7 +1478,7 @@ class MainWindow(QMainWindow):
         self.coordinator.reset()
         self.live.speed = self.speed_box.currentData()
         base = self.project_path.parent if self.project_path else Path.cwd()
-        self.live.start(self.project_circuit(), base, run)
+        self.live.start(self.project_circuit(), base, run, self.debugger.all_breakpoints())
         self.sim_label.setText("STARTING...")
 
     def pause(self) -> None:
@@ -1670,6 +1680,9 @@ class MainWindow(QMainWindow):
                     self.terminal.append_rx(core["uart"])
                     self._reveal(self.terminal)
         self._show_live(frames[-1])
+        halt = next((frame["halt"] for frame in reversed(frames) if frame["halt"]), None)
+        if halt and not frames[-1]["running"]:
+            self._on_halt(halt)
 
     def _due(self, name: str, period_s: float, always: bool) -> bool:
         now = time.monotonic()
@@ -1681,6 +1694,8 @@ class MainWindow(QMainWindow):
     def _show_live(self, frame: dict) -> None:
         co, store = self.coordinator, self.live.store
         held = not frame["running"]
+        if held and self.sim_state == "running" and frame["halt"]:
+            self.sim_state = "paused"
         co.publish_live(store, self._sheet_view(store.extracted))
         self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         for ref, text in self._lcd_text.items():
@@ -1712,11 +1727,78 @@ class MainWindow(QMainWindow):
         self.sim_label.setToolTip("The computer is slower than the requested speed; simulated time stays exact."
                                   if rate is not None and self.live.speed and rate < 0.9 * self.live.speed else "")
 
+    # ---------------------------------------------------------- source-level debugging
+    def _firmware_files(self) -> dict[str, Path | None]:
+        """Controllers with source-level debugging and their firmware files."""
+        base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
+        for comp in self.project_circuit().components.values():
+            if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553):
+                raw = str(comp.params.get("firmware", "")).strip()
+                out[comp.ref] = base / Path(raw).expanduser() if raw else None
+        return out
+
+    def _net_names(self) -> dict[str, str]:
+        """Probes and named nets, each with one of its pins: pins keep their names when the circuit is edited."""
+        circuit = self.project_circuit()
+        extracted = self.compiler.extract(circuit)
+        pins: dict[str, str] = {}
+        for pin, node in extracted.pin_to_node.items():
+            if node != "0" and circuit.components[pin.split(".")[0]].kind != ComponentKind.NET_LABEL:
+                pins.setdefault(node, pin)
+        out = {probe.label: pins[node] for probe in circuit.probes.values()
+               if (node := extracted.point_to_node.get(probe.grid_pos)) in pins}
+        for comp in circuit.components.values():
+            if comp.kind == ComponentKind.NET_LABEL and (node := extracted.pin_to_node.get(f"{comp.ref}.P")) in pins:
+                out.setdefault(str(comp.params["label"]), pins[node])
+        return {**out, **{pin: pin for pin in sorted(pins.values())}}
+
+    def _refresh_debugger(self) -> None:
+        if self.debugger.isVisible():
+            self.debugger.source.set_controllers(self._firmware_files())
+            self.debugger.breakpoints.set_nets(self._net_names())
+
+    def _send_breakpoints(self) -> None:
+        if self.live.active:
+            self.live.client.set_breakpoints(*self.debugger.all_breakpoints())
+        elif any(self.debugger.all_breakpoints()) and not self._run_is_live():
+            self._set_hint("Breakpoints need the ngspice shared library; this installation runs without it.")
+
+    def _source_step(self, ref: str, kind: str) -> None:
+        if not self.live.active or self.sim_state != "paused":
+            self._set_hint("Pause the simulation, or let a breakpoint pause it, before stepping.")
+            return
+        self.live.client.source_step(ref, kind)
+        self.sim_state = "running"
+        self._update_actions()
+
+    def _on_halt(self, halt: dict) -> None:
+        """A breakpoint or a source step has paused the simulation."""
+        self.sim_state = "paused"
+        self._update_actions()
+        if halt["reason"] == "refused":
+            self._set_hint(halt["text"])
+            return
+        self.debugger.show()
+        self.debugger.raise_()
+        self.debugger.show_halt(halt)
+        if halt["reason"] == "net":
+            self._set_hint(f"Paused: {halt['text']}")
+        else:
+            state = self.debugger.source._states.get(halt["ref"], {})
+            self._set_hint(f"Paused: {halt['ref']} at {state.get('file', '')}:{state.get('line', 0)}")
+
     def _show_cores(self, cores: dict[str, dict]) -> None:
         notes = [f"{ref}: {text}" for ref, core in cores.items() for text in core["messages"]]
         if notes and notes[-1] != self._live_shown.get("note"):
             self._live_shown["note"] = notes[-1]
             self._set_hint(notes[-1])
+        states = {ref: core["source"] for ref, core in cores.items() if "source" in core}
+        if states:
+            self._live_shown["source"] = 1.0
+            self.debugger.source.set_controllers(self._firmware_files())
+            self.debugger.source.show_states(states)
+        elif self._live_shown.pop("source", None):
+            self.debugger.source.show_states({})
         if not self.debugger.isVisible():
             return
         selected = next((r for r in self.scene.selected_refs() if r in cores), next(iter(cores), None))

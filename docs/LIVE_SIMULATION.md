@@ -11,6 +11,8 @@
 - A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late.
 - Controller pins without a wire, a probe or another part are not solved. The window shows their level; a probe on such a pin starts a new analysis from the present state.
 
+- Breakpoints on source lines and on net conditions are evaluated in the worker, so they pause the simulation at the moment itself and not at the next frame. See [SOURCE_DEBUGGING.md](SOURCE_DEBUGGING.md).
+
 ## Pace
 
 The status bar shows simulated time per real time. *Real time* limits the speed to 1; slower settings and *Maximum speed* are in the toolbar. When the computer is too slow the simulation runs slower; its results do not change.

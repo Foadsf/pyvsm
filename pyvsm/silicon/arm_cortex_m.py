@@ -238,6 +238,10 @@ class CortexMCore:
         self.adc_inputs: dict[int, float] = {}
         self.vref = 3.3
         self.lockstep = False
+        # Debugger: `watch(pc)` is asked before every instruction; True ends `run_until` with `stopped`.
+        # The instruction at `skip` runs once without asking, so that a run leaves a breakpoint.
+        self.watch = None
+        self.skip, self.stopped = -1, False
         self.pin_events: list[tuple[int, str, int]] = []   # cycle, port, -
         self.regs = [0] * 16
         self._code: dict[int, tuple] = {}
@@ -846,8 +850,9 @@ class CortexMCore:
 
     def run_until(self, target: int) -> int:
         """Run to CPU cycle `target`; earlier only for lockstep. Returns the cycle reached."""
-        r, code, decode = self.regs, self._code, self._decode
-        while self.cycles < target:
+        r, code, decode, watch = self.regs, self._code, self._decode, self.watch
+        self.stopped = False
+        while self.cycles < target and not self.stopped:
             self._refresh()
             if self.pending and self._take_exception():
                 continue
@@ -860,6 +865,17 @@ class CortexMCore:
                     continue
             try:
                 while self.cycles < limit and not self._dirty:
+                    if watch is not None:
+                        pc = r[15]
+                        if pc == self.skip:
+                            self._execute()
+                            self.skip = -1
+                            if self.waiting:
+                                break
+                            continue
+                        if watch(pc):
+                            self.skip, self.stopped = pc, True
+                            break
                     if self.it:
                         self._execute()
                         continue
@@ -887,6 +903,15 @@ class CortexMCore:
         return self.cycles - start
 
     # ---------------------------------------------------------------- inspection
+    @property
+    def interrupt_depth(self) -> int:
+        return len(self.active)
+
+    def peek(self, addr: int, size: int) -> bytes | None:
+        """Memory contents without side effects; None outside of flash and RAM."""
+        mem, off = self._region(addr, size) if size > 0 else (None, 0)
+        return bytes(mem[off:off + size]) if mem is not None else None
+
     def pin_drive(self, port_name: str, bit: int) -> tuple[int | None, int]:
         """(level or None if not driven, pull: 1 up, -1 down, 0 none)."""
         port = self.gpio[port_name]

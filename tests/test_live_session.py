@@ -8,7 +8,7 @@ import pytest
 from avr_asm import assemble, intel_hex
 
 from pyvsm.engine.base import SimulationError
-from pyvsm.engine.ngspice_lib import LibNgspiceEngine
+from pyvsm.engine.ngspice_lib import LibNgspiceEngine, _only_the_time_step
 from pyvsm.live import LiveError, LiveSession
 from pyvsm.live import session as live_session
 from pyvsm.live.cores import LOW
@@ -293,3 +293,58 @@ def test_an_ordinary_analysis_works_after_a_live_one(tmp_path):
         assert np.all(np.diff(result.time_s) > 0) and len(result.time_s) < 1.2 * stop / step + 100
     with pytest.raises(SimulationError):        # a real failure is still one
         engine.run_transient("bad\nV1 1 0 1\nV2 1 0 2\n.end", 1e-5, 1e-3)
+
+
+@pytest.mark.parametrize("log,harmless", [
+    ("stderr doAnalyses: TRAN:  Timestep too small; time = 0.001, timestep = 0: cause unrecorded.", True),             # ngspice 46
+    ("stderr doAnalyses: TRAN:  Timestep too small; time = 0.001, timestep = -1.23799e-19: cause unrecorded.", True),  # ngspice 42
+    ("Error on line 3\nTimestep too small; time = 0.001, timestep = 0: cause unrecorded.", False),
+    ("run simulation(s) aborted", False)])
+def test_what_ngspice_says_at_the_end_of_a_complete_transient(log, harmless):
+    assert _only_the_time_step(log) is harmless
+
+
+# ------------------------------------------------------ net breakpoints and the ATmega328P
+CPU_START = 1e-5        # the controller starts after the first 1 % of the longest time step, see `_run_analog`
+
+
+def test_a_net_breakpoint_takes_the_avr_back_to_the_crossing(tmp_path):
+    # r20 counts for ever while PB1 charges the capacitor through 1.1 kOhm in all: 2.5 V after 76 us
+    program = [("SBI", 0x24, 1), ("SBI", 0x25, 1), "again:", ("INC", 20), ("RJMP", "again")]
+    with LiveSession(avr_circuit(tmp_path, program), tmp_path, only_connected=True) as s:
+        assert s.set_breakpoints([], [("C1.A", "above", 2.5, "cap")]) == []
+        s.advance(0.01)
+        cpu = s.cores["U1"].cpu
+        assert s.halt["reason"] == "net" and s.time - CPU_START == pytest.approx(4 / 16e6 + 1.1e3 * 100e-9 * math.log(2), rel=0.02)
+        assert cpu.cycles == pytest.approx((s.time - CPU_START) * 16e6, abs=4)     # it had run ahead to 1 ms
+        at, count = cpu.cycles, cpu.mem[20]
+        assert count == pytest.approx((at - 6) // 3 % 256, abs=1)
+        s.advance(0.0002)
+        assert s.halt is None and cpu.cycles == pytest.approx(at + 3200, abs=4)
+        assert (cpu.mem[20] - count) % 256 == pytest.approx(3200 // 3 % 256, abs=2)
+
+
+def test_an_avr_with_timers_goes_on_the_same_after_a_net_breakpoint(tmp_path):
+    results = []
+    for conditions in ([], [("C1.A", "above", 1.0, "")]):
+        with LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")]), tmp_path) as s:
+            s.set_breakpoints([], conditions)
+            halts = 0
+            while s.time < 0.001 - 1e-9:
+                s.advance(0.001 - s.time)
+                halts += s.halt is not None
+            cpu = s.cores["U1"].cpu
+            assert (halts > 0) == bool(conditions)
+            results.append((cpu.cycles, cpu.timers[1].read(cpu.cycles), cpu.pin_codes, node(s, "C1.A")))
+    (cycles, counter, pins, volts), (cycles2, counter2, pins2, volts2) = results
+    assert pins == pins2 and volts2 == pytest.approx(volts, abs=0.02)
+    assert cycles2 == pytest.approx(cycles, abs=4) and (counter2 - counter) == cycles2 - cycles
+
+
+def test_a_breakpoint_on_a_pin_without_a_wire(tmp_path):
+    program = [("SBI", 0x2A, 7), *[("NOP",)] * 50, ("SBI", 0x2B, 7), "end:", ("RJMP", "end")]
+    with LiveSession(avr_circuit(tmp_path, program), tmp_path, only_connected=True) as s:
+        assert s.ext.pin_to_node["U1.PD7"] not in s._wanted
+        s.set_breakpoints([], [("U1.PD7", "rising", 5, "")])
+        s.advance(0.001)
+        assert s.halt["reason"] == "net" and s.time - CPU_START == pytest.approx(54 / 16e6, abs=1e-7)

@@ -72,6 +72,11 @@ def find_library_path() -> str | None:
     return None
 
 
+def _only_the_time_step(log: str) -> bool:
+    """Whether the time step is all that ngspice complains about. Version 46 calls the last one 0, version 42 -1e-19."""
+    return len(re.findall("timestep too small", log, re.I)) == 1 and not re.search("fatal error|error on line", log, re.I)
+
+
 class LibNgspiceEngine(SimulationEngine):
     name = "libngspice"
     _lib: ctypes.CDLL | None = None
@@ -205,7 +210,7 @@ class LibNgspiceEngine(SimulationEngine):
             samples = 0
             if LibNgspiceEngine._has_step_callback and plot and plot != b"const":
                 samples = self._samples_to_the_end(lib, plot, deck)
-                if samples and "timestep = 0:" in log and not re.search("fatal error|error on line", log, re.I):
+                if samples and _only_the_time_step(log):
                     failed = False
             if not plot or plot == b"const" or failed:
                 raise SimulationError("ngspice analysis failed:\n" + log[-1500:])
