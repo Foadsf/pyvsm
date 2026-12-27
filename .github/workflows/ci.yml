@@ -39,7 +39,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
           python -m pip install --no-deps .
-          ruff check pyvsm tests scripts --select F,E9
+          ruff check pyvsm tests scripts --select E9,F63,F7,F82
+          ruff check scripts/build_monolith.py tests/test_monolith_portability.py --select F,E9
           QT_QPA_PLATFORM=offscreen pytest -q \
             --ignore=tests/test_waveform_models.py \
             -k "not test_every_static_part_emits_spice and not 555 and not test_timer_ and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
@@ -73,5 +74,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
           python -m pip install --no-deps .
-          ruff check pyvsm tests scripts --select F,E9
+          ruff check pyvsm tests scripts --select E9,F63,F7,F82
+          ruff check scripts/build_monolith.py tests/test_monolith_portability.py --select F,E9
           python -m pytest tests/test_model_and_io.py tests/test_netlist.py tests/test_engine.py tests/test_ui_smoke.py tests/test_monolith_portability.py -q
