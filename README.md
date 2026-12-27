@@ -1,4 +1,4 @@
-# PyVSM 0.2 - VSM circuit-simulation MVP
+# PyVSM - circuit simulation with real firmware
 
 This is the working application. The older `pyvsm.py`, `pyvsm_studio_ux.py` and `vsm_floss_backend.py` scripts remain historical demonstrations. Start the package, not those scripts.
 
@@ -10,14 +10,16 @@ Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) shi
 
 | OS | Architecture | Single-File Executable |
 |---|---|---|
-| Windows | `x64` (`amd64`) | `pyvsm-0.2.0-windows-x64.exe` |
-| Windows | `arm64` | `pyvsm-0.2.0-windows-arm64.exe` |
-| Linux | `x86_64` | `pyvsm-0.2.0-linux-x86_64` |
-| Linux | `aarch64` (`arm64`) | `pyvsm-0.2.0-linux-aarch64` |
-| macOS | `arm64` (Apple Silicon) | `pyvsm-0.2.0-macos-arm64` |
-| macOS | `x64` (Intel) | `pyvsm-0.2.0-macos-x64` |
+| Windows | `x64` (`amd64`) | `pyvsm-<version>-windows-x64.exe` |
+| Windows | `arm64` | `pyvsm-<version>-windows-arm64.exe` |
+| Linux | `x86_64` | `pyvsm-<version>-linux-x86_64` |
+| Linux | `aarch64` (`arm64`) | `pyvsm-<version>-linux-aarch64` |
+| macOS | `arm64` (Apple Silicon) | `pyvsm-<version>-macos-arm64` |
+| macOS | `x64` (Intel) | `pyvsm-<version>-macos-x64` |
 
 All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
+
+Not every release has all six files; the release page lists what was built.
 
 ## Run
 
@@ -32,12 +34,14 @@ python -m pyvsm
 
 ## What works
 
+- **Run (F12) is one continuous simulation** in its own process: change switches, values or wiring while it runs, and the status bar shows the pace relative to real time. The AT89C51, STM32F407 and MSP430G2553 run their firmware on built-in cores without any other software. See [docs/LIVE_SIMULATION.md](docs/LIVE_SIMULATION.md) for the measured speed and the limits, and [docs/COMPARISON.md](docs/COMPARISON.md) for an honest comparison with Proteus VSM.
+- Projects of several sheets that simulate as one circuit, joined by net labels and power rails.
 - Proteus-style workspace: light toolbars, pale dotted sheet, blue symbols, searchable DEVICES and overview, vertical modes and bottom Run/Pause/Step/Stop.
 - Place, move, rotate (`R`), mirror horizontal/vertical (`X`/`Y`), copy/paste/duplicate (`Ctrl+C`/`Ctrl+V`/`Ctrl+D`), zoom-to-area (`Z`), delete and wire components; undo/redo; pan/zoom; categorized **Pick Devices...** modal (`Ctrl+P`) with live symbol preview; human-readable JSON projects and SPICE export.
-- 47 schematic parts: resistors, capacitors, inductors, voltage & current sources (DC/SIN/PULSE), named net labels (`NET_LABEL`), power rails (`POWER_RAIL`), diodes (1N4148, 1N4733A Zener, 1N5819 Schottky), LED, switch, momentary pushbutton, potentiometer, NPN/PNP BJTs, NMOS/PMOS MOSFETs, op-amps, NE555/TLC555, XSPICE digital logic gates (`AND2`, `OR2`, `NAND2`, `NOR2`, `XOR2`, `NOT1`, `DFF`, `CD4518`, `SN7448`), 7-segment display, `DCLOCK`, 4-bit `PATTERN_GEN`, and 4 real MCUs.
+- 73 schematic parts, among them: resistors, capacitors, inductors, voltage & current sources (DC/SIN/PULSE), named net labels (`NET_LABEL`), power rails (`POWER_RAIL`), diodes (1N4148, 1N4733A Zener, 1N5819 Schottky), LED, switch, momentary pushbutton, potentiometer, NPN/PNP BJTs, NMOS/PMOS MOSFETs, op-amps, NE555/TLC555, XSPICE digital logic gates (`AND2`, `OR2`, `NAND2`, `NOR2`, `XOR2`, `NOT1`, `DFF`, `CD4518`, `SN7448`), 7-segment display, `DCLOCK`, 4-bit `PATTERN_GEN`, and 8 controllers.
 - Connectivity and electrical checks; real ngspice DC/transient/AC/DC-sweep/Noise results; voltage-colored wires, current-driven LEDs and probes; graph with primary/reference cursors and delta measurements.
-- Interactive switch/pushbutton/logic-state/potentiometer edits. Linear capacitor/inductor state is carried across slices; structural edits reset the run.
-- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action, plus **Simulate > Live Interactive MCU Mode** and a docked **VSM Debugger** (live CPU/pin monitor with change highlighting, Watch Window, and Intel HEX memory viewer/export). Demos contains ready-to-run firmware + LED circuits for the first three plus **Demos > CHC-102WR HMI Thermal Controller (ATmega328P)** and **Demos > CHA-102WR Status & I/O Controller (ATmega328P)**; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
+- Interactive switch/pushbutton/logic-state/potentiometer/keypad edits. Value edits keep all state; wiring edits go on from the present voltages and coil currents.
+- Editable PIC12F629, ATmega328P, PIC18F452 and PIC16F84A symbols with firmware Browse, clock, actual GPIO nets and the normal Run action, and a docked **VSM Debugger** (live CPU/pin monitor with change highlighting, Watch Window, and Intel HEX memory viewer/export). Demos contains ready-to-run firmware + LED circuits for the first three plus **Demos > CHC-102WR HMI Thermal Controller (ATmega328P)** and **Demos > CHA-102WR Status & I/O Controller (ATmega328P)**; the PIC16F84A runs an original LED blinker (`pyvsm/examples/pdf_mwes/pic16f84a_led/LED.asm`) with the timing of the PROTEUS-d.pdf exercise.
 - ATmega328P native `libsimavr` bridge supports analog ADC sampling (`ADC0..ADC5` coupled from live ngspice node voltages on `PC0..PC5`) and full-duplex UART0 (`USART0` byte RX/TX), so external programs can work with the running board (see **Boards for external programs**).
 - Four-channel virtual oscilloscope part (`OSCILLOSCOPE`, inputs A-D against ground): Run opens a DSO dock with V/div, position, DC/AC/GND/OFF coupling per channel, timebase, horizontal position, Auto Setup, edge triggering (source, rising/falling slope, level), X-Y Lissajous mode (A vs B), A+B / C+D math traces, interactive cursors, and Vpp/mean/frequency readouts of the captured nets.
 - Eight-channel virtual logic analyser part (`LOGIC_ANALYSER`, inputs D0-D7): digital waveform lanes with configurable threshold, edge trigger, automatic 8-bit hex bus decoding (`BUS[7:0]`), I2C / SPI / UART protocol decoders, interactive time/bus cursors, and CSV export.
@@ -45,13 +49,13 @@ python -m pyvsm
 - Active schematic instruments: differential DC voltmeter (`VOLTMETER`), DC ammeter (`AMMETER`), DC wattmeter (`WATTMETER`), interactive clickable 0/1 logic state input (`LOGIC_STATE`), and live 0/1 logic probe indicator (`LOGIC_PROBE`).
 - Multi-mode graph analysis (`GraphDock`): transient waveforms, Hann-windowed FFT magnitude spectrum (dB), real ngspice AC small-signal frequency sweep (`Simulate > AC Frequency Sweep (Bode)...`, decades/octaves/linear with magnitude dB and phase deg), DC transfer sweep (`Simulate > DC Transfer Sweep...`), spectral noise analysis (`Simulate > Spectral Noise Analysis...`), plus CSV data and PNG image export.
 - Workbench diagnostics: **Simulate > View Simulation Log...** (`Ctrl+L`, generated SPICE netlist, ERC/node map, and ngspice engine log), **Edit > Bill of Materials / Explorer...** (`Ctrl+B`, searchable component/net table with click-to-locate and CSV export), and toggleable schematic grid (`View > Show Grid`, `G`).
-- Capture timeline: after a batch capture, drag the timeline or press **Animate** to replay wire colours, LED glow and probe readouts on the schematic (real time for captures of 1 s or more).
+- Capture (`Shift+F10`) computes the time span of the toolbar in one batch. Afterwards, or while a live run is paused, drag the timeline or press **Animate** to replay wire colours, LED glow and probe readouts on the schematic (real time for captures of 1 s or more).
 - **Demos > PDF: ...** holds six circuits adapted from three tutorial PDFs (exp-6, PROTEUS-d, vsmtut; not included in this repository); see `docs/PDF_MWE_ADAPTATIONS.md` for what follows the source and what was chosen.
 - Firmware menu: PIC12F629 analog circuit transient workbench and AVR/PIC18 standalone firmware debugger workbench. These run real binaries; they describe their measured scope explicitly.
 
 Choose **Demos > PIC12F629 firmware + LED** (or either other target), then **Run / F12**. Double-click U1 to load another HEX. The bundled `pyvsm/mcu/examples` directory also contains inverted-firmware and input-low projects, with editable firmware sources. Edit a wire or firmware and Run again; the graph and LED come from the revised schematic. The separate MCU placeholder remains explicitly static.
 
-Captures support one real MCU per schematic. PIC12 executes in native XSPICE; AVR/PIC18 use persistent native CPUs and sampled GPIO feedback to ngspice, normally at 1 ms intervals. Shorter steps are available through the Python API and headless CLI. Pause and instruction Step are disabled during MCU captures. These GPIO circuits do not establish universal peripheral support or cycle-exact coupling.
+The PIC12F629 executes in native XSPICE and runs as a batch capture only, one per schematic. AVR and PIC18/PIC16 use persistent native CPUs and sampled GPIO feedback to ngspice, in captures normally at 1 ms intervals; shorter steps are available through the Python API and headless CLI. These GPIO circuits do not establish universal peripheral support or cycle-exact coupling.
 
 Headless example, in Windows PowerShell from this directory:
 
@@ -97,7 +101,7 @@ powershell -File scripts/accept.ps1
 
 This selects a writable local temporary directory and disables the analog test fallback. Native backends must be installed for full acceptance; individual reports distinguish unavailable dependencies from passing tests. Evidence is in `docs/ENGINE_AUDIT.md`, `docs/UI_ACCEPTANCE.md`, `docs/FIRMWARE_ACCEPTANCE.md`, `docs/MCU_BACKENDS.md` and `docs/FINAL_ACCEPTANCE.md`.
 
-Proteus tutorials informed the interaction and layout. Pixel-identical Proteus appearance, proprietary project import, universal MCU support, every nonlinear model's state across slices and physical hardware accuracy are not verified.
+Proteus tutorials informed the interaction and layout. Pixel-identical Proteus appearance, universal MCU support and physical hardware accuracy are not verified.
 
 ## License
 

@@ -23,6 +23,7 @@ class CircuitView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         self.setDragMode(QGraphicsView.RubberBandDrag)
+        self._follow = True             # keep the drawing fitted until the user zooms or pans
         self._panning = False
         self._pan_last = QPoint()
         self._zoom_area_mode = False
@@ -34,6 +35,7 @@ class CircuitView(QGraphicsView):
 
     def zoom(self, factor: float) -> None:
         current = self.transform().m11()
+        self._follow = False
         if 0.15 < current * factor < 6.0:
             self.scale(factor, factor)
             self.viewport_changed.emit()
@@ -45,6 +47,7 @@ class CircuitView(QGraphicsView):
         self.zoom(1 / self.ZOOM_STEP)
 
     def fit_all(self) -> None:
+        self._follow = True
         rect = self.scene().itemsBoundingRect()
         if rect.isNull():
             self.resetTransform()
@@ -57,6 +60,9 @@ class CircuitView(QGraphicsView):
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
+        if self._follow and self.isVisible() and self.scene().items():
+            self.fit_all()              # an instrument panel opened or the window changed
+            return
         self.viewport_changed.emit()
 
     def center_on_cursor(self) -> None:
@@ -81,7 +87,7 @@ class CircuitView(QGraphicsView):
             ev.accept()
             return
         if ev.button() == Qt.MiddleButton:
-            self._panning = True
+            self._panning, self._follow = True, False
             self._pan_last = ev.position().toPoint()
             self.setCursor(Qt.ClosedHandCursor)
             ev.accept()
@@ -111,6 +117,7 @@ class CircuitView(QGraphicsView):
             self._zoom_area_mode = False
             self.setCursor(Qt.ArrowCursor)
             if rect.width() > 8 and rect.height() > 8:
+                self._follow = False
                 scene_rect = self.mapToScene(rect).boundingRect()
                 self.fitInView(scene_rect, Qt.KeepAspectRatio)
                 self.viewport_changed.emit()

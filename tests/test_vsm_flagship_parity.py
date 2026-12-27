@@ -311,18 +311,25 @@ def test_wave5_multisheet_persistence_live_silicon_and_servo(qapp, tmp_path):
         assert win.sheet_header.text().startswith("SUB_SILICON")
         assert any(c.kind == K.PYBOARD for c in win.circuit.components.values())
 
-        # 2. Live built-in PyBoard co-sim stepping updates pins_mask, VirtualTerminal, DebuggerDock
-        win._step_builtin_silicon_cores(0.01)
-        pb_comp = next(c for c in win.circuit.components.values() if c.kind == K.PYBOARD)
-        assert pb_comp.params.get("pins_mask") == "5"
+        # 2. The PyBoard on the second sheet runs with the circuit: pins, terminal and debugger follow it
+        win.debugger.setVisible(True)
+        win.show()
+        win.step()
+        pb = next(c.ref for c in win.circuit.components.values() if c.kind == K.PYBOARD)
+        nodes, volts = win.coordinator.extracted.pin_to_node, win.coordinator.latest_node_voltages
+        assert volts[nodes[f"{pb}.D0"]] < 0.1               # no supply connected, so no high level
         assert "PB_OK" in win.terminal.output.toPlainText()
         assert win.debugger.reg_table.rowCount() >= 8
 
         # 3. Live built-in 8051 core populates CPU Registers + IRAM hex dump
         win.new_project()
-        win.circuit.add_component(K.AT89C51, (10, 10), params={"p1_latch": "170"})
-        win.circuit.add_component(K.GND, (4, 16))
-        win._step_builtin_silicon_cores(0.001)
+        cpu = win.circuit.components[win.circuit.add_component(K.AT89C51, (10, 10), params={"p1_latch": "170"})]
+        win.circuit.add_component(K.GND, cpu.pin_world("GND"))
+        win.circuit.add_component(K.POWER_RAIL, cpu.pin_world("VCC"), params={"drive_dc": True, "voltage": "5"})
+        win.debugger.show()
+        win.step()
+        nodes, volts = win.coordinator.extracted.pin_to_node, win.coordinator.latest_node_voltages
+        assert [volts[nodes[f"{cpu.ref}.P1_{k}"]] > 2.5 for k in range(6)] == [False, True] * 3
         assert win.debugger.reg_table.rowCount() >= 5
         assert "RAM/ROM snapshot:" in win.debugger.mem_info.text()
 

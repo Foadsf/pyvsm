@@ -6,6 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QComboBox, QDockWidget, QFormLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
+from .flow import scrollable
 from ..model import CircuitGraph, ComponentKind
 
 
@@ -71,7 +72,7 @@ class SignalGeneratorDock(QDockWidget):
         lay.addWidget(self.apply_btn)
         lay.addWidget(self.status)
         lay.addStretch(1)
-        self.setWidget(body)
+        self.setWidget(scrollable(body))
 
     def bind_circuit(self, circuit: CircuitGraph) -> None:
         self._circuit = circuit

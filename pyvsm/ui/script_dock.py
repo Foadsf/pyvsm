@@ -6,8 +6,10 @@ import contextlib
 import io
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
+from PySide6.QtWidgets import (QDockWidget, QFileDialog, QLabel, QPlainTextEdit,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
+
+from .flow import FlowLayout
 from PySide6.QtCore import Qt
 
 
@@ -49,7 +51,7 @@ class ScriptingConsoleDock(QDockWidget):
         self.clear_btn = QPushButton("Clear Output")
         self.clear_btn.clicked.connect(self.output.clear)
 
-        top = QHBoxLayout()
+        top = FlowLayout()
         top.addWidget(QLabel("Script:"))
         top.addStretch(1)
         top.addWidget(self.run_btn)

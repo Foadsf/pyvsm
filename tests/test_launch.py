@@ -35,7 +35,7 @@ def capture():
     assert QFontDatabase.families(), 'Entry point must load readable fonts'
     window.suppress_dialogs = True
     window.step()
-    assert window.coordinator.history_t, window.statusBar().currentMessage()
+    assert len(window.coordinator.history_t), window.statusBar().currentMessage()
     assert abs(window.coordinator.probe_voltage(window.circuit, 'P1') - 2.5) < 1e-3
     assert window.grab().save(IMAGE)
     print('ENTRY_POINT visible=1 engine=' + window.engine.name + ' components=4 fonts=' + str(len(QFontDatabase.families())))

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QHeaderVie
                                QPlainTextEdit, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from .flow import FlowLayout, scrollable
 from ..model import format_si
 
 _CHANGED_BG = QBrush(QColor("#fff3cd"))
@@ -114,7 +115,7 @@ class DebuggerDock(QDockWidget):
         self._memory: dict[int, int] = {}
 
         # Controls bar
-        ctrl = QHBoxLayout()
+        ctrl = FlowLayout()
         ctrl.setSpacing(4)
         self.step_1ms_btn = QPushButton("Step 1 ms")
         self.step_1ms_btn.setObjectName("dbgStep1ms")
@@ -222,8 +223,7 @@ class DebuggerDock(QDockWidget):
         lay.addLayout(ctrl)
         lay.addWidget(self.cpu_summary)
         lay.addWidget(self.tabs, 1)
-        self.setWidget(body)
-        self.setMinimumWidth(360)
+        self.setWidget(scrollable(body))
 
     def add_watch(self, expr: str) -> None:
         cleaned = expr.strip()

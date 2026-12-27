@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import bisect
+import json
 import sys
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, QTimer, Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QMainWindow, QMessageBox, QPushButton, QSlider, QStyle, QTabBar,
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider, QStyle, QTabBar,
                                QToolBar, QVBoxLayout, QWidget)
 
 from .. import __version__
 from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
                       run_monte_carlo, run_parametric_sweep, run_temperature_sweep)
+from ..engine.ngspice_lib import LibNgspiceEngine
+from ..live import live_support
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_project, parse_spice_value, save_project)
 from ..model.demos import DEMOS, INSTRUMENT_DEMOS
 from ..model.kicad_import import load_kicad_schematic
+from ..model.sheets import flatten, load_sheets, relative_firmware, sheet_view, unique_refs
 from ..netlist import NetlistCompiler
 from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
@@ -32,6 +36,7 @@ from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, KeyboardS
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
 from .inspector_dock import PropertyInspectorDock
+from .live_run import LiveRun
 from .logic_analyser import LogicAnalyserDock
 from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
 from .protocol_dock import ProtocolDebuggerDock
@@ -58,6 +63,25 @@ def install_instructions() -> str:
     return "Linux:\n  Debian/Ubuntu: sudo apt install ngspice libngspice0-dev\n  Fedora: sudo dnf install ngspice\n\n" + common
 
 
+MCU_EXAMPLES = Path(__file__).resolve().parents[1] / "mcu" / "examples"
+SPEEDS = (("1/1000 speed", 1e-3), ("1/100 speed", 1e-2), ("1/10 speed", 0.1), ("Real time", 1.0), ("10x speed", 10.0),
+          ("Maximum speed", 0.0))
+
+
+def lcd_screen(text: bytes) -> tuple[str, str]:
+    """Two lines of 16 characters: newline goes to the other line and clears it, form feed clears all."""
+    lines, row = ["", ""], 0
+    for char in text[-400:].decode("latin1"):
+        if char == "\f":
+            lines, row = ["", ""], 0
+        elif char == "\n":
+            row = 1 - row
+            lines[row] = ""
+        elif char.isprintable():
+            lines[row] += char
+    return lines[0][:16], lines[1][:16]
+
+
 class MainWindow(QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
@@ -65,7 +89,7 @@ class MainWindow(QMainWindow):
         self.resize(1400, 900)
         self.setStyleSheet(STYLE)
         self.circuit = circuit if circuit is not None else DEMOS["Voltage Divider"]()
-        self._saved_snapshot = self.circuit.to_dict()
+        self._saved_snapshot = None
         self.project_name = "Untitled" if circuit is not None else "Voltage Divider"
         self.engine = engine if engine is not None else best_engine()
         self.compiler = NetlistCompiler()
@@ -74,7 +98,16 @@ class MainWindow(QMainWindow):
         self.sim_state = "stopped"          # stopped | running | paused
         self.suppress_dialogs = False       # tests set this to avoid modal boxes
         self._capture_worker = None
-        self._live_mcu = None
+        self.live = LiveRun(self)
+        self.live.updated.connect(self._on_live_frames)
+        self.live.failed.connect(self._on_live_error)
+        self.live.message.connect(self._set_hint)
+        self._revealed: set = set()         # instruments this run has already brought to the front
+        self._live_shown: dict[str, float] = {}
+        self._lcd_text: dict[str, bytearray] = {}
+        self._view_cache = (None, None, None)
+        self._opened_scripts: set[str] = set()      # of a file, not written in this session
+        self._trusted_scripts: set[str] = set()
         self._close_after_capture = False
         self.last_capture = None
 
@@ -86,6 +119,9 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self._sheets: list[tuple[str, dict]] = [("ROOT SHEET 1", self.circuit.to_dict())]
         self._active_sheet_idx = 0
+        self._histories: dict[int, tuple[list, list]] = {}      # undo and redo steps per sheet
+        self._flat: tuple = (None, None)
+        self._switching = False
         sheet_bar = QHBoxLayout()
         sheet_bar.setContentsMargins(2, 2, 4, 2)
         sheet_bar.setSpacing(4)
@@ -95,11 +131,16 @@ class MainWindow(QMainWindow):
         self.sheet_tabs.setUsesScrollButtons(False)
         self.sheet_tabs.addTab("ROOT SHEET 1")
         self.sheet_tabs.currentChanged.connect(self._switch_sheet)
+        self.sheet_tabs.tabBarDoubleClicked.connect(self.rename_sheet)
+        self.sheet_tabs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sheet_tabs.customContextMenuRequested.connect(self._sheet_menu)
+        self.sheet_tabs.setToolTip("Double-click renames a sheet, right-click removes it")
         self.add_sheet_btn = QPushButton("+ Sheet")
         self.add_sheet_btn.setObjectName("addSheetBtn")
         self.add_sheet_btn.clicked.connect(lambda: self.add_sheet())
         self.sheet_header = QLabel("ROOT SHEET 1    /    Voltage Divider")
         self.sheet_header.setObjectName("SheetHeader")
+        self.sheet_header.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         sheet_bar.addWidget(self.sheet_tabs)
         sheet_bar.addWidget(self.add_sheet_btn)
         sheet_bar.addWidget(self.sheet_header, 1)
@@ -163,8 +204,8 @@ class MainWindow(QMainWindow):
         self.graph.temp_sweep_requested.connect(self.run_temperature_sweep_dialog)
         self.graph.tf_requested.connect(self.run_transfer_function_dialog)
         self.terminal.tx_submitted.connect(self._on_terminal_tx)
-        self.debugger.step_requested.connect(self._step_live_mcu_dt)
-        self.debugger.reset_requested.connect(self._reset_live_mcu)
+        self.debugger.step_requested.connect(self._debugger_step)
+        self.debugger.reset_requested.connect(self._debugger_reset)
         self.siggen.bind_circuit(self.circuit)
         self.palette.kind_selected.connect(self._on_palette)
         self.scene.status_message.connect(self._set_hint)
@@ -183,6 +224,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.cursor_label)
         self.statusBar().addPermanentWidget(self.engine_label)
         self.statusBar().addPermanentWidget(self.sim_label)
+        self._mark_saved()
         self._build_actions()
         self._sync_capture_controls()
         self.view.cursor_moved.connect(self._cursor_metrics)
@@ -191,9 +233,10 @@ class MainWindow(QMainWindow):
         self.circuit.add_listener(self._on_circuit_changed)
         self._update_actions()
         self._update_title()
-        self.resizeDocks([self.palette], [230], Qt.Horizontal)
-        self.resizeDocks([self.graph], [245], Qt.Vertical)
-        QTimer.singleShot(0, self.view.fit_all)
+        self._arranged = False
+        # Until they were tabbed and hidden, all panels were stacked and stretched the window to their sum.
+        self.layout().activate()
+        self.resize(1400, 900)
         self._set_hint("Ready. F12 runs; select a device to place; click a pin to wire.")
 
     # --------------------------------------------------------------- actions
@@ -241,6 +284,9 @@ class MainWindow(QMainWindow):
         self.act_play = self._act("Run", self.play, "F12")
         self.act_pause = self._act("Pause", self.pause, "Shift+F12")
         self.act_step = self._act("Step", self.step, "F10")
+        self.act_capture = self._act("Capture", self.capture, "Shift+F10")
+        self.act_capture.setToolTip("Compute the given time span as one batch, then replay it (Shift+F10)")
+        self.act_capture.setIcon(self.style().standardIcon(QStyle.SP_DialogSaveButton))
         self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
         self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
         self.act_export_erc = self._act("Export ERC Report (.erc)...", self.export_erc_dialog)
@@ -252,7 +298,6 @@ class MainWindow(QMainWindow):
         self.act_param_sweep = self._act("Parametric Sweep...", self.run_parametric_sweep_dialog)
         self.act_monte_carlo = self._act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
         self.act_temp_sweep = self._act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
-        self.act_live_mcu = self._act("Live Interactive MCU Mode", self._on_live_mcu_toggled, None, True)
         self.act_sim_log = self._act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
         self.act_bom = self._act("Bill of Materials / Explorer...", self.show_bom_explorer, "Ctrl+B")
         self.act_grid = self._act("Show Grid", self.scene.set_show_grid, "G", True)
@@ -322,7 +367,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.script_console.toggleViewAction())
         m = mb.addMenu("&Simulate")
         for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
-                  self.act_live_mcu, None, self.act_dc_op, self.act_tf, self.act_ac_sweep, self.act_dc_sweep,
+                  self.act_capture, None, self.act_dc_op, self.act_tf, self.act_ac_sweep, self.act_dc_sweep,
                   self.act_noise, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep,
                   None, self.act_check, self.act_export_erc, self.act_sim_log):
             m.addSeparator() if a is None else m.addAction(a)
@@ -388,8 +433,17 @@ class MainWindow(QMainWindow):
         simulation.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         for a in (self.act_play, self.act_pause, self.act_step, self.act_stop):
             simulation.addAction(a)
+        self.speed_box = QComboBox()
+        self.speed_box.setObjectName("simulationSpeed")
+        self.speed_box.setAccessibleName("Simulation speed")
+        self.speed_box.setToolTip("Simulated time per second of real time")
+        for text, factor in SPEEDS:
+            self.speed_box.addItem(text, factor)
+        self.speed_box.setCurrentIndex([factor for _text, factor in SPEEDS].index(1.0))
+        self.speed_box.currentIndexChanged.connect(lambda _i: self.live.set_speed(self.speed_box.currentData()))
+        simulation.addWidget(self.speed_box)
         simulation.addSeparator()
-        simulation.addWidget(QLabel("Capture:"))
+        simulation.addAction(self.act_capture)
         self.capture_duration = QDoubleSpinBox()
         self.capture_duration.setObjectName("captureDurationMs")
         self.capture_duration.setRange(.001, 60000)
@@ -440,21 +494,13 @@ class MainWindow(QMainWindow):
     def _has_real_mcu(self) -> bool:
         return any(component.kind in MCU_KINDS for component in self.circuit.components.values())
 
+    def _run_is_live(self) -> bool:
+        """Run (F12) is a continuous simulation, except without libngspice or with a batch-only part."""
+        return isinstance(self.engine, LibNgspiceEngine) and not live_support(self.project_circuit())
+
     def _has_batch_capture(self):
         from ..engine.capture import requires_full_transient
-        if self._has_live_mcu_target():
-            return False
-        return self._has_real_mcu() or requires_full_transient(self.circuit)
-
-    def _has_live_mcu_target(self) -> bool:
-        if not self.act_live_mcu.isChecked():
-            return False
-        mcus = [c for c in self.circuit.components.values() if c.kind in MCU_KINDS]
-        return len(mcus) == 1 and mcus[0].kind != ComponentKind.PIC12F629
-
-    def _on_live_mcu_toggled(self, _checked: bool) -> None:
-        self.stop()
-        self._update_actions()
+        return not self._run_is_live() and (self._has_real_mcu() or requires_full_transient(self.circuit))
 
     def _capture_label(self):
         return "MCU transient capture" if self._has_real_mcu() else "Transient capture"
@@ -467,7 +513,7 @@ class MainWindow(QMainWindow):
             widget.blockSignals(False)
 
     def _capture_options_changed(self):
-        if self._has_batch_capture() and self._capture_worker is None:
+        if self._capture_worker is None:
             self.circuit.set_simulation(duration_s=self.capture_duration.value() / 1000,
                                          max_step_s=self.capture_step.value() / 1e6)
 
@@ -476,10 +522,11 @@ class MainWindow(QMainWindow):
         self.act_undo.setEnabled(self.circuit.can_undo and not busy)
         self.act_redo.setEnabled(self.circuit.can_redo and not busy)
         self.act_play.setEnabled(self.sim_state != "running" and not busy)
-        self.act_pause.setEnabled(self.sim_state == "running" and not self._has_batch_capture())
+        self.act_pause.setEnabled(self.sim_state == "running" and not busy)
         self.act_step.setEnabled(not self._has_batch_capture() and not busy)
-        self.act_step.setToolTip("Run a full native transient capture with Run (F12)" if self._has_batch_capture()
-                                 else "Advance one analog simulation slice")
+        self.act_step.setToolTip("This circuit runs as a batch capture only" if self._has_batch_capture()
+                                 else "Advance the simulation by 1 ms")
+        self.act_capture.setEnabled(not busy)
         self.act_stop.setEnabled(self.sim_state != "stopped" or busy)
         for action in (self.act_new, self.act_open, self.act_rotate, self.act_delete, self.act_export,
                        self.act_pic_firmware, self.act_mcu_backends, *self.mode_actions):
@@ -491,8 +538,6 @@ class MainWindow(QMainWindow):
         self.capture_step.setEnabled(not busy)
         self.act_current_probe.setEnabled(not busy)
         self.act_differential_probe.setEnabled(not busy)
-        if self._has_real_mcu() and not self.graph._traces:
-            self.graph.capture_status.setText("MCU transient capture - Run (F12); Stop cancels the batch")
 
     def _update_engine_label(self) -> None:
         self.engine_label.setText(f"engine: {self.engine.name}" if self.engine else "engine: none (edit-only)")
@@ -604,7 +649,6 @@ class MainWindow(QMainWindow):
             dlg.exec()
 
     def add_sheet(self, name: str | None = None) -> int:
-        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
         title = name or f"SHEET {len(self._sheets) + 1}"
         self._sheets.append((title, CircuitGraph().to_dict()))
         idx = self.sheet_tabs.addTab(title)
@@ -612,18 +656,76 @@ class MainWindow(QMainWindow):
         return idx
 
     def _switch_sheet(self, index: int) -> None:
+        """Show another sheet. All sheets belong to one circuit, so a running simulation goes on."""
         if not 0 <= index < len(self._sheets) or index == self._active_sheet_idx:
             return
-        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
+        self._project_sheets()
+        # Results of a run that knew all sheets can be shown on any of them.
+        whole, shown, _view = self._view_cache
+        keep = shown is not None and shown[1] == len(self._sheets) and self.sim_state != "stopped"
+        self._histories[self._active_sheet_idx] = (self.circuit._undo, self.circuit._redo)
         self._active_sheet_idx = index
         sname, snap = self._sheets[index]
-        self.stop()
         self.circuit.load_dict(snap)
-        self.circuit.clear_history()
+        self.circuit._undo, self.circuit._redo = self._histories.get(index, ([], []))
+        self._reserve_refs()
+        if not self.live.active and not keep:
+            self.stop()
+        self._switching = True
         self.circuit._notify()
-        self._update_title()
+        self._switching = False
+        co = self.coordinator
+        if keep:
+            co.extracted = self._sheet_view(whole)
+            self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         self.view.fit_all()
-        self._set_hint(f"Switched to {sname}")
+        self._set_hint(f"Switched to {sname}. Net labels and power rails connect the sheets by name.")
+
+    def _reserve_refs(self) -> None:
+        self.circuit.reserved_refs = {c["ref"] for k, (_name, sheet) in enumerate(self._sheets)
+                                      if k != self._active_sheet_idx for c in sheet.get("components", [])}
+
+    def rename_sheet(self, index: int, name: str | None = None) -> None:
+        if not 0 <= index < len(self._sheets):
+            return
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Rename sheet", "Sheet name:", text=self._sheets[index][0])
+            if not ok:
+                return
+        if name.strip():
+            self._sheets[index] = (name.strip(), self._sheets[index][1])
+            self.sheet_tabs.setTabText(index, name.strip())
+            self._update_title()
+
+    def remove_sheet(self, index: int) -> None:
+        if len(self._sheets) < 2 or not 0 <= index < len(self._sheets):
+            return
+        name = self._sheets[index][0]
+        if self._project_sheets()[index][1].get("components") and not self.suppress_dialogs and QMessageBox.question(
+                self, "Remove sheet", f"Remove {name} with all its parts? This cannot be undone.") != QMessageBox.Yes:
+            return
+        self.stop()
+        if index == self._active_sheet_idx:
+            self.sheet_tabs.setCurrentIndex(index - 1 if index else 1)
+        self._sheets.pop(index)
+        self._histories = {}
+        self._active_sheet_idx -= self._active_sheet_idx > index
+        self.sheet_tabs.blockSignals(True)
+        self.sheet_tabs.removeTab(index)
+        self.sheet_tabs.setCurrentIndex(self._active_sheet_idx)
+        self.sheet_tabs.blockSignals(False)
+        self._reserve_refs()
+        self._update_title()
+        self._update_actions()
+
+    def _sheet_menu(self, pos) -> None:
+        index = self.sheet_tabs.tabAt(pos)
+        if index < 0:
+            return
+        menu = QMenu(self)
+        menu.addAction("Rename...", lambda: self.rename_sheet(index))
+        menu.addAction("Remove", lambda: self.remove_sheet(index)).setEnabled(len(self._sheets) > 1)
+        menu.exec(self.sheet_tabs.mapToGlobal(pos))
 
     def show_shortcuts_dialog(self) -> None:
         dlg = KeyboardShortcutsDialog(self.actions(), self)
@@ -657,7 +759,13 @@ class MainWindow(QMainWindow):
 
     @property
     def is_dirty(self) -> bool:
-        return self.circuit.to_dict() != self._saved_snapshot
+        return self._project_state() != self._saved_snapshot
+
+    def _project_state(self):
+        return list(self._project_sheets()), self.project_notes
+
+    def _mark_saved(self) -> None:
+        self._saved_snapshot = self._project_state()
 
     def _update_title(self) -> None:
         self.setWindowTitle(f"{'* ' if self.is_dirty else ''}{self.project_name} - PyVSM {__version__}")
@@ -673,6 +781,22 @@ class MainWindow(QMainWindow):
             return self.save_dialog()
         return answer == QMessageBox.Discard
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._arranged:
+            self._arranged = True
+            QTimer.singleShot(0, self._arrange)
+
+    def _arrange(self) -> None:
+        screen = self.screen()
+        if screen is not None and self.isWindow() and not self.isMaximized():
+            room = screen.availableGeometry()
+            if room.width() >= 1000 and (self.width() > room.width() or self.height() > room.height()):
+                self.resize(min(self.width(), room.width() - 20), min(self.height(), room.height() - 50))
+        self.resizeDocks([self.palette], [230], Qt.Horizontal)
+        self.resizeDocks([self.graph], [min(245, self.height() // 3)], Qt.Vertical)
+        self.view.fit_all()
+
     def closeEvent(self, event) -> None:
         if self._capture_worker is not None:
             self._close_after_capture = True
@@ -686,48 +810,52 @@ class MainWindow(QMainWindow):
             event.ignore()
 
     # ------------------------------------------------------------------ files
-    def new_project(self) -> None:
-        if self._capture_worker is not None:
-            return
-        if not self._confirm_discard():
-            return
+    def _adopt(self, sheets: list[tuple[str, dict]], name: str, path: Path | None = None, notes: str = "") -> None:
+        """Replace the project. Everything that opens something ends here."""
         self.stop()
         self.select_mode()
-        self.circuit.clear()
-        self._reset_sheets(self.circuit.to_dict())
-        self.project_notes = ""
-        self.project_path = None
-        self.project_name = "Untitled"
-        self._saved_snapshot = self.circuit.to_dict()
+        sheets, renamed = unique_refs(sheets)
+        self._sheets, self._active_sheet_idx = list(sheets), 0
+        self._histories, self._view_cache = {}, (None, None, None)
+        self.sheet_tabs.blockSignals(True)
+        while self.sheet_tabs.count():
+            self.sheet_tabs.removeTab(0)
+        for title, _snap in self._sheets:
+            self.sheet_tabs.addTab(title)
+        self.sheet_tabs.setCurrentIndex(0)
+        self.sheet_tabs.blockSignals(False)
+        self.project_notes, self.project_path, self.project_name = notes, path, name
+        self.circuit.load_dict(self._sheets[0][1])
+        self.circuit.clear_history()
+        self._reserve_refs()
+        self._mark_saved()
+        self.circuit._notify()
         self._update_title()
         self.view.fit_all()
         self._sync_capture_controls()
+        if renamed:
+            self._saved_snapshot = None         # the file on disk still has the old references
+            self._update_title()
+            changes = ", ".join(f"{old} -> {new}" for names in renamed.values() for old, new in names.items())
+            self._set_hint(f"References used on several sheets were renumbered: {changes}")
+
+    def _may_replace(self) -> bool:
+        return self._capture_worker is None and self._confirm_discard()
+
+    def new_project(self) -> None:
+        if self._may_replace():
+            self._adopt([("ROOT SHEET 1", CircuitGraph().to_dict())], "Untitled")
 
     def load_demo(self, name: str) -> None:
-        if self._capture_worker is not None:
-            return
-        if not self._confirm_discard():
-            return
-        self.stop()
-        self.select_mode()
-        demo = (DEMOS.get(name) or INSTRUMENT_DEMOS[name])()
-        self._reset_sheets(demo.to_dict())
-        self.circuit.load_dict(demo.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = None
-        self.project_name = name
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._clear_plots()
-        self._sync_capture_controls()
+        if self._may_replace():
+            demo = (DEMOS.get(name) or INSTRUMENT_DEMOS[name])()
+            self._adopt([("ROOT SHEET 1", demo.to_dict())], name)
 
     def open_project(self, path: str | Path) -> None:
         if self._capture_worker is not None:
             return
         p = Path(path)
-        ext = p.suffix.lower()
+        ext, notes = p.suffix.lower(), ""
         if ext == ".kicad_sch":
             self.import_kicad_schematic(p)
             return
@@ -736,129 +864,38 @@ class MainWindow(QMainWindow):
                 from ..pdsprj.importer import load_pdsprj_to_circuit
             except ImportError as exc:
                 raise ValueError("pyvsm.pdsprj importer is not installed") from exc
-            loaded = load_pdsprj_to_circuit(p)
+            sheets = [("ROOT SHEET 1", load_pdsprj_to_circuit(p).to_dict())]
         else:
-            loaded = load_project(p)
+            load_project(p)                     # checks the schema
+            sheets = load_sheets(p)
+            notes = str(json.loads(p.read_text(encoding="utf-8")).get("project_notes", ""))
         if not self._confirm_discard():
             return
-        self.stop()
-        self.select_mode()
-        self._reset_sheets(loaded.to_dict(), p if ext == ".json" else None)
-        self.circuit.load_dict(loaded.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = p if ext == ".json" else None
-        self.project_name = p.name
+        self._adopt(sheets, p.name, p if ext == ".json" else None, notes)
+        self._opened_scripts = {str(c["params"].get("script", "")) for _name, sheet in sheets
+                                for c in sheet["components"] if c["kind"] == ComponentKind.PYBOARD.value}
         self._record_recent_project(p)
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._sync_capture_controls()
 
-    def _reset_sheets(self, root_dict: dict, json_path: Path | None = None) -> None:
-        import json
-        sheets = [("ROOT SHEET 1", root_dict)]
-        notes = ""
-        if json_path is not None and json_path.is_file():
-            try:
-                raw = json.loads(json_path.read_text(encoding="utf-8"))
-                extra = raw.get("sheets")
-                if isinstance(extra, list) and extra:
-                    sheets = [(str(s["name"]), dict(s["circuit"])) for s in extra if "name" in s and "circuit" in s]
-                notes = str(raw.get("project_notes", ""))
-            except Exception:
-                pass
-        self.project_notes = notes
-        self._sheets = sheets or [("ROOT SHEET 1", root_dict)]
-        self._active_sheet_idx = 0
-        self.sheet_tabs.blockSignals(True)
-        while self.sheet_tabs.count():
-            self.sheet_tabs.removeTab(0)
-        for name, _snap in self._sheets:
-            self.sheet_tabs.addTab(name)
-        self.sheet_tabs.setCurrentIndex(0)
-        self.sheet_tabs.blockSignals(False)
+    def _load_example(self, path: Path, name: str) -> None:
+        """Open a bundled project as a new one: Save asks for a place instead of changing the example."""
+        if self._may_replace():
+            self._adopt(load_sheets(path), name)
 
     def load_mcu_demo(self, kind) -> None:
-        if self._capture_worker is not None or not self._confirm_discard():
-            return
-        path = Path(__file__).resolve().parents[1] / "mcu" / "examples" / kind.value / "high.json"
-        loaded = load_project(path)
-        self.stop()
-        self.select_mode()
-        self.circuit.load_dict(loaded.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = None
-        self.project_name = f"{kind.value} firmware + LED"
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._sync_capture_controls()
+        self._load_example(MCU_EXAMPLES / kind.value / "high.json", f"{kind.value} firmware + LED")
 
     def load_chc102_demo(self) -> None:
-        if self._capture_worker is not None or not self._confirm_discard():
-            return
-        path = (
-            Path(__file__).resolve().parents[1]
-            / "mcu"
-            / "examples"
-            / "ATMEGA328P"
-            / "chc102_hmi"
-            / "chc102_hmi_plant.json"
-        )
-        loaded = load_project(path)
-        self.stop()
-        self.select_mode()
-        self.circuit.load_dict(loaded.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = path
-        self.project_name = "CHC-102WR HMI Thermal Controller"
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._sync_capture_controls()
+        self._load_example(MCU_EXAMPLES / "ATMEGA328P" / "chc102_hmi" / "chc102_hmi_plant.json",
+                           "CHC-102WR HMI Thermal Controller")
 
     def load_cha102_demo(self) -> None:
-        if self._capture_worker is not None or not self._confirm_discard():
-            return
-        path = (
-            Path(__file__).resolve().parents[1]
-            / "mcu"
-            / "examples"
-            / "ATMEGA328P"
-            / "cha102_hmi"
-            / "cha102_hmi_plant.json"
-        )
-        loaded = load_project(path)
-        self.stop()
-        self.select_mode()
-        self.circuit.load_dict(loaded.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = path
-        self.project_name = "CHA-102WR Status & I/O Controller"
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._sync_capture_controls()
+        self._load_example(MCU_EXAMPLES / "ATMEGA328P" / "cha102_hmi" / "cha102_hmi_plant.json",
+                           "CHA-102WR Status & I/O Controller")
 
     def load_pdf_mwe(self, name):
-        if self._capture_worker is not None or not self._confirm_discard():
-            return
-        from ..model.pdf_mwes import PDF_MWES
-        self.stop()
-        self.select_mode()
-        self.circuit.load_dict(PDF_MWES[name]().to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = None
-        self.project_name = name
-        self._saved_snapshot = self.circuit.to_dict()
-        self._sync_capture_controls()
-        self._update_title()
-        self.view.fit_all()
+        if self._may_replace():
+            from ..model.pdf_mwes import PDF_MWES
+            self._adopt([("ROOT SHEET 1", PDF_MWES[name]().to_dict())], name)
 
     def add_current_probe_dialog(self):
         eligible = [c.ref for c in self.circuit.components.values() if c.kind in
@@ -893,29 +930,29 @@ class MainWindow(QMainWindow):
                 self._set_hint(str(exc))
 
     def save_project(self, path: str | Path) -> None:
-        import json
-        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
-        root_circuit = CircuitGraph()
-        root_circuit.load_dict(self._sheets[0][1])
-        save_project(root_circuit, path)
-        if len(self._sheets) > 1 or self.project_notes:
-            p = Path(path)
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if len(self._sheets) > 1:
-                data["sheets"] = [{"name": name, "circuit": snap} for name, snap in self._sheets]
+        path = Path(path)
+        sheets = self._project_sheets()
+        root = CircuitGraph()
+        root.load_dict(sheets[0][1])
+        save_project(root, path)
+        if len(sheets) > 1 or self.project_notes:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if len(sheets) > 1:
+                directory = path.resolve().parent
+                data["sheets"] = [{"name": name, "circuit": relative_firmware(snap, directory)} for name, snap in sheets]
             if self.project_notes:
                 data["project_notes"] = self.project_notes
-            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        self.project_path = Path(path)
-        self.project_name = self.project_path.name
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self.project_path = path
+        self.project_name = path.name
         self._record_recent_project(path)
-        self._saved_snapshot = self.circuit.to_dict()
+        self._mark_saved()
         self._update_title()
         self.statusBar().showMessage(f"Saved {path}", 4000)
 
     def export_spice(self, path: str | Path) -> None:
-        ext = self.compiler.extract(self.circuit)
-        Path(path).write_text(self.compiler.to_spice(self.circuit, ext, ".op"), encoding="utf-8")
+        ext = self.compiler.extract(self.project_circuit())
+        Path(path).write_text(self.compiler.to_spice(self.project_circuit(), ext, ".op"), encoding="utf-8")
         self.statusBar().showMessage(f"Exported {path}", 4000)
 
     def open_dialog(self) -> None:
@@ -966,19 +1003,8 @@ class MainWindow(QMainWindow):
         if self._capture_worker is not None:
             return
         loaded = load_kicad_schematic(path)
-        if not self._confirm_discard():
-            return
-        self.stop()
-        self.select_mode()
-        self.circuit.load_dict(loaded.to_dict())
-        self.circuit.clear_history()
-        self.circuit._notify()
-        self.project_path = None
-        self.project_name = Path(path).name
-        self._saved_snapshot = self.circuit.to_dict()
-        self._update_title()
-        self.view.fit_all()
-        self._sync_capture_controls()
+        if self._confirm_discard():
+            self._adopt([("ROOT SHEET 1", loaded.to_dict())], Path(path).name)
 
     def import_kicad_dialog(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Import KiCad Schematic", "", "KiCad Schematic (*.kicad_sch)")
@@ -1000,6 +1026,8 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._update_title()
         self.siggen.bind_circuit(self.circuit)
+        if self._switching:
+            return                              # another view of the same circuit
         if self.last_capture is not None:
             self.last_capture = None
             self.scene.clear_results()
@@ -1008,6 +1036,9 @@ class MainWindow(QMainWindow):
                 self.coordinator.reset()
             self._update_engine_label()
             self.sim_label.setText("Edited - Run to capture again")
+        if self.live.active:
+            self.live.client.update(self.project_circuit())     # the simulation goes on with the new circuit
+            return
         if (not self._has_batch_capture() and self.sim_state != "stopped"
                 and self.circuit.last_change == "structure"):
             self.scene.clear_results()
@@ -1015,14 +1046,14 @@ class MainWindow(QMainWindow):
             self.sim_label.setText("Edited - next step recompiles")
 
     # ------------------------------------------------------------ diagnostics
-    def show_erc(self) -> bool:
-        """Returns True when the circuit has no blocking errors."""
-        ext = self.compiler.extract(self.circuit)
+    def show_erc(self, errors_only: bool = False) -> bool:
+        """Returns True when the circuit has no blocking errors. Run asks only about those."""
+        ext = self.compiler.extract(self.project_circuit())
         if not ext.diagnostics:
             self.statusBar().showMessage("ERC: no problems found", 4000)
             return True
         text = "\n".join(f"[{d.severity.upper()}] {d.message}" for d in ext.diagnostics)
-        if not self.suppress_dialogs:
+        if not self.suppress_dialogs and (ext.has_errors or not errors_only):
             QMessageBox.warning(self, "Circuit check", text)
         self.statusBar().showMessage(text.splitlines()[0], 6000)
         return not ext.has_errors
@@ -1034,7 +1065,7 @@ class MainWindow(QMainWindow):
                                     + install_instructions())
 
     def show_simulation_log(self) -> None:
-        ext = self.compiler.extract(self.circuit)
+        ext = self.compiler.extract(self.project_circuit())
         erc_lines = [f"[{d.severity.upper()}] {d.code}: {d.message}" for d in ext.diagnostics]
         if not erc_lines:
             erc_lines.append("ERC: no problems found.")
@@ -1045,7 +1076,7 @@ class MainWindow(QMainWindow):
         deck = self.coordinator.last_deck if self.coordinator else ""
         if not deck:
             try:
-                deck = self.compiler.to_spice(self.circuit, ext)
+                deck = self.compiler.to_spice(self.project_circuit(), ext)
             except Exception as exc:
                 deck = f"(Could not generate static SPICE deck: {exc})"
         log = self.coordinator.last_log if self.coordinator else ""
@@ -1054,8 +1085,8 @@ class MainWindow(QMainWindow):
             dlg.exec()
 
     def show_bom_explorer(self) -> None:
-        ext = self.compiler.extract(self.circuit)
-        dlg = BomExplorerDialog(self.circuit, ext, self)
+        ext = self.compiler.extract(self.project_circuit())
+        dlg = BomExplorerDialog(self.project_circuit(), ext, self)
         dlg.component_selected.connect(self._locate_component)
         if not self.suppress_dialogs:
             dlg.exec()
@@ -1072,9 +1103,9 @@ class MainWindow(QMainWindow):
 
     def export_erc_report(self, path: str | Path) -> Path:
         from ..model.engineering_tools import format_erc_report
-        ext = self.compiler.extract(self.circuit)
+        ext = self.compiler.extract(self.project_circuit())
         out = Path(path)
-        out.write_text(format_erc_report(self.circuit, ext, self.project_name), encoding="utf-8")
+        out.write_text(format_erc_report(self.project_circuit(), ext, self.project_name), encoding="utf-8")
         return out
 
     def export_erc_dialog(self) -> None:
@@ -1087,7 +1118,7 @@ class MainWindow(QMainWindow):
     def compare_with_project(self, other_path: str | Path):
         from ..model.engineering_tools import diff_circuits
         other = load_project(other_path)
-        return diff_circuits(other, self.circuit, str(Path(other_path).name), self.project_name)
+        return diff_circuits(other, self.project_circuit(), str(Path(other_path).name), self.project_name)
 
     def compare_project_dialog(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(self, "Compare Current Schematic With Project", "",
@@ -1110,7 +1141,7 @@ class MainWindow(QMainWindow):
         from ..engine import run_transfer_function as _run_tf
         if self.engine is None:
             raise SimulationError("No ngspice engine available for Transfer Function (.tf)")
-        tf = _run_tf(self.engine, self.circuit, output_node=output_node, input_source=input_source)
+        tf = _run_tf(self.engine, self.project_circuit(), output_node=output_node, input_source=input_source)
         msg = (f"TF ({tf.output_node}/{tf.input_source}): Gain={tf.dc_gain:.4g} | "
                f"Rin={format_si(tf.input_resistance_ohm, 'ohm')} | "
                f"Rout={format_si(tf.output_resistance_ohm, 'ohm')} | Vout={tf.operating_vout:.4g} V")
@@ -1154,7 +1185,8 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.coordinator is not None
-        ac_res, ext = self.coordinator.run_ac(self.circuit, sweep_mode, points, f_start, f_stop, ac_source)
+        ac_res, ext = self.coordinator.run_ac(self.project_circuit(), sweep_mode, points, f_start, f_stop, ac_source)
+        ext = self._sheet_view(ext)
         mag_db: dict[str, list[float]] = {}
         phase_deg: dict[str, list[float]] = {}
         for probe in self.circuit.probes.values():
@@ -1175,7 +1207,7 @@ class MainWindow(QMainWindow):
     def run_ac_sweep_dialog(self) -> None:
         if not self._ensure_engine():
             return
-        dlg = ACSweepDialog(self.circuit, self)
+        dlg = ACSweepDialog(self.project_circuit(), self)
         if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
             try:
                 params = dlg.parameters()
@@ -1192,7 +1224,8 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.coordinator is not None
-        dc_res, ext = self.coordinator.run_dc_sweep(self.circuit, source, v_start, v_stop, v_step)
+        dc_res, ext = self.coordinator.run_dc_sweep(self.project_circuit(), source, v_start, v_stop, v_step)
+        ext = self._sheet_view(ext)
         series: dict[str, list[float]] = {}
         for probe in self.circuit.probes.values():
             node = ext.point_to_node.get(probe.grid_pos)
@@ -1210,7 +1243,7 @@ class MainWindow(QMainWindow):
     def run_dc_sweep_dialog(self) -> None:
         if not self._ensure_engine():
             return
-        dlg = DCSweepDialog(self.circuit, self)
+        dlg = DCSweepDialog(self.project_circuit(), self)
         if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
             try:
                 self.run_dc_sweep(**dlg.parameters())
@@ -1227,7 +1260,7 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.coordinator is not None
-        res, _ext = self.coordinator.run_noise(self.circuit, out_node, source, sweep_mode, points, f_start, f_stop)
+        res, _ext = self.coordinator.run_noise(self.project_circuit(), out_node, source, sweep_mode, points, f_start, f_stop)
         self.graph.set_noise_data(res.freq_hz, res.onoise_spectrum, res.inoise_spectrum)
         self.graph.show()
         self.graph.raise_()
@@ -1237,8 +1270,8 @@ class MainWindow(QMainWindow):
     def run_noise_dialog(self) -> None:
         if not self._ensure_engine():
             return
-        ext = self.compiler.extract(self.circuit)
-        dlg = NoiseDialog(self.circuit, ext.node_names(), self)
+        ext = self.compiler.extract(self.project_circuit())
+        dlg = NoiseDialog(self.project_circuit(), ext.node_names(), self)
         if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
             try:
                 self.run_noise(**dlg.parameters())
@@ -1254,7 +1287,10 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.coordinator is not None
-        res = self.coordinator.solve_dc(self.circuit)
+        if self.live.active:
+            self.stop()
+        res = self.coordinator.solve_dc(self.project_circuit())
+        self.coordinator.extracted = self._sheet_view(self.coordinator.extracted)
         co = self.coordinator
         self.act_op_labels.setChecked(True)
         self.scene.set_show_op_annotations(True)
@@ -1280,7 +1316,7 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.engine is not None
-        res = run_parametric_sweep(self.engine, self.circuit, ref, param_name, values, analysis=analysis)
+        res = run_parametric_sweep(self.engine, self.project_circuit(), ref, param_name, values, analysis=analysis)
         self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
                                    res.y_label, res.y_unit, log_x=res.log_x)
         self.graph.show()
@@ -1291,7 +1327,7 @@ class MainWindow(QMainWindow):
     def run_parametric_sweep_dialog(self) -> None:
         if not self._ensure_engine():
             return
-        dlg = ParametricSweepDialog(self.circuit, self)
+        dlg = ParametricSweepDialog(self.project_circuit(), self)
         if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
             try:
                 self.run_parametric_sweep(**dlg.parameters())
@@ -1306,7 +1342,7 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.engine is not None
-        res = run_monte_carlo(self.engine, self.circuit, tolerance_pct=tolerance_pct,
+        res = run_monte_carlo(self.engine, self.project_circuit(), tolerance_pct=tolerance_pct,
                               runs=runs, seed=seed, analysis=analysis)
         self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
                                    res.y_label, res.y_unit, log_x=res.log_x)
@@ -1333,7 +1369,7 @@ class MainWindow(QMainWindow):
         if not self.show_erc():
             return None
         assert self.engine is not None
-        res = run_temperature_sweep(self.engine, self.circuit, temps_c=temps_c, analysis=analysis)
+        res = run_temperature_sweep(self.engine, self.project_circuit(), temps_c=temps_c, analysis=analysis)
         self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
                                    res.y_label, res.y_unit, log_x=res.log_x)
         self.graph.show()
@@ -1375,24 +1411,73 @@ class MainWindow(QMainWindow):
         return True
 
     def play(self) -> None:
+        if not self._ensure_engine():
+            return
         if self._has_batch_capture():
             self._start_mcu_capture()
             return
-        if not self._ensure_engine():
+        if not self.live.active and self.sim_state == "stopped" and not self._may_start():
             return
-        if self.sim_state == "stopped" and not self.show_erc():
-            return
+        if self._run_is_live():
+            if self.live.active:
+                self.live.client.run()
+            else:
+                self._start_live(run=True)
+        else:
+            self._timer.start(TICK_MS)
         self.sim_state = "running"
         self.select_mode()
         self.scene.set_interactive(True)
         self._update_actions()
-        self._timer.start(TICK_MS)
+
+    def capture(self) -> None:
+        """Compute the time span of the toolbar in one batch and show it with the timeline."""
+        if not self._ensure_engine():
+            return
+        self.stop()
+        if self._scripts_allowed():
+            self._start_mcu_capture()
+
+    def _may_start(self) -> bool:
+        return self._scripts_allowed() and self.show_erc(errors_only=True)
+
+    def _scripts_allowed(self) -> bool:
+        """Python parts of an opened file run with the rights of the user, so ask once per file."""
+        scripts = {str(c.params.get("script", "")) for c in self.project_circuit().components.values()
+                   if c.kind == ComponentKind.PYBOARD}
+        unknown = (scripts & self._opened_scripts) - self._trusted_scripts
+        if not unknown or self.suppress_dialogs:
+            return True
+        answer = QMessageBox.question(
+            self, "Python in this project",
+            f"{self.project_name} contains Python scripts. They can do anything that you can do on this computer. "
+            "Run them only if you trust where the file comes from.\n\nRun the scripts?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            self._set_hint("Not started: the Python scripts of the project were not allowed.")
+            return False
+        self._trusted_scripts |= unknown
+        return True
+
+    def _start_live(self, run: bool) -> None:
+        self.scene.clear_results()
+        self._clear_plots()
+        self.last_capture = None
+        if self.coordinator is None:
+            self.coordinator = SimulationCoordinator(self.engine)
+        self.coordinator.reset()
+        self.live.speed = self.speed_box.currentData()
+        base = self.project_path.parent if self.project_path else Path.cwd()
+        self.live.start(self.project_circuit(), base, run)
+        self.sim_label.setText("STARTING...")
 
     def pause(self) -> None:
         if self._capture_worker is not None:
             self._set_hint("This is a batch transient. Stop cancels the capture.")
             return
         self._timer.stop()
+        if self.live.active:
+            self.live.client.pause()
         if self.sim_state == "running":
             self.sim_state = "paused"
         self._update_actions()
@@ -1403,12 +1488,22 @@ class MainWindow(QMainWindow):
             return
         if not self._ensure_engine():
             return
-        if self.sim_state == "stopped" and not self.show_erc():
+        self._step(SLICE_DT)
+
+    def _step(self, dt_s: float) -> None:
+        if self.sim_state == "stopped" and not self._may_start():
             return
-        if self.sim_state != "running":
-            self.sim_state = "paused"
+        if self.live.active and self.sim_state == "running":
+            self.live.client.pause()
+        self._timer.stop()
+        self.sim_state = "paused"
         self.scene.set_interactive(True)
-        self._advance()
+        if self._run_is_live():
+            if not self.live.active:
+                self._start_live(run=False)
+            self.live.step(dt_s)
+        else:
+            self._advance(dt_s)
         self._update_actions()
 
     def stop(self) -> None:
@@ -1419,7 +1514,7 @@ class MainWindow(QMainWindow):
             self._set_hint("Cancellation requested; waiting for the circuit backend to finish safely.")
             return
         self.sim_state = "stopped"
-        self._close_live_mcu()
+        self.live.close()
         if self.coordinator:
             self.coordinator.reset()
         self.scene.set_interactive(False)
@@ -1444,7 +1539,8 @@ class MainWindow(QMainWindow):
             self.coordinator.reset()
         self.sim_state = "running"
         self.sim_label.setText(f"{self._capture_label()}: starting...")
-        worker = SchematicRunWorker(self.circuit, self.capture_duration.value() / 1000, self,
+        self._revealed.clear()
+        worker = SchematicRunWorker(self.project_circuit(), self.capture_duration.value() / 1000, self,
                                     max_step_s=self.capture_step.value() / 1e6)
         self._capture_worker = worker
         worker.progress_message.connect(self._capture_progress)
@@ -1460,7 +1556,7 @@ class MainWindow(QMainWindow):
     def _capture_complete(self, result) -> None:
         if self._capture_worker is None or self._capture_worker.cancel_event.is_set():
             return
-        if self.circuit.to_dict() != self._capture_worker.snapshot:
+        if self.project_circuit().to_dict() != self._capture_worker.snapshot:
             self._capture_error("Circuit changed during capture; result discarded. Run again.")
             return
         try:
@@ -1470,6 +1566,7 @@ class MainWindow(QMainWindow):
             self.coordinator.publish_capture(self.circuit, result.simulation, result.extracted,
                                              deck=result.metadata.get("deck", ""))
             co = self.coordinator
+            co.extracted = self._sheet_view(result.extracted)
             self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
             series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
             currents = {p.label: co.current_probe_series(self.circuit, p.probe_id)
@@ -1531,13 +1628,10 @@ class MainWindow(QMainWindow):
             self._timer.start(TICK_MS)   # next slice only after this one finished: natural throttling
 
     def _advance(self, dt_override: float | None = None) -> bool:
-        """Run one slice and refresh all views. Returns False (and pauses) on engine errors."""
-        if self._has_live_mcu_target():
-            return self._advance_live_mcu(dt_override)
+        """Run one slice on an engine without live support. Returns False (and pauses) on engine errors."""
         assert self.coordinator is not None
-        self._step_builtin_silicon_cores(dt_override or SLICE_DT)
         try:
-            self.coordinator.step_slice(self.circuit, dt_override or SLICE_DT)
+            self.coordinator.step_slice(self.project_circuit(), dt_override or SLICE_DT)
         except SimulationError as exc:
             self.pause()
             self.scene.clear_results()
@@ -1547,6 +1641,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Simulation error", str(exc))
             return False
         co = self.coordinator
+        co.extracted = self._sheet_view(co.extracted)
         self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
         self.graph.set_data(co.history_t, series,
@@ -1559,178 +1654,139 @@ class MainWindow(QMainWindow):
         self.sim_label.setText(f"t = {co.current_time_s * 1e3:.1f} ms   {self.sim_state.upper()}")
         return True
 
-    # ------------------------------------------------- live interactive MCU
-    def _step_builtin_silicon_cores(self, dt_s: float) -> None:
-        """Step live built-in PyBoard / 8051 / ARM Cortex-M / MSP430 cores coupled with ngspice."""
-        if not hasattr(self, "_silicon_cores"):
-            self._silicon_cores: dict[str, object] = {}
-        co = self.coordinator
-        volts = co.latest_node_voltages if co else {}
-        ext = co.extracted if co else None
-        t_now = co.current_time_s if co else 0.0
-        for comp in self.circuit.components.values():
-            if comp.kind == ComponentKind.PYBOARD:
-                from ..mcu.pyboard_core import PyBoardCore
-                core = self._silicon_cores.get(comp.ref)
-                if not isinstance(core, PyBoardCore):
-                    core = PyBoardCore(script=str(comp.params.get("script", "")),
-                                       v_high=parse_spice_value(comp.params.get("v_high", "3.3")))
-                    self._silicon_cores[comp.ref] = core
-                adc_in = {}
-                if ext is not None:
-                    for ch in ("ADC0", "ADC1"):
-                        n = ext.pin_to_node.get(f"{comp.ref}.{ch}")
-                        if n in volts:
-                            adc_in[ch] = volts[n]
-                core.step(t_now, adc=adc_in)
-                mask = sum((1 << i) for i in range(6) if core.pins.get(f"D{i}", 0))
-                self.circuit.set_param(comp.ref, "pins_mask", str(mask), record=False)
-                if core.uart_tx:
-                    self.terminal.append_rx(bytes(core.uart_tx))
-                    core.uart_tx.clear()
-                self.debugger.update_registers({"STEP": core.step_count, **{k: int(v) for k, v in core.pins.items()}})
-            elif comp.kind == ComponentKind.AT89C51:
-                from ..mcu.mcs51_core import MCS51Core
-                core = self._silicon_cores.get(comp.ref)
-                if not isinstance(core, MCS51Core):
-                    core = MCS51Core(clock_hz=parse_spice_value(comp.params.get("clock_hz", "12e6")))
-                    fw = str(comp.params.get("firmware", "")).strip()
-                    if fw and Path(fw).is_file():
-                        core.load_hex_file(fw)
-                    else:
-                        core.write_direct(0x90, int(parse_spice_value(comp.params.get("p1_latch", "255"))) & 0xFF)
-                    self._silicon_cores[comp.ref] = core
-                core.run_for_seconds(min(dt_s, 1e-4))
-                self.circuit.set_param(comp.ref, "p1_latch", str(core.read_direct(0x90)), record=False)
-                if core.uart_tx:
-                    self.terminal.append_rx(bytes(core.uart_tx))
-                    core.uart_tx.clear()
-                self.debugger.update_registers(core.registers())
-                self.debugger.load_raw_memory(bytes(core.iram), base_addr=0)
-            elif comp.kind == ComponentKind.STM32F407:
-                try:
-                    from ..silicon.arm_cortex_m import CortexMCore
-                except ImportError:
-                    continue
-                core = self._silicon_cores.get(comp.ref)
-                if not isinstance(core, CortexMCore):
-                    core = CortexMCore(variant="STM32F407VG",
-                                       clock_hz=parse_spice_value(comp.params.get("clock_hz", "168e6")),
-                                       strict_clock_gate=False)
-                    fw = str(comp.params.get("firmware", "")).strip()
-                    if fw and Path(fw).is_file():
-                        core.load_binary(Path(fw).read_bytes())
-                    else:
-                        core.gpio["GPIOA"].odr = int(parse_spice_value(comp.params.get("pa_odr", "0"))) & 0xFFFF
-                    self._silicon_cores[comp.ref] = core
-                if str(comp.params.get("firmware", "")).strip():
-                    core.run_cycles(100)
-                    self.circuit.set_param(comp.ref, "pa_odr", str(core.gpio["GPIOA"].odr), record=False)
-                if core.uart_tx:
-                    self.terminal.append_rx(bytes(core.uart_tx))
-                    core.uart_tx.clear()
-                self.debugger.update_registers(core.registers())
-            elif comp.kind == ComponentKind.MSP430G2553:
-                try:
-                    from ..silicon.msp430_core import MSP430Core
-                except ImportError:
-                    continue
-                core = self._silicon_cores.get(comp.ref)
-                if not isinstance(core, MSP430Core):
-                    core = MSP430Core(variant="MSP430G2553",
-                                      clock_hz=parse_spice_value(comp.params.get("clock_hz", "16e6")))
-                    core.mem[0x0021] = int(parse_spice_value(comp.params.get("p1_out", "0"))) & 0xFF
-                    self._silicon_cores[comp.ref] = core
-                self.debugger.update_registers(core.registers())
+    # -------------------------------------------------------- continuous simulation
+    def _on_live_frames(self, frames: list[dict]) -> None:
+        terminals = [c.ref for c in self.project_circuit().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        for frame in frames:
+            for ref, data in frame["serial"].items():
+                if terminals and ref == terminals[0]:
+                    self.terminal.append_rx(data)
+                    self._reveal(self.terminal)
+                elif ref not in terminals:
+                    self._lcd_text.setdefault(ref, bytearray()).extend(data)
+            for core in frame["cores"].values():
+                # Without a terminal on the schematic the dock shows what the firmware prints.
+                if core["uart"] and not terminals:
+                    self.terminal.append_rx(core["uart"])
+                    self._reveal(self.terminal)
+        self._show_live(frames[-1])
 
-    def _close_live_mcu(self) -> None:
-        if hasattr(self, "_silicon_cores"):
-            self._silicon_cores.clear()
-        if self._live_mcu is not None:
-            try:
-                self._live_mcu.close()
-            except Exception:
-                pass
-            self._live_mcu = None
-
-    def _ensure_live_mcu(self):
-        if self._live_mcu is not None:
-            return self._live_mcu
-        from ..link.simulation import LinkSimulation
-        from ..tempdirs import TemporaryDirectory
-        self._live_mcu_tmp = TemporaryDirectory(prefix="pyvsm_live_mcu_")
-        plant_path = Path(self._live_mcu_tmp.name) / "live_circuit.json"
-        save_project(self.circuit, plant_path)
-        sim = LinkSimulation(plant_path, engine=self.engine)
-        sim.circuit = self.circuit
-        self._live_mcu = sim
-        self.debugger.load_firmware_hex(sim.firmware)
-        self.debugger.show()
-        if any(c.kind == ComponentKind.VIRTUAL_TERMINAL for c in self.circuit.components.values()):
-            self.terminal.show()
-        return sim
-
-    def _advance_live_mcu(self, dt_override: float | None = None) -> bool:
-        try:
-            sim = self._ensure_live_mcu()
-            sim.step(dt_override or SLICE_DT)
-        except Exception as exc:
-            self.pause()
-            self._close_live_mcu()
-            self.statusBar().showMessage(f"Live MCU error: {exc}", 8000)
-            if not self.suppress_dialogs:
-                QMessageBox.critical(self, "Live MCU simulation error", str(exc))
+    def _due(self, name: str, period_s: float, always: bool) -> bool:
+        now = time.monotonic()
+        if not always and now - self._live_shown.get(name, 0.0) < period_s:
             return False
-        el = sim._electrical
-        volts = {node: vals[-1] for node, vals in el.node_voltages.items()}
-        volts["0"] = 0.0
-        currents = {name: vals[-1] for name, vals in el.branch_currents.items()}
-        self.scene.apply_results(sim.ext, volts, currents)
-        if sim.uart_tx:
-            self.terminal.append_rx(bytes(sim.uart_tx))
-            sim.uart_tx.clear()
-        pin_rows = []
-        watch_vals: dict[str, str] = {n: format_si(v, "V") for n, v in volts.items()}
-        for pin in sim.comp.pins:
-            node = sim.ext.pin_to_node.get(f"{sim.comp.ref}.{pin.name}", "?")
-            v = volts.get(node, 0.0)
-            duty = sim.duty.get(pin.name)
-            state_str = f"duty={duty * 100:.0f}%" if duty is not None else ("HIGH" if v >= sim.supply_v / 2 else "LOW")
-            pin_rows.append((pin.name, node, format_si(v, "V"), state_str))
-            watch_vals[pin.name] = format_si(v, "V")
-        for probe in self.circuit.probes.values():
-            node = sim.ext.point_to_node.get(probe.grid_pos)
-            if node in volts:
-                watch_vals[probe.label] = format_si(volts[node], "V")
-        summary = self.debugger.format_cpu_summary(
-            sim.comp.kind.value, sim.backend, sim.sim_time_s, sim.cycles, sim.clock_hz, sim.supply_v
-        )
-        self.debugger.update_state(summary=summary, pin_rows=pin_rows, values=watch_vals)
-        self.sim_label.setText(f"LIVE MCU t = {sim.sim_time_s * 1e3:.1f} ms   {self.sim_state.upper()}")
+        self._live_shown[name] = now
         return True
 
-    def _step_live_mcu_dt(self, dt_s: float) -> None:
-        if not self._ensure_engine():
-            return
-        if self.sim_state == "stopped" and not self.show_erc():
-            return
-        self.sim_state = "paused"
-        self.scene.set_interactive(True)
-        self._advance(dt_override=dt_s)
-        self._update_actions()
+    def _show_live(self, frame: dict) -> None:
+        co, store = self.coordinator, self.live.store
+        held = not frame["running"]
+        co.publish_live(store, self._sheet_view(store.extracted))
+        self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
+        for ref, text in self._lcd_text.items():
+            item = self.scene._items.get(ref)
+            if item is not None:
+                item.lcd_lines = lcd_screen(bytes(text))
+                item.update()
+        # Pictures that cost more are refreshed less often; a paused run shows everything at once.
+        if self._due("plots", 0.066, held):
+            series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
+            currents = {p.label: co.current_probe_series(self.circuit, p.probe_id)
+                        for p in self.circuit.current_probes.values()}
+            if len(co.history_t) and (held or self.graph.isVisible()):
+                self.graph.update_live(co.history_t, {k: v for k, v in series.items() if len(v)},
+                                       {k: v for k, v in currents.items() if len(v)})
+            self._update_scope(live=not held)
+        if self._due("instruments", 0.25, held):
+            self._update_logic_analyser(live=not held)
+            self._update_counter_and_protocols()
+            self.inspector.update_live_pins(co.extracted, co.latest_node_voltages)
+            self._show_cores(frame["cores"])
+        if held:
+            self._arm_timeline()
+        else:
+            self.timeline.setEnabled(False)
+        rate = store.rate
+        pace = "" if held or rate is None else f"   {rate * 100:.0f}% of real time" if rate >= .1 else f"   {rate * 100:.2g}% of real time"
+        self.sim_label.setText(f"t = {format_si(store.time, 's')}   {self.sim_state.upper()}{pace}")
+        self.sim_label.setToolTip("The computer is slower than the requested speed; simulated time stays exact."
+                                  if rate is not None and self.live.speed and rate < 0.9 * self.live.speed else "")
 
-    def _reset_live_mcu(self) -> None:
-        if self._live_mcu is not None:
-            self._live_mcu.reset()
-            self.terminal.clear_buffer()
-            self._advance_live_mcu(SLICE_DT)
+    def _show_cores(self, cores: dict[str, dict]) -> None:
+        notes = [f"{ref}: {text}" for ref, core in cores.items() for text in core["messages"]]
+        if notes and notes[-1] != self._live_shown.get("note"):
+            self._live_shown["note"] = notes[-1]
+            self._set_hint(notes[-1])
+        if not self.debugger.isVisible():
+            return
+        selected = next((r for r in self.scene.selected_refs() if r in cores), next(iter(cores), None))
+        self._update_debugger_from_capture(selected)
+        if selected:
+            self.debugger.update_registers(cores[selected]["registers"])
+            if cores[selected]["memory"]:
+                self.debugger.load_raw_memory(cores[selected]["memory"], base_addr=0)
+
+    def _on_live_error(self, text: str) -> None:
+        self.sim_state = "stopped"
+        self.scene.set_interactive(False)
+        self.sim_label.setText("STOPPED - simulation error")
+        self._update_actions()
+        self._set_hint(f"Simulation error: {text}")
+        if not self.suppress_dialogs:
+            QMessageBox.critical(self, "Simulation error", text)
+
+    def _debugger_step(self, dt_s: float) -> None:
+        if self._ensure_engine() and not self._has_batch_capture():
+            self._step(dt_s)
+
+    def _debugger_reset(self) -> None:
+        """Power-on reset of the whole circuit; it goes on in the state it had."""
+        if self.live.active:
+            running = self.sim_state == "running"
+            self._start_live(run=running)
 
     def _on_terminal_tx(self, data: bytes) -> None:
-        if self._live_mcu is not None:
-            self._live_mcu.queue_uart(data)
+        if not self.live.active:
+            self._set_hint("Start the simulation (F12) before sending text.")
+            return
+        ref = next((c.ref for c in self.project_circuit().components.values()
+                    if c.kind == ComponentKind.VIRTUAL_TERMINAL), None)
+        self.live.client.send_uart(ref, data)
+
+    # ------------------------------------------------------------------ sheets
+    def _project_sheets(self) -> list[tuple[str, dict]]:
+        """All sheets with the edited one as it is now."""
+        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
+        return self._sheets
+
+    def project_circuit(self) -> CircuitGraph:
+        """What is simulated: the sheet, or all sheets as one circuit."""
+        if len(self._sheets) == 1:
+            return self.circuit
+        sheets = self._project_sheets()
+        if self._flat[0] != sheets:
+            self._flat = (list(sheets), flatten(sheets))
+        return self._flat[1]
+
+    def _sheet_view(self, extracted):
+        """The visible sheet's part of the connectivity of `project_circuit`."""
+        shown = (self._active_sheet_idx, len(self._sheets))
+        if self._view_cache[0] is not extracted or self._view_cache[1] != shown:
+            self._view_cache = (extracted, shown, sheet_view(extracted, *shown))
+        return self._view_cache[2]
+
+    def _reveal(self, dock) -> None:
+        """Bring an instrument to the front once per run, so that closing it is respected."""
+        if dock not in self._revealed:
+            self._revealed.add(dock)
+            dock.show()
+            dock.raise_()
 
     # ------------------------------------------------------------ instruments
     def _clear_plots(self) -> None:
+        self._revealed.clear()
+        self._live_shown.clear()
+        self._lcd_text.clear()
         self._reset_timeline()
         self.graph.clear()
         self.scope.clear()
@@ -1801,7 +1857,7 @@ class MainWindow(QMainWindow):
         if index >= len(co.history_t) - 1:
             self.toggle_animation(False)
 
-    def _update_scope(self) -> None:
+    def _update_scope(self, live: bool = False) -> None:
         """Feed the first OSCILLOSCOPE part's A-D nets from the published capture."""
         scopes = [c for c in self.circuit.components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
         co = self.coordinator
@@ -1819,11 +1875,12 @@ class MainWindow(QMainWindow):
             connected = shared[node] > 1
             channels[c] = co._node_series(node) if connected else None
             nets[c] = node if connected else None
-        self.scope.set_capture(comp.ref, co.history_t, channels, nets)
-        self.scope.show()
-        self.scope.raise_()
+        self._reveal(self.scope)
+        if self.scope.isVisible():
+            following = live or self.live.active
+            self.scope.set_capture(comp.ref, co.history_t, channels, nets, live=following)
 
-    def _update_logic_analyser(self) -> None:
+    def _update_logic_analyser(self, live: bool = False) -> None:
         """Feed the first LOGIC_ANALYSER part's D0-D7 nets from the published capture."""
         las = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
         co = self.coordinator
@@ -1841,9 +1898,12 @@ class MainWindow(QMainWindow):
             channels[ch] = co._node_series(node) if connected else None
             nets[ch] = node if connected else None
         thr = parse_spice_value(comp.params.get("threshold", "2.5"))
-        self.logic_analyser.set_capture(comp.ref, co.history_t, channels, nets, threshold_v=thr)
-        self.logic_analyser.show()
-        self.logic_analyser.raise_()
+        self._reveal(self.logic_analyser)
+        if self.logic_analyser.isVisible():
+            last = slice(-20000, None) if live else slice(None)
+            self.logic_analyser.set_capture(comp.ref, co.history_t[last],
+                                            {c: None if y is None else y[last] for c, y in channels.items()},
+                                            nets, threshold_v=thr)
 
     def _update_terminal_from_capture(self) -> None:
         terms = [c for c in self.circuit.components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
@@ -1889,7 +1949,7 @@ class MainWindow(QMainWindow):
                 if item is not None:
                     item.meter_text = self.counter.summary_text()
                     item.update()
-                self.counter.show()
+                self._reveal(self.counter)
 
         # Live RC Servo horn angle from measured PWM pulse width (1.0..2.0 ms -> 0..180 deg)
         for comp in self.circuit.components.values():
@@ -1942,20 +2002,22 @@ class MainWindow(QMainWindow):
                         item.update()
         if all_rows:
             self.protocol_debugger.set_events(all_rows)
-            self.protocol_debugger.show()
+            self._reveal(self.protocol_debugger)
 
-    def _update_debugger_from_capture(self) -> None:
+    def _update_debugger_from_capture(self, ref: str | None = None) -> None:
         co = self.coordinator
         if co is None or co.extracted is None:
             return
-        volts = dict(co.latest_node_voltages)
+        nets = set(co.extracted.pin_to_node.values())
+        volts = {n: v for n, v in co.latest_node_voltages.items() if n in nets}
         volts["0"] = 0.0
         watch_vals = {n: format_si(v, "V") for n, v in volts.items()}
         for probe in self.circuit.probes.values():
             node = co.extracted.point_to_node.get(probe.grid_pos)
             if node in volts:
                 watch_vals[probe.label] = format_si(volts[node], "V")
-        mcus = [c for c in self.circuit.components.values() if c.kind in MCU_KINDS]
+        everything = self.project_circuit().components
+        mcus = [everything[ref]] if ref in everything else [c for c in everything.values() if c.kind in MCU_KINDS]
         pin_rows: list[tuple[str, str, str, str]] = []
         if mcus:
             mcu = mcus[0]

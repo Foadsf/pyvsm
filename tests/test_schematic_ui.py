@@ -75,7 +75,7 @@ def test_editable_symbols_and_clock_validation(win, kind, count, clock):
     assert len(component.pins) == count
     assert len(set(component.world_pins().values())) == count
     assert component.params == {"firmware": "", "clock_hz": clock}
-    assert not win.act_step.isEnabled()
+    assert win.act_step.isEnabled() == (kind != K.PIC12F629)
     assert not win.act_pause.isEnabled()
     for invalid in ("0", "-1", "nan", "inf"):
         with pytest.raises(ValueError):
@@ -238,18 +238,17 @@ def test_real_avr_pic18_edit_wire_run_firmware_control(win, app, tmp_path, kind,
             win.select_mode()
     win.circuit.add_probe(output, pin)
     win.capture_duration.setValue(10)
-    win.act_play.trigger()
+    win.act_capture.trigger()
     wait_capture(win, app)
     assert win.last_capture is not None, win.statusBar().currentMessage()
     assert backend in win.last_capture.backend.lower()
     high_voltage = win.coordinator.probe_voltage(win.circuit, "P1")
     assert high_voltage > 4
     assert win.scene._items["LED1"].led_level > .1
-    assert not win.act_step.isEnabled()
     save_render(win, f"schematic_{kind.value.lower()}_capture.png")
     win.circuit.set_param("U1", "firmware", str(low.path))
     assert win.last_capture is None and not win.graph._traces
-    win.act_play.trigger()
+    win.act_capture.trigger()
     wait_capture(win, app)
     assert win.last_capture is not None, win.statusBar().currentMessage()
     assert win.coordinator.probe_voltage(win.circuit, "P1") < 1
