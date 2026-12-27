@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from avr_asm import assemble, intel_hex
 
+from pyvsm.engine.base import SimulationError
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.live import LiveError, LiveSession
 from pyvsm.live import session as live_session
@@ -280,3 +281,15 @@ def test_a_lost_session_does_not_disturb_the_next_analysis(tmp_path):
         t, v = run(s, 0.02, 0.003)
         assert v[s.ext.pin_to_node["V1.+"]] == pytest.approx(2 * np.sin(2 * math.pi * 100 * t), abs=2e-3)
     assert len(session._edges) == 1
+
+
+def test_an_ordinary_analysis_works_after_a_live_one(tmp_path):
+    engine, deck = LibNgspiceEngine(), "rc\nV1 1 0 SIN(0 2 100)\nR1 1 2 1k\nC1 2 0 1u\n.end"
+    with LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")]), tmp_path) as s:
+        s.advance(0.0005)
+    for step, stop in ((1e-5, 1e-3), (1e-6, 0.002), (1e-4, 0.05)):
+        result = engine.run_transient(deck, step, stop)
+        assert result.time_s[-1] == pytest.approx(stop, rel=1e-8)
+        assert np.all(np.diff(result.time_s) > 0) and len(result.time_s) < 1.2 * stop / step + 100
+    with pytest.raises(SimulationError):        # a real failure is still one
+        engine.run_transient("bad\nV1 1 0 1\nV2 1 0 2\n.end", 1e-5, 1e-3)

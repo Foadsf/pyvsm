@@ -419,6 +419,7 @@ class LiveSession:
             LiveSession._synchronise = _Synchronise(callback)
             self._lib.ngSpice_Init_Sync.argtypes = [ctypes.c_void_p, ctypes.c_void_p, _Synchronise, ctypes.c_void_p, ctypes.c_void_p]
             self._lib.ngSpice_Init_Sync(None, None, LiveSession._synchronise, None, None)
+            LibNgspiceEngine._has_step_callback = True
 
     def _before_step(self, local: float, step) -> None:
         """Apply the pin changes that are due and make the next step end at the next one.
