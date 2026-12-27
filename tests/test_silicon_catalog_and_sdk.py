@@ -74,7 +74,7 @@ def test_msp430_and_i8086_silicon_cores():
     # ADD #imm, R4 -> 0x5034
     code = struct.pack("<HHHHHHH", 0x40F2, 0x0041, 0x0021, 0x40F2, 0x004D, 0x0067, 0x5034) + struct.pack("<H", 5)
     msp.load_code(code)
-    msp.run_cycles(10)
+    msp.run_cycles(11)          # 5 + 5 + 2 cycles (family guide, table 3-15)
     assert msp.mem[0x0021] == 0x41
     assert bytes(msp.uart_tx) == b"M"
     assert msp.regs[4] == 5
