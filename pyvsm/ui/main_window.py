@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.script_console.set_namespace_provider(self._script_namespace)
         self.current_theme = "Modern Light"
         self._recent_files: list[str] = []
+        self.project_notes: str = ""
         self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.graph)
         self.addDockWidget(Qt.RightDockWidgetArea, self.scope)
@@ -160,6 +161,7 @@ class MainWindow(QMainWindow):
         self.graph.parametric_requested.connect(self.run_parametric_sweep_dialog)
         self.graph.monte_carlo_requested.connect(self.run_monte_carlo_dialog)
         self.graph.temp_sweep_requested.connect(self.run_temperature_sweep_dialog)
+        self.graph.tf_requested.connect(self.run_transfer_function_dialog)
         self.terminal.tx_submitted.connect(self._on_terminal_tx)
         self.debugger.step_requested.connect(self._step_live_mcu_dt)
         self.debugger.reset_requested.connect(self._reset_live_mcu)
@@ -211,6 +213,9 @@ class MainWindow(QMainWindow):
         self.act_save_as = self._act("Save As...", lambda: self.save_dialog(True), "Ctrl+Shift+S")
         self.act_export = self._act("Export SPICE Netlist...", self.export_dialog, "Ctrl+E")
         self.act_export_schematic = self._act("Export Schematic (SVG/PDF/PNG)...", self.export_schematic_dialog)
+        self.act_export_dxf = self._act("Export Schematic DXF (2D CAD)...", self.export_dxf_dialog)
+        self.act_diff_project = self._act("Compare With Project...", self.compare_project_dialog)
+        self.act_project_notes = self._act("Project Engineering Notes...", self.edit_project_notes_dialog)
         self.act_import_kicad = self._act("Import KiCad Schematic (.kicad_sch)...", self.import_kicad_dialog)
         self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
         self.act_undo = self._act("Undo", self.undo, "Ctrl+Z")
@@ -238,7 +243,9 @@ class MainWindow(QMainWindow):
         self.act_step = self._act("Step", self.step, "F10")
         self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
         self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
+        self.act_export_erc = self._act("Export ERC Report (.erc)...", self.export_erc_dialog)
         self.act_dc_op = self._act("DC Operating Point (.op)...", self.run_dc_op_dialog)
+        self.act_tf = self._act("Transfer Function (.tf Gain / Rin / Rout)...", self.run_transfer_function_dialog)
         self.act_ac_sweep = self._act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
         self.act_dc_sweep = self._act("DC Transfer Sweep...", self.run_dc_sweep_dialog)
         self.act_noise = self._act("Spectral Noise Analysis...", self.run_noise_dialog)
@@ -274,7 +281,8 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&File")
         for a in (self.act_new, self.act_open, self.act_import_kicad, self.act_save, self.act_save_as,
-                  None, self.act_export, self.act_export_schematic):
+                  None, self.act_export, self.act_export_schematic, self.act_export_dxf,
+                  None, self.act_diff_project, self.act_project_notes):
             m.addSeparator() if a is None else m.addAction(a)
         self.recent_menu = m.addMenu("Recent Projects")
         self._load_recent_projects()
@@ -314,9 +322,9 @@ class MainWindow(QMainWindow):
         m.addAction(self.script_console.toggleViewAction())
         m = mb.addMenu("&Simulate")
         for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
-                  self.act_live_mcu, None, self.act_dc_op, self.act_ac_sweep, self.act_dc_sweep,
+                  self.act_live_mcu, None, self.act_dc_op, self.act_tf, self.act_ac_sweep, self.act_dc_sweep,
                   self.act_noise, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep,
-                  None, self.act_check, self.act_sim_log):
+                  None, self.act_check, self.act_export_erc, self.act_sim_log):
             m.addSeparator() if a is None else m.addAction(a)
         m.addAction(self.act_current_probe)
         m.addAction(self.act_differential_probe)
@@ -687,6 +695,7 @@ class MainWindow(QMainWindow):
         self.select_mode()
         self.circuit.clear()
         self._reset_sheets(self.circuit.to_dict())
+        self.project_notes = ""
         self.project_path = None
         self.project_name = "Untitled"
         self._saved_snapshot = self.circuit.to_dict()
@@ -749,14 +758,17 @@ class MainWindow(QMainWindow):
     def _reset_sheets(self, root_dict: dict, json_path: Path | None = None) -> None:
         import json
         sheets = [("ROOT SHEET 1", root_dict)]
+        notes = ""
         if json_path is not None and json_path.is_file():
             try:
                 raw = json.loads(json_path.read_text(encoding="utf-8"))
                 extra = raw.get("sheets")
                 if isinstance(extra, list) and extra:
                     sheets = [(str(s["name"]), dict(s["circuit"])) for s in extra if "name" in s and "circuit" in s]
+                notes = str(raw.get("project_notes", ""))
             except Exception:
                 pass
+        self.project_notes = notes
         self._sheets = sheets or [("ROOT SHEET 1", root_dict)]
         self._active_sheet_idx = 0
         self.sheet_tabs.blockSignals(True)
@@ -886,10 +898,13 @@ class MainWindow(QMainWindow):
         root_circuit = CircuitGraph()
         root_circuit.load_dict(self._sheets[0][1])
         save_project(root_circuit, path)
-        if len(self._sheets) > 1:
+        if len(self._sheets) > 1 or self.project_notes:
             p = Path(path)
             data = json.loads(p.read_text(encoding="utf-8"))
-            data["sheets"] = [{"name": name, "circuit": snap} for name, snap in self._sheets]
+            if len(self._sheets) > 1:
+                data["sheets"] = [{"name": name, "circuit": snap} for name, snap in self._sheets]
+            if self.project_notes:
+                data["project_notes"] = self.project_notes
             p.write_text(json.dumps(data, indent=2), encoding="utf-8")
         self.project_path = Path(path)
         self.project_name = self.project_path.name
@@ -1044,6 +1059,79 @@ class MainWindow(QMainWindow):
         dlg.component_selected.connect(self._locate_component)
         if not self.suppress_dialogs:
             dlg.exec()
+
+    def export_dxf(self, path: str | Path) -> Path:
+        from ..model.engineering_tools import export_circuit_dxf
+        return export_circuit_dxf(self.circuit, path)
+
+    def export_dxf_dialog(self) -> None:
+        filename, _ = QFileDialog.getSaveFileName(self, "Export 2D CAD DXF", "schematic.dxf", "DXF files (*.dxf)")
+        if filename:
+            self.export_dxf(filename)
+            self._set_hint(f"Exported 2D CAD DXF: {Path(filename).name}")
+
+    def export_erc_report(self, path: str | Path) -> Path:
+        from ..model.engineering_tools import format_erc_report
+        ext = self.compiler.extract(self.circuit)
+        out = Path(path)
+        out.write_text(format_erc_report(self.circuit, ext, self.project_name), encoding="utf-8")
+        return out
+
+    def export_erc_dialog(self) -> None:
+        filename, _ = QFileDialog.getSaveFileName(self, "Export ERC Report", "erc_report.erc",
+                                                  "ERC reports (*.erc *.txt)")
+        if filename:
+            self.export_erc_report(filename)
+            self._set_hint(f"Exported ERC report: {Path(filename).name}")
+
+    def compare_with_project(self, other_path: str | Path):
+        from ..model.engineering_tools import diff_circuits
+        other = load_project(other_path)
+        return diff_circuits(other, self.circuit, str(Path(other_path).name), self.project_name)
+
+    def compare_project_dialog(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, "Compare Current Schematic With Project", "",
+                                                  "PyVSM projects (*.json)")
+        if filename:
+            from .dialogs import CircuitDiffDialog
+            diff = self.compare_with_project(filename)
+            dlg = CircuitDiffDialog(diff, self)
+            if not self.suppress_dialogs:
+                dlg.exec()
+
+    def edit_project_notes_dialog(self) -> None:
+        from .dialogs import ProjectNotesDialog
+        dlg = ProjectNotesDialog(self.project_notes, self)
+        if not self.suppress_dialogs and dlg.exec() == dlg.DialogCode.Accepted:
+            self.project_notes = dlg.notes_text()
+            self._update_title()
+
+    def run_transfer_function(self, output_node: str | None = None, input_source: str | None = None):
+        from ..engine import run_transfer_function as _run_tf
+        if self.engine is None:
+            raise SimulationError("No ngspice engine available for Transfer Function (.tf)")
+        tf = _run_tf(self.engine, self.circuit, output_node=output_node, input_source=input_source)
+        msg = (f"TF ({tf.output_node}/{tf.input_source}): Gain={tf.dc_gain:.4g} | "
+               f"Rin={format_si(tf.input_resistance_ohm, 'ohm')} | "
+               f"Rout={format_si(tf.output_resistance_ohm, 'ohm')} | Vout={tf.operating_vout:.4g} V")
+        self.graph.capture_status.setText(msg)
+        self._set_hint(msg)
+        return tf
+
+    def run_transfer_function_dialog(self) -> None:
+        try:
+            tf = self.run_transfer_function()
+            if not self.suppress_dialogs:
+                QMessageBox.information(
+                    self, "DC Transfer Function (.tf)",
+                    f"Output node: {tf.output_node}\nInput source: {tf.input_source}\n\n"
+                    f"DC Gain (dVout/dVin): {tf.dc_gain:.6g}\n"
+                    f"Input Resistance (Rin): {format_si(tf.input_resistance_ohm, 'ohm')}\n"
+                    f"Output Resistance (Rout): {format_si(tf.output_resistance_ohm, 'ohm')}\n"
+                    f"Operating Point Vout: {tf.operating_vout:.6g} V",
+                )
+        except Exception as exc:
+            self._set_hint(f"Transfer Function error: {exc}")
 
     def open_pick_device_dialog(self) -> None:
         dlg = PickDeviceDialog(self)

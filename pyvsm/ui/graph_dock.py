@@ -101,6 +101,7 @@ class GraphDock(QDockWidget):
     parametric_requested = Signal()
     monte_carlo_requested = Signal()
     temp_sweep_requested = Signal()
+    tf_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__("ANALOGUE GRAPH - voltage probes", parent)
@@ -182,6 +183,14 @@ class GraphDock(QDockWidget):
         self.temp_button.setObjectName("graphTempSweep")
         self.temp_button.clicked.connect(self.temp_sweep_requested.emit)
         header.addWidget(self.temp_button)
+        self.tf_button = QPushButton("TF...")
+        self.tf_button.setObjectName("graphTransferFn")
+        self.tf_button.clicked.connect(self.tf_requested.emit)
+        header.addWidget(self.tf_button)
+        self.env_button = QPushButton("Envelope...")
+        self.env_button.setObjectName("graphConformance")
+        self.env_button.clicked.connect(self._conformance_dialog)
+        header.addWidget(self.env_button)
         self.math_button = QPushButton("Math...")
         self.math_button.setObjectName("graphMathTrace")
         self.math_button.clicked.connect(self._add_math_trace_dialog)
@@ -632,3 +641,39 @@ class GraphDock(QDockWidget):
         filename, _ = QFileDialog.getSaveFileName(self, "Export Audio Waveform", "trace.wav", "WAV audio (*.wav)")
         if filename:
             self.export_audio_wav(filename)
+
+    def apply_conformance(self, lower: float, upper: float, trace_name: str | None = None):
+        """Overlay pass/fail tolerance envelope lines on the active trace and report status."""
+        from ..engine import check_conformance
+        src_map = self._y_active if self._y_active else self._traces
+        x_arr = self._x_active if len(self._x_active) else self._t
+        if not src_map or not len(x_arr):
+            raise ValueError("no active trace available for conformance check")
+        name = trace_name if trace_name in src_map else next(iter(src_map))
+        res = check_conformance(x_arr, src_map[name], lower, upper)
+        for attr in ("_env_lo_line", "_env_hi_line"):
+            old = getattr(self, attr, None)
+            if old is not None:
+                self.plot.removeItem(old)
+        pen = pg.mkPen("#22c55e" if res.passed else "#ef4444", width=1.6, style=Qt.DashLine)
+        self._env_lo_line = pg.InfiniteLine(pos=lower, angle=0, movable=False, pen=pen)
+        self._env_hi_line = pg.InfiniteLine(pos=upper, angle=0, movable=False, pen=pen)
+        self.plot.addItem(self._env_lo_line)
+        self.plot.addItem(self._env_hi_line)
+        verdict = "PASS" if res.passed else f"FAIL ({res.violation_count}/{res.total_points} pts, max dev {res.max_deviation:.4g})"
+        self.capture_status.setText(f"CONFORMANCE {verdict} [{name} within {lower:g}..{upper:g}]")
+        return res
+
+    def _conformance_dialog(self) -> None:
+        if not self._y_active and not self._traces:
+            return
+        bounds, ok = QInputDialog.getText(
+            self, "Conformance Tolerance Envelope",
+            "Enter lower,upper bounds (e.g. 2.4, 2.6):"
+        )
+        if ok and "," in bounds:
+            try:
+                lo_s, hi_s = bounds.split(",", 1)
+                self.apply_conformance(float(lo_s.strip()), float(hi_s.strip()))
+            except Exception as exc:
+                self.capture_status.setText(f"Conformance error: {exc}")

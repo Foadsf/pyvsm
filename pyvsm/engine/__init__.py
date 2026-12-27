@@ -7,7 +7,8 @@ from .base import (ACResult, DCSweepResult, EngineStatus, NoiseResult, Simulatio
 from .coordinator import SimulationCoordinator
 from .ngspice_cli import CliNgspiceEngine
 from .ngspice_lib import LibNgspiceEngine
-from .sweeps import FamilySweepResult, run_monte_carlo, run_parametric_sweep, run_temperature_sweep
+from .sweeps import (ConformanceResult, FamilySweepResult, TransferFunctionResult, check_conformance,
+                     run_monte_carlo, run_parametric_sweep, run_temperature_sweep, run_transfer_function)
 
 
 def available_engines() -> list[SimulationEngine]:
@@ -19,7 +20,8 @@ def best_engine() -> SimulationEngine | None:
     return found[0] if found else None
 
 
-__all__ = ["ACResult", "DCSweepResult", "NoiseResult", "FamilySweepResult", "EngineStatus",
-           "SimulationEngine", "SimulationError", "SimulationResult", "SimulationCoordinator",
-           "CliNgspiceEngine", "LibNgspiceEngine", "available_engines", "best_engine",
-           "run_parametric_sweep", "run_monte_carlo", "run_temperature_sweep"]
+__all__ = ["ACResult", "DCSweepResult", "NoiseResult", "FamilySweepResult", "TransferFunctionResult",
+           "ConformanceResult", "EngineStatus", "SimulationEngine", "SimulationError", "SimulationResult",
+           "SimulationCoordinator", "CliNgspiceEngine", "LibNgspiceEngine", "available_engines", "best_engine",
+           "run_parametric_sweep", "run_monte_carlo", "run_temperature_sweep", "run_transfer_function",
+           "check_conformance"]

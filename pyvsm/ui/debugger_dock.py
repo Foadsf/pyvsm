@@ -13,7 +13,42 @@ from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QHeaderVie
 from ..model import format_si
 
 _CHANGED_BG = QBrush(QColor("#fff3cd"))
+_TRIGGERED_BG = QBrush(QColor("#fecaca"))
 _NORMAL_BG = QBrush(QColor("#ffffff"))
+
+
+def format_intel_hex(mem: dict[int, int]) -> str:
+    """Serialize an address->byte map into standard Intel HEX records."""
+    if not mem:
+        return ":00000001FF\n"
+    addrs = sorted(mem)
+    lines: list[str] = []
+    i = 0
+    while i < len(addrs):
+        start = addrs[i]
+        chunk = [mem[start] & 0xFF]
+        i += 1
+        while i < len(addrs) and addrs[i] == start + len(chunk) and len(chunk) < 16 and (start + len(chunk)) <= 0xFFFF:
+            chunk.append(mem[addrs[i]] & 0xFF)
+            i += 1
+        hi, lo = (start >> 8) & 0xFF, start & 0xFF
+        rec = [len(chunk), hi, lo, 0x00, *chunk]
+        csum = (-sum(rec)) & 0xFF
+        lines.append(":" + "".join(f"{b:02X}" for b in rec) + f"{csum:02X}")
+    lines.append(":00000001FF")
+    return "\n".join(lines) + "\n"
+
+
+def evaluate_condition(expr: str, symbols: dict[str, float]) -> bool:
+    """Safely evaluate a watchpoint condition like 'PC == 0x20' or 'V_MID > 2.5'."""
+    env = {"__builtins__": {}, "abs": abs, "min": min, "max": max, "int": int, "float": float}
+    for k, v in symbols.items():
+        safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in str(k))
+        env[safe] = v
+    try:
+        return bool(eval(expr, env, env))
+    except Exception:
+        return False
 
 
 def parse_intel_hex(path: str | Path) -> dict[int, int]:
@@ -74,6 +109,8 @@ class DebuggerDock(QDockWidget):
         self._prev_pins: dict[str, str] = {}
         self._prev_watches: dict[str, str] = {}
         self._watch_exprs: list[str] = []
+        self._watchpoints: list[str] = []
+        self._triggered_watchpoints: list[str] = []
         self._memory: dict[int, int] = {}
 
         # Controls bar
@@ -138,9 +175,26 @@ class DebuggerDock(QDockWidget):
         self.watch_table.setHorizontalHeaderLabels(["Expression", "Value"])
         self.watch_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.watch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        wp_bar = QHBoxLayout()
+        self.wp_input = QLineEdit()
+        self.wp_input.setObjectName("dbgWatchpointInput")
+        self.wp_input.setPlaceholderText("Conditional watchpoint (e.g. PC == 0x10 or ACC >= 85)...")
+        self.wp_input.returnPressed.connect(self._add_watchpoint_from_input)
+        add_wp = QPushButton("+ Watchpoint")
+        add_wp.setObjectName("dbgAddWatchpoint")
+        add_wp.clicked.connect(self._add_watchpoint_from_input)
+        wp_bar.addWidget(self.wp_input, 1)
+        wp_bar.addWidget(add_wp)
+        self.wp_table = QTableWidget(0, 2)
+        self.wp_table.setObjectName("dbgWatchpointTable")
+        self.wp_table.setHorizontalHeaderLabels(["Watchpoint Condition", "Status"])
+        self.wp_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.wp_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         w_lay.addLayout(w_bar)
         w_lay.addWidget(self.watch_table, 1)
-        self.tabs.addTab(watch_box, "Watch Window")
+        w_lay.addLayout(wp_bar)
+        w_lay.addWidget(self.wp_table, 1)
+        self.tabs.addTab(watch_box, "Watch & Watchpoints")
 
         # Tab 3: Firmware Memory (HEX)
         mem_box = QWidget()
@@ -256,14 +310,58 @@ class DebuggerDock(QDockWidget):
         self.pin_table.setRowCount(0)
         self.cpu_summary.setText("Idle - enable Live Interactive MCU Mode or run a capture.")
 
-    def export_memory(self, path: str | Path) -> None:
-        Path(path).write_text(format_hex_dump(self._memory, max_bytes=1 << 20), encoding="utf-8")
+    def add_watchpoint(self, expr: str) -> None:
+        cleaned = expr.strip()
+        if cleaned and cleaned not in self._watchpoints:
+            self._watchpoints.append(cleaned)
+            self.evaluate_watchpoints({})
+
+    def _add_watchpoint_from_input(self) -> None:
+        self.add_watchpoint(self.wp_input.text())
+        self.wp_input.clear()
+
+    def evaluate_watchpoints(self, symbols: dict[str, float]) -> list[str]:
+        triggered: list[str] = []
+        self.wp_table.setRowCount(len(self._watchpoints))
+        for r, expr in enumerate(self._watchpoints):
+            hit = bool(symbols) and evaluate_condition(expr, symbols)
+            if hit:
+                triggered.append(expr)
+            it_e = QTableWidgetItem(expr)
+            it_s = QTableWidgetItem("TRIGGERED" if hit else "armed")
+            bg = _TRIGGERED_BG if hit else _NORMAL_BG
+            it_e.setBackground(bg)
+            it_s.setBackground(bg)
+            self.wp_table.setItem(r, 0, it_e)
+            self.wp_table.setItem(r, 1, it_s)
+        self._triggered_watchpoints = triggered
+        return triggered
+
+    def export_memory(self, path: str | Path) -> Path:
+        out = Path(path)
+        ext = out.suffix.lower()
+        if ext == ".hex":
+            out.write_text(format_intel_hex(self._memory), encoding="ascii")
+        elif ext == ".bin":
+            if not self._memory:
+                out.write_bytes(b"")
+            else:
+                lo, hi = min(self._memory), max(self._memory)
+                buf = bytearray(hi - lo + 1)
+                for a, b in self._memory.items():
+                    buf[a - lo] = b & 0xFF
+                out.write_bytes(bytes(buf))
+        else:
+            out.write_text(format_hex_dump(self._memory, max_bytes=1 << 20), encoding="utf-8")
+        return out
 
     def _export_memory_dialog(self) -> None:
         if not self._memory:
             return
-        filename, _ = QFileDialog.getSaveFileName(self, "Export Memory Dump", "firmware_memory.txt",
-                                                  "Text files (*.txt)")
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export Memory", "firmware_memory.hex",
+            "Intel HEX (*.hex);;Raw Binary (*.bin);;Hex Dump (*.txt)"
+        )
         if filename:
             self.export_memory(filename)
 
@@ -274,4 +372,4 @@ class DebuggerDock(QDockWidget):
                 f"cycles={cycles:,}  |  clk={format_si(clock_hz, 'Hz')}  |  Vdd={supply_v:.2f} V")
 
 
-__all__ = ["DebuggerDock", "parse_intel_hex", "format_hex_dump"]
+__all__ = ["DebuggerDock", "parse_intel_hex", "format_intel_hex", "format_hex_dump", "evaluate_condition"]

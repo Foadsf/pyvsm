@@ -29,8 +29,14 @@ class VirtualTerminalDock(QDockWidget):
         self.hex_mode = QCheckBox("HEX")
         self.hex_mode.setObjectName("terminalHexMode")
         self.hex_mode.toggled.connect(self._render)
+        self.echo_check = QCheckBox("Echo TX")
+        self.echo_check.setObjectName("terminalEcho")
         self.crlf_check = QCheckBox("Append \\r\\n")
         self.crlf_check.setChecked(True)
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setObjectName("terminalPause")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.toggled.connect(lambda _c: self._render())
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.clicked.connect(self.clear_buffer)
         self.save_btn = QPushButton("Save Log...")
@@ -41,7 +47,9 @@ class VirtualTerminalDock(QDockWidget):
         self.status_label.setStyleSheet("color:#455761;")
         top.addWidget(self.status_label, 1)
         top.addWidget(self.hex_mode)
+        top.addWidget(self.echo_check)
         top.addWidget(self.crlf_check)
+        top.addWidget(self.pause_btn)
         top.addWidget(self.clear_btn)
         top.addWidget(self.save_btn)
 
@@ -89,6 +97,9 @@ class VirtualTerminalDock(QDockWidget):
         return payload
 
     def _render(self) -> None:
+        if self.pause_btn.isChecked():
+            self.status_label.setText(f"UART PAUSED ({len(self._buffer)} bytes buffered)")
+            return
         if self.hex_mode.isChecked():
             text = " ".join(f"{b:02X}" for b in self._buffer)
         else:
@@ -103,6 +114,8 @@ class VirtualTerminalDock(QDockWidget):
             return
         payload = (raw + ("\r\n" if self.crlf_check.isChecked() else "")).encode("ascii", errors="replace")
         self.input_edit.clear()
+        if self.echo_check.isChecked():
+            self.append_rx(payload)
         self.tx_submitted.emit(payload)
 
     def _save_dialog(self) -> None:

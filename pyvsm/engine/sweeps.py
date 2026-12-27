@@ -6,6 +6,8 @@ import math
 import random
 from dataclasses import dataclass
 
+import numpy as np
+
 from ..model import CircuitGraph, ComponentKind as K, format_si, parse_spice_value
 from ..netlist import NetlistCompiler
 from .base import SimulationEngine, SimulationError
@@ -231,3 +233,125 @@ def run_temperature_sweep(
     if analysis == "tran":
         return FamilySweepResult("Temperature Sweep (Transient)", "time", "s", "voltage", "V", False, curves, summary)
     return FamilySweepResult("Temperature Sweep (DC)", src, "V", "voltage", "V", False, curves, summary)
+
+
+@dataclass(frozen=True)
+class TransferFunctionResult:
+    """Small-signal DC transfer function (.tf): gain, input resistance, and output resistance."""
+    output_node: str
+    input_source: str
+    dc_gain: float
+    input_resistance_ohm: float
+    output_resistance_ohm: float
+    operating_vout: float
+
+
+def run_transfer_function(
+    engine,
+    circuit: CircuitGraph,
+    output_node: str | None = None,
+    input_source: str | None = None,
+) -> TransferFunctionResult:
+    """Compute small-signal DC transfer function (gain, R_in, R_out) via real ngspice .op linearization."""
+    compiler = NetlistCompiler()
+    ext = compiler.extract(circuit)
+    if ext.has_errors:
+        raise SimulationError("Cannot run Transfer Function: circuit has ERC errors")
+    src_comp = None
+    if input_source and input_source in circuit.components:
+        src_comp = circuit.components[input_source]
+    else:
+        src_comp = next((c for c in circuit.components.values() if c.kind == K.V_SOURCE), None)
+    if src_comp is None:
+        raise SimulationError("Transfer Function requires a DC voltage source (V_SOURCE)")
+    src_ref = src_comp.ref
+    v0 = parse_spice_value(src_comp.params.get("dc", "5"))
+
+    base_deck = compiler.to_spice(circuit, ext)
+    op0 = engine.run_dc_op(base_deck)
+    if output_node and output_node in op0.node_voltages:
+        out_n = output_node
+    else:
+        _lbl, out_n = _pick_target_node(circuit, ext, op0.node_voltages)
+    def _src_current(op) -> float:
+        sl = src_ref.lower()
+        for k in (f"i({sl})", sl, f"{sl}#branch"):
+            if k in op.branch_currents:
+                val = op.branch_currents[k]
+                return float(val[-1]) if hasattr(val, "__len__") else float(val)
+        return 0.0
+
+    vout0 = op0.v(out_n)
+    i_src0 = _src_current(op0)
+
+    # Perturb input DC source by dV = 1 mV for exact DC gain and R_in
+    dv = 1e-3
+    clone = CircuitGraph()
+    clone.load_dict(circuit.to_dict())
+    clone.set_param(src_ref, "dc", f"{v0 + dv:.12g}", record=False)
+    op1 = engine.run_dc_op(compiler.to_spice(clone, compiler.extract(clone)))
+    vout1 = op1.v(out_n)
+    i_src1 = _src_current(op1)
+    dc_gain = (vout1 - vout0) / dv
+    di_in = -(i_src1 - i_src0)
+    r_in = (dv / di_in) if abs(di_in) > 1e-18 else float("inf")
+
+    # Inject tiny 1 uA load current at output node to measure exact Thevenin R_out
+    di_test = 1e-6
+    deck_rout = base_deck.rstrip() + f"\nI_TF_TEST {out_n} 0 DC {di_test:.9g}\n"
+    op2 = engine.run_dc_op(deck_rout)
+    vout2 = op2.v(out_n)
+    r_out = max(0.0, (vout0 - vout2) / di_test)
+
+    return TransferFunctionResult(
+        output_node=out_n,
+        input_source=src_ref,
+        dc_gain=dc_gain,
+        input_resistance_ohm=r_in,
+        output_resistance_ohm=r_out,
+        operating_vout=vout0,
+    )
+
+
+@dataclass(frozen=True)
+class ConformanceResult:
+    """Pass/fail tolerance envelope check on any simulation trace."""
+    passed: bool
+    violation_count: int
+    total_points: int
+    max_deviation: float
+    worst_x: float
+    lower_bound: float
+    upper_bound: float
+    violation_indices: tuple[int, ...]
+
+
+def check_conformance(
+    x: list[float] | np.ndarray,
+    y: list[float] | np.ndarray,
+    lower: float,
+    upper: float,
+) -> ConformanceResult:
+    """Check whether all samples y(x) remain within [lower, upper]."""
+    xa = np.asarray(x, dtype=float)
+    ya = np.asarray(y, dtype=float)
+    if len(ya) == 0:
+        return ConformanceResult(False, 0, 0, 0.0, 0.0, lower, upper, ())
+    lo_dev = np.maximum(0.0, lower - ya)
+    hi_dev = np.maximum(0.0, ya - upper)
+    dev = np.maximum(lo_dev, hi_dev)
+    bad = np.flatnonzero(dev > 0.0)
+    if len(bad) == 0:
+        return ConformanceResult(True, 0, len(ya), 0.0, float(xa[0]), lower, upper, ())
+    worst_i = int(bad[int(np.argmax(dev[bad]))])
+    return ConformanceResult(
+        passed=False,
+        violation_count=len(bad),
+        total_points=len(ya),
+        max_deviation=float(dev[worst_i]),
+        worst_x=float(xa[worst_i]) if worst_i < len(xa) else 0.0,
+        lower_bound=float(lower),
+        upper_bound=float(upper),
+        violation_indices=tuple(int(i) for i in bad[:200]),
+    )
+

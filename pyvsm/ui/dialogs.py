@@ -100,9 +100,17 @@ class BomExplorerDialog(QDialog):
         export_btn = QPushButton("Export BOM CSV...")
         export_btn.setObjectName("bomExportCsv")
         export_btn.clicked.connect(self._export_dialog)
+        export_html_btn = QPushButton("Export HTML...")
+        export_html_btn.setObjectName("bomExportHtml")
+        export_html_btn.clicked.connect(self._export_html_dialog)
+        export_md_btn = QPushButton("Export Markdown...")
+        export_md_btn.setObjectName("bomExportMd")
+        export_md_btn.clicked.connect(self._export_md_dialog)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(export_btn)
+        buttons.addWidget(export_html_btn)
+        buttons.addWidget(export_md_btn)
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
 
@@ -153,6 +161,18 @@ class BomExplorerDialog(QDialog):
         filename, _ = QFileDialog.getSaveFileName(self, "Export Bill of Materials", "bom.csv", "CSV files (*.csv)")
         if filename:
             self.export_csv(filename)
+
+    def _export_html_dialog(self) -> None:
+        from ..model.engineering_tools import export_bom_html
+        filename, _ = QFileDialog.getSaveFileName(self, "Export BOM HTML Report", "bom.html", "HTML files (*.html)")
+        if filename:
+            export_bom_html(self.circuit, filename)
+
+    def _export_md_dialog(self) -> None:
+        from ..model.engineering_tools import export_bom_markdown
+        filename, _ = QFileDialog.getSaveFileName(self, "Export BOM Markdown", "bom.md", "Markdown files (*.md)")
+        if filename:
+            Path(filename).write_text(export_bom_markdown(self.circuit), encoding="utf-8")
 
 
 class ACSweepDialog(QDialog):
@@ -782,7 +802,56 @@ class KeyboardShortcutsDialog(QDialog):
         self.accept()
 
 
+class CircuitDiffDialog(QDialog):
+    """Displays a semantic schematic diff summary and unified JSON diff between two projects."""
+
+    def __init__(self, diff, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Schematic / Project Comparison")
+        self.resize(720, 500)
+        from ..model.engineering_tools import format_circuit_diff
+        summary = QPlainTextEdit(format_circuit_diff(diff))
+        summary.setObjectName("diffSummary")
+        summary.setReadOnly(True)
+        summary.setMaximumHeight(160)
+        summary.setStyleSheet("font-family:Consolas; font-size:9pt;")
+        unified = QPlainTextEdit(diff.unified_json_diff or "(No JSON differences)")
+        unified.setObjectName("diffUnified")
+        unified.setReadOnly(True)
+        unified.setStyleSheet("font-family:Consolas; font-size:8.5pt;")
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Semantic Differences:"))
+        lay.addWidget(summary)
+        lay.addWidget(QLabel("Unified Project Diff:"))
+        lay.addWidget(unified, 1)
+        lay.addWidget(close_btn, alignment=Qt.AlignRight)
+
+
+class ProjectNotesDialog(QDialog):
+    """Persistent engineering design notes editor stored inside the project JSON."""
+
+    def __init__(self, initial_text: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Project Engineering Notes")
+        self.resize(620, 420)
+        self.editor = QPlainTextEdit(initial_text)
+        self.editor.setObjectName("projectNotesEditor")
+        self.editor.setPlaceholderText("Write design rationale, test conditions, revision notes, or BOM comments...")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.editor, 1)
+        lay.addWidget(buttons)
+
+    def notes_text(self) -> str:
+        return self.editor.toPlainText()
+
+
 __all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog", "DCSweepDialog",
            "NoiseDialog", "PickDeviceDialog", "OperatingPointDialog",
            "ParametricSweepDialog", "MonteCarloDialog", "TemperatureSweepDialog",
-           "SheetInfoDialog", "LibraryManagerDialog", "PluginManagerDialog", "KeyboardShortcutsDialog"]
+           "SheetInfoDialog", "LibraryManagerDialog", "PluginManagerDialog", "KeyboardShortcutsDialog",
+           "CircuitDiffDialog", "ProjectNotesDialog"]
