@@ -180,7 +180,9 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
                     ComponentKind.LOGIC_ANALYSER, ComponentKind.VIRTUAL_TERMINAL,
                     ComponentKind.PATTERN_GEN, ComponentKind.COUNTER_TIMER,
                     ComponentKind.I2C_DEBUGGER, ComponentKind.SPI_DEBUGGER,
-                    ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2):
+                    ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2,
+                    ComponentKind.KEYPAD_4X4, ComponentKind.DIP_SWITCH_4,
+                    ComponentKind.SPICE_SUBCKT, ComponentKind.AT89C51, ComponentKind.PYBOARD):
             continue
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):

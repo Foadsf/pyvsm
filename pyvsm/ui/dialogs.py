@@ -511,6 +511,149 @@ class MonteCarloDialog(QDialog):
         }
 
 
+class TemperatureSweepDialog(QDialog):
+    """Configure a real ngspice multi-temperature sweep (.option temp=T)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Temperature Sweep (.temp)")
+        form = QFormLayout()
+        self.temps_edit = QLineEdit("-40, 0, 25, 85, 125")
+        self.temps_edit.setObjectName("tempList")
+        form.addRow("Temperatures in C (comma-separated):", self.temps_edit)
+        self.analysis_box = QComboBox()
+        self.analysis_box.setObjectName("tempAnalysis")
+        self.analysis_box.addItems(["dc", "ac", "tran"])
+        form.addRow("Analysis:", self.analysis_box)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(buttons)
+
+    def parameters(self) -> dict:
+        temps = [float(x.strip()) for x in self.temps_edit.text().split(",") if x.strip()]
+        return {"temps_c": temps, "analysis": self.analysis_box.currentText()}
+
+
+class SheetInfoDialog(QDialog):
+    """Edit schematic Engineering Title Block metadata."""
+
+    def __init__(self, info: dict[str, str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Sheet Title Block Properties")
+        form = QFormLayout()
+        self.fields: dict[str, QLineEdit] = {}
+        for key, lbl in (("title", "Design Title"), ("author", "Author"),
+                         ("revision", "Revision"), ("date", "Date"), ("size", "Sheet Size")):
+            ed = QLineEdit(str(info.get(key, "")))
+            ed.setObjectName(f"sheet_{key}")
+            form.addRow(lbl + ":", ed)
+            self.fields[key] = ed
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(buttons)
+
+    def values(self) -> dict[str, str]:
+        return {k: ed.text().strip() for k, ed in self.fields.items()}
+
+
+class LibraryManagerDialog(QDialog):
+    """Inspect all built-in schematic parts, pinouts, default parameters, and export library metadata."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Device Library Manager")
+        self.resize(820, 500)
+        self.search = QLineEdit()
+        self.search.setObjectName("libSearch")
+        self.search.setPlaceholderText("Filter library by device name, category, prefix, or pin...")
+        self.search.textChanged.connect(self._filter)
+
+        self.table = QTableWidget(len(SPECS), 5)
+        self.table.setObjectName("libTable")
+        self.table.setHorizontalHeaderLabels(["Kind", "Category", "Prefix", "Pins", "Description"])
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        for r, (kind, spec) in enumerate(SPECS.items()):
+            self.table.setItem(r, 0, QTableWidgetItem(kind.value))
+            self.table.setItem(r, 1, QTableWidgetItem(spec.category))
+            self.table.setItem(r, 2, QTableWidgetItem(spec.prefix))
+            self.table.setItem(r, 3, QTableWidgetItem(", ".join(p.name for p in spec.pins)))
+            self.table.setItem(r, 4, QTableWidgetItem(spec.title))
+
+        export_btn = QPushButton("Export Library Index CSV...")
+        export_btn.clicked.connect(self._export_csv)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        btns = QHBoxLayout()
+        btns.addWidget(QLabel(f"Total built-in devices: {len(SPECS)}"))
+        btns.addStretch(1)
+        btns.addWidget(export_btn)
+        btns.addWidget(close_btn)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.search)
+        lay.addWidget(self.table, 1)
+        lay.addLayout(btns)
+
+    def _filter(self, text: str) -> None:
+        needle = text.strip().casefold()
+        for r in range(self.table.rowCount()):
+            joined = " ".join(self.table.item(r, c).text() for c in range(self.table.columnCount())).casefold()
+            self.table.setRowHidden(r, bool(needle) and needle not in joined)
+
+    def _export_csv(self) -> None:
+        fn, _ = QFileDialog.getSaveFileName(self, "Export Device Library", "pyvsm_library.csv", "CSV files (*.csv)")
+        if fn:
+            with Path(fn).open("w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["Kind", "Category", "Prefix", "Pins", "Description"])
+                for kind, spec in SPECS.items():
+                    w.writerow([kind.value, spec.category, spec.prefix, " ".join(p.name for p in spec.pins), spec.title])
+
+
+class KeyboardShortcutsDialog(QDialog):
+    """View and customize MainWindow keyboard shortcuts (with JSON export/import)."""
+
+    def __init__(self, actions: list, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Keyboard Shortcuts")
+        self.resize(560, 440)
+        self._actions = [a for a in actions if a.text()]
+
+        self.table = QTableWidget(len(self._actions), 2)
+        self.table.setObjectName("shortcutsTable")
+        self.table.setHorizontalHeaderLabels(["Command", "Shortcut"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for r, act in enumerate(self._actions):
+            name_it = QTableWidgetItem(act.text().replace("&", ""))
+            name_it.setFlags(name_it.flags() & ~Qt.ItemIsEditable)
+            sc_it = QTableWidgetItem(act.shortcut().toString())
+            self.table.setItem(r, 0, name_it)
+            self.table.setItem(r, 1, sc_it)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._apply)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Double-click a shortcut cell to customize (e.g. Ctrl+Shift+R)."))
+        lay.addWidget(self.table, 1)
+        lay.addWidget(buttons)
+
+    def _apply(self) -> None:
+        from PySide6.QtGui import QKeySequence
+        for r, act in enumerate(self._actions):
+            text = self.table.item(r, 1).text().strip()
+            act.setShortcut(QKeySequence(text))
+        self.accept()
+
+
 __all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog", "DCSweepDialog",
            "NoiseDialog", "PickDeviceDialog", "OperatingPointDialog",
-           "ParametricSweepDialog", "MonteCarloDialog"]
+           "ParametricSweepDialog", "MonteCarloDialog", "TemperatureSweepDialog",
+           "SheetInfoDialog", "LibraryManagerDialog", "KeyboardShortcutsDialog"]

@@ -59,6 +59,16 @@ class ComponentKind(str, Enum):
     REGULATOR_7805 = "REGULATOR_7805"
     LED_BARGRAPH = "LED_BARGRAPH"
     LCD_16X2 = "LCD_16X2"
+    TMP36 = "TMP36"
+    LDR = "LDR"
+    SERVO_MOTOR = "SERVO_MOTOR"
+    STEPPER_MOTOR = "STEPPER_MOTOR"
+    KEYPAD_4X4 = "KEYPAD_4X4"
+    DIP_SWITCH_4 = "DIP_SWITCH_4"
+    H_BRIDGE_L293D = "H_BRIDGE_L293D"
+    SPICE_SUBCKT = "SPICE_SUBCKT"
+    AT89C51 = "AT89C51"
+    PYBOARD = "PYBOARD"
     AND2 = "AND2"
     OR2 = "OR2"
     NAND2 = "NAND2"
@@ -191,3 +201,31 @@ class VoltageProbe:
     def from_dict(d: dict[str, Any]) -> "VoltageProbe":
         reference = tuple(map(int, d["reference"])) if d.get("reference") is not None else None
         return VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference)
+
+
+@dataclass
+class TextNote:
+    note_id: str
+    text: str
+    grid_pos: Point
+    font_size: int = 10
+    color: str = "#243b9b"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "note_id": self.note_id,
+            "text": self.text,
+            "grid_pos": list(self.grid_pos),
+            "font_size": self.font_size,
+            "color": self.color,
+        }
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "TextNote":
+        return TextNote(
+            d["note_id"],
+            str(d.get("text", "")),
+            (int(d["grid_pos"][0]), int(d["grid_pos"][1])),
+            int(d.get("font_size", 10)),
+            str(d.get("color", "#243b9b")),
+        )

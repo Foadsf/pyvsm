@@ -138,6 +138,9 @@ class ComponentItem(QGraphicsObject):
         self.buzzer_active: bool = False     # BUZZER live acoustic state
         self.bar_levels: list[bool] = [False, False, False, False]  # LED_BARGRAPH
         self.lcd_lines: tuple[str, str] = ("", "")                  # LCD_16X2 live 2-line display
+        self.servo_angle: float = float(comp.params.get("angle_deg", 90)) if comp.kind == K.SERVO_MOTOR else 90.0
+        self.stepper_angle: float = 0.0                             # STEPPER_MOTOR live rotor angle
+        self.branch_current: float = 0.0                            # directional branch current (A) for flow arrows
         if comp.kind in MCU_KINDS:
             self._rect.setTop(min(ys) - 56)
         elif comp.kind == K.OSCILLOSCOPE:
@@ -170,6 +173,26 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-88, -78, 152, 184)
         elif comp.kind == K.LCD_16X2:
             self._rect = QRectF(-126, -64, 290, 128)
+        elif comp.kind == K.TMP36:
+            self._rect = QRectF(-66, -48, 132, 96)
+        elif comp.kind == K.LDR:
+            self._rect = QRectF(-46, -32, 92, 64)
+        elif comp.kind == K.SERVO_MOTOR:
+            self._rect = QRectF(-86, -54, 184, 108)
+        elif comp.kind == K.STEPPER_MOTOR:
+            self._rect = QRectF(-86, -74, 176, 178)
+        elif comp.kind == K.KEYPAD_4X4:
+            self._rect = QRectF(-124, -84, 212, 208)
+        elif comp.kind == K.DIP_SWITCH_4:
+            self._rect = QRectF(-86, -74, 172, 148)
+        elif comp.kind == K.H_BRIDGE_L293D:
+            self._rect = QRectF(-86, -74, 172, 148)
+        elif comp.kind == K.SPICE_SUBCKT:
+            self._rect = QRectF(-86, -56, 172, 112)
+        elif comp.kind == K.AT89C51:
+            self._rect = QRectF(-86, -158, 172, 316)
+        elif comp.kind == K.PYBOARD:
+            self._rect = QRectF(-86, -118, 172, 236)
         elif comp.kind == K.VOLTMETER:
             self._rect = QRectF(-44, -44, 88, 88)
         elif comp.kind == K.AMMETER:
@@ -321,6 +344,17 @@ class ComponentItem(QGraphicsObject):
             return f"Vpull={prm['v_pull']}V"
         if c.kind == K.DC_MOTOR:
             return f"{self.motor_rpm:.0f} RPM" if abs(self.motor_rpm) > 1.0 else f"Kv={prm['kv']}"
+        if c.kind == K.TMP36:
+            return f"{prm['temp_c']} C"
+        if c.kind == K.LDR:
+            return f"{prm['lux']} lux"
+        if c.kind == K.SERVO_MOTOR:
+            return f"{self.servo_angle:.0f} deg"
+        if c.kind == K.SPICE_SUBCKT:
+            return str(prm.get("subckt_name", "SUBCKT"))
+        if c.kind == K.KEYPAD_4X4:
+            k = prm.get("pressed_key", "NONE")
+            return f"Key: {k}" if k != "NONE" else "4x4 Keypad"
         if c.kind in (K.CD4518, K.SN7448):
             return c.kind.value[-4:]
         return ""
@@ -956,6 +990,144 @@ class ComponentItem(QGraphicsObject):
         p.drawText(QRectF(-70, -30, 204, 28), Qt.AlignLeft | Qt.AlignVCenter, line1[:16])
         p.drawText(QRectF(-70, 2, 204, 28), Qt.AlignLeft | Qt.AlignVCenter, line2[:16])
 
+    def _draw_tmp36(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-44, -42, 88, 84), 6, 6)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-44 if x < 0 else 44, y))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-40, -36, 80, 18), Qt.AlignCenter, "TMP36")
+        p.setPen(QPen(QColor("#d93829")))
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-40, -10, 80, 24), Qt.AlignCenter, f"{self.comp.params.get('temp_c', '25')} C")
+
+    def _draw_ldr(self, p, col):
+        self._draw_resistor(p, col)
+        p.drawEllipse(QPointF(0, 0), 18, 18)
+        p.setPen(QPen(ACCENT, 1.5))
+        for dx in (-14, -6):
+            _lead(p, (dx, -26), (dx + 8, -16))
+            _lead(p, (dx + 8, -16), (dx + 3, -17))
+
+    def _draw_servo_motor(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-56, -44, 146, 88), 5, 5)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-56, y))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.drawText(QRectF(-52, y - 8, 28, 16), Qt.AlignLeft | Qt.AlignVCenter, pin.name)
+        # Servo dial & live horn
+        cx, cy = 34.0, 0.0
+        p.drawEllipse(QPointF(cx, cy), 30, 30)
+        rad = math.radians(self.servo_angle - 180.0)
+        hx, hy = cx + 24 * math.cos(rad), cy + 24 * math.sin(rad)
+        p.setPen(QPen(QColor("#d93829"), 3.2))
+        _lead(p, (cx, cy), (hx, hy))
+        p.setBrush(QBrush(QColor("#d93829")))
+        p.drawEllipse(QPointF(cx, cy), 4, 4)
+
+    def _draw_stepper_motor(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-58, -68, 144, 148), 6, 6)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            if pin.name == "COM":
+                _lead(p, (x, y), (x, 80))
+            else:
+                _lead(p, (x, y), (-58, y))
+                p.setFont(QFont("Consolas", 6, QFont.Bold))
+                p.drawText(QRectF(-54, y - 8, 24, 16), Qt.AlignLeft | Qt.AlignVCenter, pin.name)
+        cx, cy = 22.0, 0.0
+        p.drawEllipse(QPointF(cx, cy), 38, 38)
+        rad = math.radians(self.stepper_angle)
+        rx, ry = cx + 30 * math.cos(rad), cy + 30 * math.sin(rad)
+        p.setPen(QPen(QColor("#2a62b6"), 3))
+        _lead(p, (cx, cy), (rx, ry))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-12, 42, 68, 20), Qt.AlignCenter, "STEPPER")
+
+    _KEYPAD_KEYS = (
+        ("1", "2", "3", "A"),
+        ("4", "5", "6", "B"),
+        ("7", "8", "9", "C"),
+        ("*", "0", "#", "D"),
+    )
+
+    def _draw_keypad_4x4(self, p, col):
+        p.setBrush(QBrush(QColor("#2b333b")))
+        p.drawRoundedRect(QRectF(-92, -78, 174, 174), 6, 6)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            if pin.name.startswith("R"):
+                _lead(p, (x, y), (-92, y))
+            else:
+                _lead(p, (x, y), (x, 96))
+        active = str(self.comp.params.get("pressed_key", "NONE"))
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        for r in range(4):
+            for c in range(4):
+                k = self._KEYPAD_KEYS[r][c]
+                rect = QRectF(-80 + c * 39, -66 + r * 39, 32, 32)
+                p.setBrush(QBrush(QColor("#d93829") if k == active else QColor("#eef2f6")))
+                p.setPen(QPen(QColor("#111"), 1.2))
+                p.drawRoundedRect(rect, 4, 4)
+                p.setPen(QPen(Qt.white if k == active else QColor("#111")))
+                p.drawText(rect, Qt.AlignCenter, k)
+
+    def _draw_dip_switch_4(self, p, col):
+        p.setBrush(QBrush(QColor("#a81d1d")))
+        p.drawRoundedRect(QRectF(-56, -68, 112, 136), 4, 4)
+        for i in range(4):
+            y = (-3 + 2 * i) * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (-80, y), (-56, y))
+            _lead(p, (56, y), (80, y))
+            on = bool(self.comp.params.get(f"s{i}", False))
+            p.setBrush(QBrush(QColor("#20262b")))
+            p.setPen(QPen(Qt.white, 1))
+            p.drawRect(QRectF(-34, y - 10, 68, 20))
+            knob = QRectF(4 if on else -30, y - 8, 26, 16)
+            p.setBrush(QBrush(QColor("#3ddc84") if on else QColor("#dce4ee")))
+            p.drawRect(knob)
+            p.setPen(QPen(Qt.white))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.drawText(QRectF(-54, y - 8, 18, 16), Qt.AlignCenter, str(i + 1))
+
+    def _draw_h_bridge_l293d(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-40, -14, 80, 28), Qt.AlignCenter, "L293D\nH-BRIDGE")
+
+    def _draw_spice_subckt(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-56, -48, 112, 96))
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-56 if x < 0 else 56, y))
+            p.setFont(QFont("Consolas", 7))
+            p.drawText(QRectF(-52 if x < 0 else 18, y - 8, 34, 16),
+                       (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter, pin.name)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -16, 96, 32), Qt.AlignCenter, f".SUBCKT\n{self.comp.params.get('subckt_name', 'X')}")
+
+    def _draw_at89c51(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-48, -20, 96, 40), Qt.AlignCenter, "AT89C51\n8051 MCU")
+
+    def _draw_pyboard(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -20, 96, 40), Qt.AlignCenter, "PYBOARD\nMicroPython")
+
     def _draw_voltmeter(self, p, col):
         _lead(p, (0, -40), (0, -24))
         _lead(p, (0, 24), (0, 40))
@@ -1116,6 +1288,24 @@ class ComponentItem(QGraphicsObject):
                 self._set_alpha_from(ev.pos())
                 ev.accept()
                 return
+            if self.comp.kind == K.KEYPAD_4X4:
+                lx, ly = ev.pos().x(), ev.pos().y()
+                col_i = int((lx + 80) // 39)
+                row_i = int((ly + 66) // 39)
+                if 0 <= row_i < 4 and 0 <= col_i < 4:
+                    k = self._KEYPAD_KEYS[row_i][col_i]
+                    cur = str(self.comp.params.get("pressed_key", "NONE"))
+                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if cur == k else k, record=False)
+                    ev.accept()
+                    return
+            if self.comp.kind == K.DIP_SWITCH_4:
+                ly = ev.pos().y()
+                idx = int(round((ly / GRID + 3) / 2))
+                if 0 <= idx < 4:
+                    key = f"s{idx}"
+                    sc.circuit.set_param(self.ref, key, not bool(self.comp.params.get(key, False)), record=False)
+                    ev.accept()
+                    return
         super().mousePressEvent(ev)
 
     def mouseMoveEvent(self, ev):

@@ -178,3 +178,56 @@ def run_monte_carlo(
         x_label="time", x_unit="s", y_label="voltage", y_unit="V",
         log_x=False, curves=curves, summary=summary,
     )
+
+
+def run_temperature_sweep(
+    engine: SimulationEngine,
+    circuit: CircuitGraph,
+    temps_c: list[float],
+    analysis: str = "dc",
+    source: str | None = None,
+    v_start: float = 0.0,
+    v_stop: float = 5.0,
+    v_step: float = 0.25,
+    f_start: float = 10.0,
+    f_stop: float = 1e6,
+    points: int = 20,
+    t_step: float = 1e-4,
+    t_stop: float = 10e-3,
+    ac_source: str = "auto",
+) -> FamilySweepResult:
+    """Run real ngspice temperature sweep (.option temp=T) across `temps_c`."""
+    if not temps_c:
+        raise SimulationError("temperature sweep requires at least one temperature (C)")
+    compiler = NetlistCompiler()
+    ext = compiler.extract(circuit)
+    if ext.has_errors:
+        raise SimulationError("; ".join(d.message for d in ext.diagnostics if d.severity == "error"))
+    curves: dict[str, tuple[list[float], list[float]]] = {}
+    if analysis == "dc":
+        src = source or next((c.ref for c in circuit.components.values() if c.kind == K.V_SOURCE), None)
+        if not src:
+            raise SimulationError("DC temperature sweep requires a V_SOURCE")
+    for temp in temps_c:
+        base_deck = compiler.to_spice(circuit, ext, ac_source=ac_source if analysis == "ac" else None)
+        deck_lines = [ln for ln in base_deck.splitlines() if ln.strip().lower() != ".end"]
+        deck = "\n".join(deck_lines + [f".option temp={float(temp):.6g}", ".end"]) + "\n"
+        lbl = f"T={temp:g} C"
+        if analysis == "ac":
+            res = engine.run_ac(deck, "dec", points, f_start, f_stop)
+            _p, node = _pick_target_node(circuit, ext, res.node_complex)
+            curves[lbl] = (list(res.freq_hz), res.mag_db(node))
+        elif analysis == "tran":
+            res = engine.run_transient(deck, t_step, t_stop, uic=False)
+            _p, node = _pick_target_node(circuit, ext, res.node_voltages)
+            curves[lbl] = (list(res.time_s), list(res.node_voltages[node]))
+        else:
+            res = engine.run_dc_sweep(deck, src, v_start, v_stop, v_step)
+            _p, node = _pick_target_node(circuit, ext, res.node_voltages)
+            curves[lbl] = (list(res.sweep_values), list(res.node_voltages[node]))
+    summary = f"Temperature sweep across {len(temps_c)} points ({min(temps_c):g}..{max(temps_c):g} C)"
+    if analysis == "ac":
+        return FamilySweepResult("Temperature Sweep (AC)", "frequency", "Hz", "magnitude", "dB", True, curves, summary)
+    if analysis == "tran":
+        return FamilySweepResult("Temperature Sweep (Transient)", "time", "s", "voltage", "V", False, curves, summary)
+    return FamilySweepResult("Temperature Sweep (DC)", src, "V", "voltage", "V", False, curves, summary)

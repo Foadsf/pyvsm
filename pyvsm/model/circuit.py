@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .catalog import SPECS, create_component, validate_param
 from .current_probe import CurrentProbe
-from .types import (ComponentInstance, ComponentKind, Point, VoltageProbe, WireSegment,
+from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltageProbe, WireSegment,
                     rotate_point)
 
 _MAX_UNDO = 200
@@ -33,6 +33,14 @@ class CircuitGraph:
         self.wires: dict[str, WireSegment] = {}
         self.probes: dict[str, VoltageProbe] = {}
         self.current_probes: dict[str, CurrentProbe] = {}
+        self.notes: dict[str, TextNote] = {}
+        self.sheet_info: dict[str, str] = {
+            "title": "Untitled Schematic",
+            "author": "",
+            "revision": "Rev 1.0",
+            "date": "",
+            "size": "A4",
+        }
         self.simulation: dict[str, Any] = {}
         self._undo: list[tuple[str, dict[str, Any]]] = []
         self._redo: list[tuple[str, dict[str, Any]]] = []
@@ -51,7 +59,7 @@ class CircuitGraph:
 
     # ------------------------------------------------------------- snapshot
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "components": [c.to_dict() for c in self.components.values()],
             "wires": [w.to_dict() for w in self.wires.values()],
             "probes": [p.to_dict() for p in self.probes.values()],
@@ -59,6 +67,11 @@ class CircuitGraph:
             "simulation": dict(self.simulation),
             "wire_counter": self._wire_counter,
         }
+        if self.notes:
+            out["notes"] = [n.to_dict() for n in self.notes.values()]
+        if any(v for k, v in self.sheet_info.items() if k not in ("title", "revision", "size")) or self.sheet_info.get("title") != "Untitled Schematic":
+            out["sheet_info"] = dict(self.sheet_info)
+        return out
 
     def load_dict(self, d: dict[str, Any]) -> None:
         components = [ComponentInstance.from_dict(c) for c in d.get("components", [])]
@@ -86,6 +99,15 @@ class CircuitGraph:
         self.wires = {w.wire_id: w for w in wires}
         self.probes = {p.probe_id: p for p in probes}
         self.current_probes = {p.probe_id: p for p in currents}
+        self.notes = {n.note_id: n for n in (TextNote.from_dict(x) for x in d.get("notes", []))}
+        self.sheet_info = {
+            "title": "Untitled Schematic",
+            "author": "",
+            "revision": "Rev 1.0",
+            "date": "",
+            "size": "A4",
+            **dict(d.get("sheet_info", {})),
+        }
         self.simulation = simulation
         self._wire_counter = wire_counter
 
@@ -146,15 +168,76 @@ class CircuitGraph:
         return f"{prefix}{n}"
 
     def add_component(self, kind: ComponentKind, grid_pos: Point, rotation_deg: int = 0,
-                      params: dict[str, Any] | None = None, ref: str | None = None) -> str:
+                      params: dict[str, Any] | None = None, ref: str | None = None,
+                      auto_split_wire: bool = False) -> str:
         ref = ref or self.next_ref(kind)
         if ref in self.components:
             raise ValueError(f"duplicate reference {ref}")
         comp = create_component(kind, ref, grid_pos, rotation_deg, params)
         self._push(f"place {ref}")
         self.components[ref] = comp
+        if auto_split_wire and len(comp.pins) == 2:
+            self._auto_split_wire_for(comp)
         self._notify()
         return ref
+
+    def _auto_split_wire_for(self, comp: ComponentInstance) -> None:
+        """If both pins of a 2-pin part sit on one axis-aligned wire, split that wire around the part."""
+        p1, p2 = list(comp.world_pins().values())
+        for wid, w in list(self.wires.items()):
+            a, b = w.start, w.end
+            if a[1] == b[1] == p1[1] == p2[1]:
+                lo, hi = min(a[0], b[0]), max(a[0], b[0])
+                pl, pr = min(p1[0], p2[0]), max(p1[0], p2[0])
+                if lo <= pl and pr <= hi and (lo < pl or pr < hi):
+                    del self.wires[wid]
+                    if lo < pl:
+                        nw = self._new_wire_id()
+                        self.wires[nw] = WireSegment(nw, (lo, a[1]), (pl, a[1]))
+                    if pr < hi:
+                        nw = self._new_wire_id()
+                        self.wires[nw] = WireSegment(nw, (pr, a[1]), (hi, a[1]))
+                    return
+            elif a[0] == b[0] == p1[0] == p2[0]:
+                lo, hi = min(a[1], b[1]), max(a[1], b[1])
+                pt, pb = min(p1[1], p2[1]), max(p1[1], p2[1])
+                if lo <= pt and pb <= hi and (lo < pt or pb < hi):
+                    del self.wires[wid]
+                    if lo < pt:
+                        nw = self._new_wire_id()
+                        self.wires[nw] = WireSegment(nw, (a[0], lo), (a[0], pt))
+                    if pb < hi:
+                        nw = self._new_wire_id()
+                        self.wires[nw] = WireSegment(nw, (a[0], pb), (a[0], hi))
+                    return
+
+    # ------------------------------------------------------------ text notes
+    def add_note(self, text: str, grid_pos: Point, font_size: int = 10, color: str = "#243b9b") -> str:
+        n = 1
+        while f"N{n}" in self.notes:
+            n += 1
+        nid = f"N{n}"
+        self._push(f"note {nid}")
+        self.notes[nid] = TextNote(nid, str(text), grid_pos, int(font_size), str(color))
+        self._notify()
+        return nid
+
+    def update_note(self, note_id: str, text: str) -> None:
+        if note_id in self.notes:
+            self._push(f"edit {note_id}")
+            self.notes[note_id].text = str(text)
+            self._notify()
+
+    def remove_note(self, note_id: str) -> None:
+        if note_id in self.notes:
+            self._push(f"delete {note_id}")
+            del self.notes[note_id]
+            self._notify()
+
+    def set_sheet_info(self, **info: str) -> None:
+        self._push("sheet info")
+        self.sheet_info.update({k: str(v) for k, v in info.items()})
+        self._notify()
 
     def move_components(self, moves: dict[str, Point], drag_wires: bool = True) -> None:
         """Move parts to new origins. Wire endpoints sitting on a moved pin follow it."""

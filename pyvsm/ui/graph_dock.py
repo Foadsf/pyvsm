@@ -13,12 +13,41 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtSvg import QSvgGenerator
-from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ..model import format_si
 
 TRACE_COLORS = ["#89b4fa", "#f9e2af", "#a6e3a1", "#f38ba8", "#cba6f7", "#89dceb", "#fab387"]
+
+
+def compute_bode_margins(freqs: np.ndarray, mag_db: np.ndarray, phase_deg: np.ndarray) -> dict[str, float]:
+    """Compute peak gain (dB), -3 dB cutoff frequency (Hz), gain margin (dB), and phase margin (deg)."""
+    if len(freqs) < 2 or len(mag_db) != len(freqs):
+        return {"peak_db": math.nan, "fc_hz": math.nan, "pm_deg": math.nan, "gm_db": math.nan}
+    peak_db = float(np.max(mag_db))
+    target = peak_db - 3.0
+    fc = math.nan
+    below = np.flatnonzero((mag_db[:-1] >= target) & (mag_db[1:] < target))
+    if len(below):
+        i = int(below[0])
+        frac = (target - mag_db[i]) / (mag_db[i + 1] - mag_db[i])
+        fc = float(freqs[i] * (freqs[i + 1] / max(freqs[i], 1e-12)) ** frac)
+    pm = math.nan
+    ug = np.flatnonzero((mag_db[:-1] >= 0.0) & (mag_db[1:] < 0.0))
+    if len(ug) and len(phase_deg) == len(freqs):
+        i = int(ug[0])
+        frac = (0.0 - mag_db[i]) / (mag_db[i + 1] - mag_db[i])
+        ph = float(phase_deg[i] + frac * (phase_deg[i + 1] - phase_deg[i]))
+        pm = 180.0 + ph
+    gm = math.nan
+    if len(phase_deg) == len(freqs):
+        pc = np.flatnonzero((phase_deg[:-1] > -180.0) & (phase_deg[1:] <= -180.0))
+        if len(pc):
+            i = int(pc[0])
+            frac = (-180.0 - phase_deg[i]) / (phase_deg[i + 1] - phase_deg[i])
+            gm = -float(mag_db[i] + frac * (mag_db[i + 1] - mag_db[i]))
+    return {"peak_db": peak_db, "fc_hz": fc, "pm_deg": pm, "gm_db": gm}
 
 
 def compute_thd(freqs: np.ndarray, mag_lin: np.ndarray) -> tuple[float, float]:
@@ -71,6 +100,7 @@ class GraphDock(QDockWidget):
     noise_requested = Signal()
     parametric_requested = Signal()
     monte_carlo_requested = Signal()
+    temp_sweep_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__("ANALOGUE GRAPH - voltage probes", parent)
@@ -148,6 +178,14 @@ class GraphDock(QDockWidget):
         self.mc_button.setObjectName("graphMonteCarlo")
         self.mc_button.clicked.connect(self.monte_carlo_requested.emit)
         header.addWidget(self.mc_button)
+        self.temp_button = QPushButton("Temp...")
+        self.temp_button.setObjectName("graphTempSweep")
+        self.temp_button.clicked.connect(self.temp_sweep_requested.emit)
+        header.addWidget(self.temp_button)
+        self.math_button = QPushButton("Math...")
+        self.math_button.setObjectName("graphMathTrace")
+        self.math_button.clicked.connect(self._add_math_trace_dialog)
+        header.addWidget(self.math_button)
         self.export_csv_btn = QPushButton("CSV...")
         self.export_csv_btn.setObjectName("graphExportCsv")
         self.export_csv_btn.clicked.connect(self._export_csv_dialog)
@@ -340,6 +378,7 @@ class GraphDock(QDockWidget):
             self._y_active = {}
             self._active_units = {}
             has_phase = bool(self._ac_phase_deg)
+            margin_notes = []
             for i, (name, mag) in enumerate(self._ac_mag_db.items()):
                 col = TRACE_COLORS[i % len(TRACE_COLORS)]
                 c_mag = pg.PlotDataItem(name=f"{name} |dB|", pen=pg.mkPen(col, width=2))
@@ -357,6 +396,17 @@ class GraphDock(QDockWidget):
                     c_ph.setData(self._ac_freq, ph)
                     self._y_active[f"{name} (deg)"] = ph
                     self._active_units[f"{name} (deg)"] = "deg"
+                    m = compute_bode_margins(self._ac_freq, mag, ph)
+                    bits = [f"peak={m['peak_db']:.1f}dB"]
+                    if math.isfinite(m["fc_hz"]):
+                        bits.append(f"fc={format_si(m['fc_hz'], 'Hz')}")
+                    if math.isfinite(m["pm_deg"]):
+                        bits.append(f"PM={m['pm_deg']:.1f}deg")
+                    if math.isfinite(m["gm_db"]):
+                        bits.append(f"GM={m['gm_db']:.1f}dB")
+                    margin_notes.append(f"{name}({', '.join(bits)})")
+            if margin_notes:
+                self.capture_status.setText("AC Bode | " + " | ".join(margin_notes))
             self.plot.showAxis("right", has_phase)
         elif mode == "DC Sweep":
             self.plot.setLabel("bottom", self._dc_label, units="V")
@@ -538,6 +588,43 @@ class GraphDock(QDockWidget):
             raise ValueError("no transient waveform available for audio export")
         name = trace_name if trace_name in self._traces else next(iter(self._traces))
         return export_trace_wav(path, self._t, self._traces[name], sample_rate=sample_rate)
+
+    def add_math_trace(self, expr: str, label: str | None = None) -> str:
+        """Evaluate a numpy expression over existing transient traces (e.g. 'VOUT - VIN') and plot it."""
+        if not len(self._t) or not self._traces:
+            raise ValueError("no transient traces available for math expression")
+        env = {"__builtins__": {}, "np": np, "abs": np.abs, "sqrt": np.sqrt,
+               "sin": np.sin, "cos": np.cos, "log10": np.log10, "t": self._t}
+        for name, arr in self._traces.items():
+            safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name)
+            env[safe] = arr
+        result = np.asarray(eval(expr, env, env), dtype=float)
+        if result.ndim == 0:
+            result = np.full_like(self._t, float(result))
+        if len(result) != len(self._t):
+            raise ValueError("expression must evaluate to a trace matching time length")
+        name = label or f"={expr}"
+        self._traces[name] = result
+        self._units[name] = "V"
+        self.view_mode.blockSignals(True)
+        self.view_mode.setCurrentText("Transient")
+        self.view_mode.blockSignals(False)
+        self._render_mode()
+        return name
+
+    def _add_math_trace_dialog(self) -> None:
+        if not self._traces:
+            return
+        names = ", ".join(self._traces)
+        expr, ok = QInputDialog.getText(
+            self, "Add Math Expression Trace",
+            f"Available traces: {names}\nExpression (e.g. VOUT - VIN or abs(VOUT)):"
+        )
+        if ok and expr.strip():
+            try:
+                self.add_math_trace(expr.strip())
+            except Exception as exc:
+                self.capture_status.setText(f"Math error: {exc}")
 
     def _export_wav_dialog(self) -> None:
         if not len(self._t) or not self._traces:

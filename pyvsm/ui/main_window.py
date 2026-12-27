@@ -7,14 +7,14 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QTimer, Qt
+from PySide6.QtCore import QSettings, QSize, QTimer, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox, QSlider,
                                QToolBar, QStyle, QVBoxLayout, QWidget)
 
 from .. import __version__
 from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
-                      run_monte_carlo, run_parametric_sweep)
+                      run_monte_carlo, run_parametric_sweep, run_temperature_sweep)
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_project, parse_spice_value, save_project)
 from ..model.demos import DEMOS, INSTRUMENT_DEMOS
@@ -23,15 +23,17 @@ from ..netlist import NetlistCompiler
 from .canvas_scene import PROBE, CircuitScene
 from .canvas_view import CircuitView
 from .counter_dock import CounterTimerDock
-from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, MonteCarloDialog,
-                      NoiseDialog, OperatingPointDialog, ParametricSweepDialog,
-                      PickDeviceDialog, SimulationLogDialog)
+from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, KeyboardShortcutsDialog,
+                      LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
+                      ParametricSweepDialog, PickDeviceDialog, SheetInfoDialog, SimulationLogDialog,
+                      TemperatureSweepDialog)
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
 from .inspector_dock import PropertyInspectorDock
 from .logic_analyser import LogicAnalyserDock
 from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
 from .protocol_dock import ProtocolDebuggerDock
+from .script_dock import ScriptingConsoleDock
 from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
 from .themes import LIGHT_QSS, THEMES, apply_canvas_palette
@@ -95,7 +97,10 @@ class MainWindow(QMainWindow):
         self.siggen = SignalGeneratorDock(self)
         self.counter = CounterTimerDock(self)
         self.protocol_debugger = ProtocolDebuggerDock(self)
+        self.script_console = ScriptingConsoleDock(self)
+        self.script_console.set_namespace_provider(self._script_namespace)
         self.current_theme = "Modern Light"
+        self._recent_files: list[str] = []
         self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.graph)
         self.addDockWidget(Qt.RightDockWidgetArea, self.scope)
@@ -106,10 +111,12 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.terminal)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.counter)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.protocol_debugger)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.script_console)
         self.tabifyDockWidget(self.graph, self.logic_analyser)
         self.tabifyDockWidget(self.graph, self.terminal)
         self.tabifyDockWidget(self.graph, self.counter)
         self.tabifyDockWidget(self.graph, self.protocol_debugger)
+        self.tabifyDockWidget(self.graph, self.script_console)
         self.tabifyDockWidget(self.scope, self.inspector)
         self.tabifyDockWidget(self.scope, self.siggen)
         self.tabifyDockWidget(self.scope, self.debugger)
@@ -122,12 +129,14 @@ class MainWindow(QMainWindow):
         self.terminal.hide()
         self.counter.hide()
         self.protocol_debugger.hide()
+        self.script_console.hide()
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.graph.ac_sweep_requested.connect(self.run_ac_sweep_dialog)
         self.graph.dc_sweep_requested.connect(self.run_dc_sweep_dialog)
         self.graph.noise_requested.connect(self.run_noise_dialog)
         self.graph.parametric_requested.connect(self.run_parametric_sweep_dialog)
         self.graph.monte_carlo_requested.connect(self.run_monte_carlo_dialog)
+        self.graph.temp_sweep_requested.connect(self.run_temperature_sweep_dialog)
         self.terminal.tx_submitted.connect(self._on_terminal_tx)
         self.debugger.step_requested.connect(self._step_live_mcu_dt)
         self.debugger.reset_requested.connect(self._reset_live_mcu)
@@ -190,6 +199,10 @@ class MainWindow(QMainWindow):
         self.act_paste = self._act("Paste", self.scene.paste_selection, "Ctrl+V")
         self.act_duplicate = self._act("Duplicate", self.scene.duplicate_selection, "Ctrl+D")
         self.act_pick_device = self._act("Pick Devices...", self.open_pick_device_dialog, "Ctrl+P")
+        self.act_lib_manager = self._act("Device Library Manager...", self.show_library_manager, "Ctrl+Shift+L")
+        self.act_add_note = self._act("Add Text Note...", self.add_text_note_dialog)
+        self.act_sheet_info = self._act("Sheet Title Block Properties...", self.edit_sheet_info_dialog)
+        self.act_shortcuts = self._act("Keyboard Shortcuts...", self.show_shortcuts_dialog)
         self.act_delete = self._act("Delete", self.scene.delete_selection, "Delete")
         self.act_zoom_in = self._act("Zoom In", self.view.zoom_in, "F6")
         self.act_zoom_out = self._act("Zoom Out", self.view.zoom_out, "F7")
@@ -207,12 +220,16 @@ class MainWindow(QMainWindow):
         self.act_noise = self._act("Spectral Noise Analysis...", self.run_noise_dialog)
         self.act_param_sweep = self._act("Parametric Sweep...", self.run_parametric_sweep_dialog)
         self.act_monte_carlo = self._act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
+        self.act_temp_sweep = self._act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
         self.act_live_mcu = self._act("Live Interactive MCU Mode", self._on_live_mcu_toggled, None, True)
         self.act_sim_log = self._act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
         self.act_bom = self._act("Bill of Materials / Explorer...", self.show_bom_explorer, "Ctrl+B")
         self.act_grid = self._act("Show Grid", self.scene.set_show_grid, "G", True)
         self.act_grid.setChecked(True)
         self.act_op_labels = self._act("Show Operating Point Labels", self.scene.set_show_op_annotations, None, True)
+        self.act_flow_arrows = self._act("Show Current Flow Arrows", self.scene.set_show_current_arrows, None, True)
+        self.act_flow_arrows.setChecked(True)
+        self.act_title_block = self._act("Show Title Block & Sheet Frame", self.scene.set_show_title_block, None, True)
         self.act_current_probe = self._act("Add current probe...", self.add_current_probe_dialog)
         self.act_differential_probe = self._act("Add differential voltage probe...", self.add_differential_probe_dialog)
         self.act_select = self._act("Select", self.select_mode, "Esc", True)
@@ -233,16 +250,21 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&File")
         for a in (self.act_new, self.act_open, self.act_import_kicad, self.act_save, self.act_save_as,
-                  None, self.act_export, self.act_export_schematic, None, self.act_quit):
+                  None, self.act_export, self.act_export_schematic):
             m.addSeparator() if a is None else m.addAction(a)
+        self.recent_menu = m.addMenu("Recent Projects")
+        self._load_recent_projects()
+        m.addSeparator()
+        m.addAction(self.act_quit)
         m = mb.addMenu("&Edit")
         for a in (self.act_undo, self.act_redo, None, self.act_copy, self.act_paste, self.act_duplicate, None,
                   self.act_rotate, self.act_mirror_x, self.act_mirror_y, self.act_delete, None,
-                  self.act_pick_device, self.act_bom):
+                  self.act_pick_device, self.act_lib_manager, self.act_bom, None,
+                  self.act_add_note, self.act_sheet_info, self.act_shortcuts):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
         for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area, self.act_center,
-                  None, self.act_grid, self.act_op_labels):
+                  None, self.act_grid, self.act_op_labels, self.act_flow_arrows, self.act_title_block):
             m.addSeparator() if a is None else m.addAction(a)
         theme_menu = m.addMenu("Theme")
         self.theme_actions: dict[str, QAction] = {}
@@ -264,10 +286,11 @@ class MainWindow(QMainWindow):
         m.addAction(self.protocol_debugger.toggleViewAction())
         m.addAction(self.terminal.toggleViewAction())
         m.addAction(self.debugger.toggleViewAction())
+        m.addAction(self.script_console.toggleViewAction())
         m = mb.addMenu("&Simulate")
         for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
                   self.act_live_mcu, None, self.act_dc_op, self.act_ac_sweep, self.act_dc_sweep,
-                  self.act_noise, self.act_param_sweep, self.act_monte_carlo,
+                  self.act_noise, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep,
                   None, self.act_check, self.act_sim_log):
             m.addSeparator() if a is None else m.addAction(a)
         m.addAction(self.act_current_probe)
@@ -484,8 +507,71 @@ class MainWindow(QMainWindow):
         self.scene.set_theme_colors(theme.canvas_bg, theme.grid_color)
         if hasattr(self.palette, "overview"):
             self.palette.overview.update()
+        self.scene._rebuild_title_block()
         for tname, act in getattr(self, "theme_actions", {}).items():
             act.setChecked(tname == name)
+
+    def _script_namespace(self) -> dict:
+        return {
+            "win": self,
+            "circuit": self.circuit,
+            "engine": self.engine,
+            "coordinator": self.coordinator,
+            "K": ComponentKind,
+            "run_op": self.run_dc_op,
+            "run_ac": self.run_ac_sweep,
+            "run_parametric_sweep": self.run_parametric_sweep,
+            "run_monte_carlo": self.run_monte_carlo,
+            "run_temperature_sweep": self.run_temperature_sweep,
+        }
+
+    def _load_recent_projects(self) -> None:
+        settings = QSettings("PyVSM", "PyVSMWorkbench")
+        raw = settings.value("recent_projects", [])
+        self._recent_files = [str(p) for p in raw if p][:8] if isinstance(raw, list) else []
+        self._rebuild_recent_menu()
+
+    def _record_recent_project(self, path: str | Path) -> None:
+        s = str(Path(path).resolve())
+        self._recent_files = [s] + [p for p in self._recent_files if p != s][:7]
+        QSettings("PyVSM", "PyVSMWorkbench").setValue("recent_projects", self._recent_files)
+        self._rebuild_recent_menu()
+
+    def _rebuild_recent_menu(self) -> None:
+        if not hasattr(self, "recent_menu"):
+            return
+        self.recent_menu.clear()
+        if not self._recent_files:
+            empty = self.recent_menu.addAction("(No recent projects)")
+            empty.setEnabled(False)
+            return
+        for p in self._recent_files:
+            act = self.recent_menu.addAction(Path(p).name)
+            act.setToolTip(p)
+            act.triggered.connect(lambda _=False, fp=p: self.open_project(fp))
+
+    def show_library_manager(self) -> None:
+        dlg = LibraryManagerDialog(self)
+        if not self.suppress_dialogs:
+            dlg.exec()
+
+    def show_shortcuts_dialog(self) -> None:
+        dlg = KeyboardShortcutsDialog(self.actions(), self)
+        if not self.suppress_dialogs:
+            dlg.exec()
+
+    def add_text_note_dialog(self) -> None:
+        text, ok = QInputDialog.getText(self, "Add Schematic Text Note", "Note text:")
+        if ok and text.strip():
+            pos = getattr(self, "_cursor_pos", (6, 2))
+            self.circuit.add_note(text.strip(), pos)
+
+    def edit_sheet_info_dialog(self) -> None:
+        dlg = SheetInfoDialog(self.circuit.sheet_info, self)
+        if not self.suppress_dialogs and dlg.exec() == dlg.DialogCode.Accepted:
+            self.circuit.set_sheet_info(**dlg.values())
+            self.act_title_block.setChecked(True)
+            self.scene.set_show_title_block(True)
 
     def _on_selection_changed(self, refs: list[str]) -> None:
         self.selection_label.setText(f"{len(refs)} selected")
@@ -572,6 +658,7 @@ class MainWindow(QMainWindow):
         self.circuit._notify()
         self.project_path = Path(path)
         self.project_name = Path(path).name
+        self._record_recent_project(path)
         self._saved_snapshot = self.circuit.to_dict()
         self._update_title()
         self.view.fit_all()
@@ -694,6 +781,7 @@ class MainWindow(QMainWindow):
         save_project(self.circuit, path)
         self.project_path = Path(path)
         self.project_name = self.project_path.name
+        self._record_recent_project(path)
         self._saved_snapshot = self.circuit.to_dict()
         self._update_title()
         self.statusBar().showMessage(f"Saved {path}", 4000)
@@ -1035,6 +1123,32 @@ class MainWindow(QMainWindow):
                 self._set_hint(f"Monte Carlo error: {exc}")
                 if not self.suppress_dialogs:
                     QMessageBox.warning(self, "Monte Carlo failed", str(exc))
+
+    def run_temperature_sweep(self, temps_c: list[float], analysis: str = "dc"):
+        if not self._ensure_engine():
+            return None
+        if not self.show_erc():
+            return None
+        assert self.engine is not None
+        res = run_temperature_sweep(self.engine, self.circuit, temps_c=temps_c, analysis=analysis)
+        self.graph.set_family_data(res.title, res.curves, res.x_label, res.x_unit,
+                                   res.y_label, res.y_unit, log_x=res.log_x)
+        self.graph.show()
+        self.graph.raise_()
+        self._set_hint(res.summary)
+        return res
+
+    def run_temperature_sweep_dialog(self) -> None:
+        if not self._ensure_engine():
+            return
+        dlg = TemperatureSweepDialog(self)
+        if self.suppress_dialogs or dlg.exec() == dlg.DialogCode.Accepted:
+            try:
+                self.run_temperature_sweep(**dlg.parameters())
+            except (ValueError, SimulationError) as exc:
+                self._set_hint(f"Temperature sweep error: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Temperature sweep failed", str(exc))
 
     def open_pic_firmware(self) -> None:
         self.pause()

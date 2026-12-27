@@ -42,15 +42,28 @@ class CircuitScene(QGraphicsScene):
         self._probes: dict[str, ProbeItem] = {}
         self._current_markers = {}
         self._op_badges: list = []
+        self._flow_arrows: list = []
+        self._note_items: dict[str, object] = {}
+        self._title_block_items: list = []
         self._last_ext = None
         self._clipboard: dict | None = None
         self.show_grid = True
         self.show_op_annotations = False
+        self.show_current_arrows = True
+        self.show_title_block = False
         self._grid_color = QColor("#c8c9b6")
         self.setBackgroundBrush(QBrush(QColor("#ffffef")))
         circuit.add_listener(self.refresh)
         self.selectionChanged.connect(lambda: self.selection_refs_changed.emit(self.selected_refs()))
         self.refresh()
+
+    def set_show_current_arrows(self, on: bool) -> None:
+        self.show_current_arrows = bool(on)
+        self._rebuild_flow_arrows()
+
+    def set_show_title_block(self, on: bool) -> None:
+        self.show_title_block = bool(on)
+        self._rebuild_title_block()
 
     def set_theme_colors(self, canvas_bg: str, grid_color: str) -> None:
         self._grid_color = QColor(grid_color)
@@ -65,6 +78,7 @@ class CircuitScene(QGraphicsScene):
     def set_show_op_annotations(self, on: bool) -> None:
         self.show_op_annotations = bool(on)
         self._rebuild_op_badges()
+        self._rebuild_flow_arrows()
 
     def hover_net_text(self, pt: Point) -> str:
         """Return live net name and simulated voltage at grid point `pt`, or empty string."""
@@ -174,6 +188,9 @@ class CircuitScene(QGraphicsScene):
         self._items.clear(); self._wires.clear(); self._probes.clear()
         self._current_markers.clear()
         self._op_badges.clear()
+        self._flow_arrows.clear()
+        self._note_items.clear()
+        self._title_block_items.clear()
         for w in self.circuit.wires.values():
             item = WireItem(w.wire_id, w.start, w.end)
             self.addItem(item)
@@ -201,11 +218,55 @@ class CircuitScene(QGraphicsScene):
             marker.setZValue(4)
             self._current_markers[probe.probe_id] = marker
         self._add_junctions()
+        for nid, note in self.circuit.notes.items():
+            item = self.addSimpleText(note.text, QFont("Segoe UI", note.font_size, QFont.Bold))
+            item.setBrush(QBrush(QColor(note.color)))
+            item.setPos(to_px(note.grid_pos))
+            item.setZValue(6)
+            self._note_items[nid] = item
+        self._rebuild_title_block()
         for rid, it in {**self._items, **self._wires, **self._probes}.items():
             if rid in keep:
                 it.setSelected(True)
         if self._results:
             self._paint_results()
+
+    def _rebuild_title_block(self) -> None:
+        for item in self._title_block_items:
+            if item.scene() is self:
+                self.removeItem(item)
+        self._title_block_items.clear()
+        if not self.show_title_block:
+            return
+        bounds = self.itemsBoundingRect()
+        if bounds.isEmpty():
+            bounds = QRectF(0, 0, 960, 600)
+        frame = bounds.adjusted(-80, -80, 120, 120)
+        if frame.width() < 900:
+            frame.setWidth(900)
+        if frame.height() < 600:
+            frame.setHeight(600)
+        pen = QPen(QColor("#5b6e82"), 2)
+        outer = self.addRect(frame, pen)
+        outer.setZValue(-2)
+        self._title_block_items.append(outer)
+        box = QRectF(frame.right() - 280, frame.bottom() - 78, 280, 78)
+        tb = self.addRect(box, pen, QBrush(QColor(245, 248, 250, 210) if self.backgroundBrush().color().lightness() > 128 else QColor(24, 34, 46, 220)))
+        tb.setZValue(-1)
+        self._title_block_items.append(tb)
+        info = self.circuit.sheet_info
+        text_col = QColor("#123a63") if self.backgroundBrush().color().lightness() > 128 else QColor("#dce4ee")
+        lines = [
+            f"TITLE: {info.get('title', 'Untitled')}",
+            f"REV: {info.get('revision', 'Rev 1.0')}  |  SIZE: {info.get('size', 'A4')}",
+            f"AUTHOR: {info.get('author') or '--'}  |  DATE: {info.get('date') or '--'}",
+        ]
+        for idx, ln in enumerate(lines):
+            ti = self.addSimpleText(ln, QFont("Consolas", 8, QFont.Bold if idx == 0 else QFont.Normal))
+            ti.setBrush(QBrush(text_col))
+            ti.setPos(box.left() + 8, box.top() + 8 + idx * 22)
+            ti.setZValue(0)
+            self._title_block_items.append(ti)
 
     def _add_junctions(self) -> None:
         counts: dict[Point, int] = {}
@@ -259,6 +320,43 @@ class CircuitScene(QGraphicsScene):
             probe = self.circuit.current_probes[pid]
             marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}")
         self._clear_op_badges()
+        self._clear_flow_arrows()
+
+    def _clear_flow_arrows(self) -> None:
+        for item in self._flow_arrows:
+            if item.scene() is self:
+                self.removeItem(item)
+        self._flow_arrows.clear()
+
+    def _rebuild_flow_arrows(self) -> None:
+        self._clear_flow_arrows()
+        if not self.show_current_arrows or not self._results:
+            return
+        ext = self._results["ext"]
+        volts = self._results["v"]
+        for ref, item in self._items.items():
+            comp = item.comp
+            if comp.kind == K.RESISTOR:
+                na = ext.pin_to_node.get(f"{ref}.A")
+                nb = ext.pin_to_node.get(f"{ref}.B")
+                if na in volts and nb in volts:
+                    r_val = parse_spice_value(comp.params["value"])
+                    amps = (volts[na] - volts[nb]) / max(r_val, 1e-12)
+                    if abs(amps) > 1e-6:
+                        pa = to_px(comp.pin_world("A"))
+                        pb = to_px(comp.pin_world("B"))
+                        mid = QPointF((pa.x() + pb.x()) / 2.0, (pa.y() + pb.y()) / 2.0)
+                        dx, dy = (pb.x() - pa.x(), pb.y() - pa.y()) if amps > 0 else (pa.x() - pb.x(), pa.y() - pb.y())
+                        ang = math.atan2(dy, dx)
+                        p_tip = QPointF(mid.x() + 18 * math.cos(ang), mid.y() + 18 * math.sin(ang))
+                        p_l = QPointF(p_tip.x() - 7 * math.cos(ang - 0.55), p_tip.y() - 7 * math.sin(ang - 0.55))
+                        p_r = QPointF(p_tip.x() - 7 * math.cos(ang + 0.55), p_tip.y() - 7 * math.sin(ang + 0.55))
+                        path = QPainterPath(p_l)
+                        path.lineTo(p_tip)
+                        path.lineTo(p_r)
+                        arr = self.addPath(path, QPen(QColor("#e0532c"), 2.2))
+                        arr.setZValue(7)
+                        self._flow_arrows.append(arr)
 
     def _clear_op_badges(self) -> None:
         for item in self._op_badges:
@@ -279,7 +377,8 @@ class CircuitScene(QGraphicsScene):
                 continue
             placed_nodes.add(node)
             label = self.addSimpleText(f"{node}:{format_si(volts[node], 'V')}", font)
-            label.setBrush(QBrush(QColor("#0f5132")))
+            dark = self.backgroundBrush().color().lightness() < 128
+            label.setBrush(QBrush(QColor("#73f0a8") if dark else QColor("#0f5132")))
             label.setPos(to_px(pt) + QPointF(6, -16))
             label.setZValue(8)
             self._op_badges.append(label)
@@ -356,6 +455,11 @@ class CircuitScene(QGraphicsScene):
                     (volts.get(ext.pin_to_node.get(f"{ref}.IN{i}"), 0.0) - v_com) > 1.0
                     for i in range(4)
                 ]
+            elif item.comp.kind == K.STEPPER_MOTOR:
+                va = volts.get(ext.pin_to_node.get(f"{ref}.A+"), 0.0) - volts.get(ext.pin_to_node.get(f"{ref}.A-"), 0.0)
+                vb = volts.get(ext.pin_to_node.get(f"{ref}.B+"), 0.0) - volts.get(ext.pin_to_node.get(f"{ref}.B-"), 0.0)
+                if abs(va) > 0.2 or abs(vb) > 0.2:
+                    item.stepper_angle = math.degrees(math.atan2(vb, va)) % 360.0
             item.update()
         for pid, item in self._probes.items():
             probe = self.circuit.probes[pid]
@@ -376,6 +480,7 @@ class CircuitScene(QGraphicsScene):
                 value = r["i"].get(f"i({name.lower()})", math.nan)
             marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}: {format_si(probe.direction * value, 'A')}")
         self._rebuild_op_badges()
+        self._rebuild_flow_arrows()
 
     # ---------------------------------------------------------------- tools
     def begin_placement(self, what: ComponentKind | str | None) -> None:
@@ -511,7 +616,7 @@ class CircuitScene(QGraphicsScene):
         if self.placing == PROBE:
             self.circuit.add_probe(pt)
         else:
-            self.circuit.add_component(self.placing, pt, self.place_rotation)
+            self.circuit.add_component(self.placing, pt, self.place_rotation, auto_split_wire=True)
         self._update_ghost(pt)
 
     def _extend_wire(self, pt: Point) -> None:
