@@ -27,7 +27,8 @@ pyvsm = "pyvsm.__main__:main"
 include = ["pyvsm*"]
 
 [tool.setuptools.package-data]
-"pyvsm" = ["examples/pdf_mwes/*.json", "examples/pdf_mwes/*/*.asm", "examples/pdf_mwes/*/*.hex"]
+"pyvsm" = ["examples/pdf_mwes/*.json", "examples/pdf_mwes/*/*.asm", "examples/pdf_mwes/*/*.hex",
+           "examples/source_debug/*.elf", "examples/source_debug/*.c", "examples/source_debug/*.ld"]
 "pyvsm.link" = ["boards/*.json", "spec/*.json"]
 "pyvsm.backends" = ["examples/*.S", "examples/*.asm"]
 "pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.json", "examples/*/*/*.elf", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm", "examples/*/*/README.md", "examples/*/*/LICENSE.txt"]

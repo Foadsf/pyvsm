@@ -19,11 +19,13 @@ import time
 
 import numpy as np
 
+from ..debug import DwarfError, Program
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import NetlistCompiler
 from .cores import CORES, LiveCore, PinState
+from .debugger import CoreDebugger, DebugError, NetCondition
 
 # Stored doubles after which the analysis restarts from its own state, to bound the memory (32 MB).
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
@@ -135,6 +137,11 @@ class LiveSession:
         self._stuck_at = -1.0
         self.failed = False                     # the analysis is lost, not only an edit
         self._pending: list = []
+        self.halt: dict | None = None           # why the last `advance` ended early: a breakpoint or a step
+        self._lines: list[tuple[str, str, int]] = []
+        self._conditions: list[NetCondition] = []
+        self._debuggers: dict[str, CoreDebugger | str] = {}     # or why there is none
+        self._late: list = []                   # pin changes of controllers that ran past a halt
         self._probe_stop()
         try:
             self._make_cores()
@@ -151,6 +158,8 @@ class LiveSession:
             if ref not in wanted or (old.kind, old.params) != (wanted[ref].kind, wanted[ref].params):
                 self.cores.pop(ref).close()
                 self._pin_states.pop(ref, None)
+                self._debuggers.pop(ref, None)
+                self._late = [item for item in self._late if item[1] != ref]
         for ref, comp in wanted.items():
             if ref not in self.cores:
                 self.cores[ref] = CORES[comp.kind](comp, self.base_dir)
@@ -196,6 +205,7 @@ class LiveSession:
 
     def _start(self, initial: dict[str, float]) -> None:
         self.ext, deck = self._compile(self.circuit)
+        self._resolve_conditions()
         self._deck_lines = deck.splitlines()
         periods = list(_source_periods(self.circuit))
         reactive = any(c.kind in (K.CAPACITOR, K.INDUCTOR, K.TRANSFORMER, K.DC_MOTOR, K.STEPPER_MOTOR, K.NE555, K.LM741)
@@ -271,6 +281,89 @@ class LiveSession:
                 release.append(f"alter r{name}_hold = 1e12".lower())
         return out, release
 
+    # -------------------------------------------------------------- breakpoints
+    def set_breakpoints(self, lines: list[tuple[str, str, int]], conditions: list[tuple]) -> list[str]:
+        """Replace all breakpoints: (controller, source file, line) and (net, kind, value, label).
+
+        Returns what cannot be set. The rest works."""
+        self._lines = list(lines)
+        known = {condition.key: condition for condition in self._conditions}
+        wanted = [NetCondition(*item) for item in conditions]
+        self._conditions = [known.get(condition.key, condition) for condition in wanted]
+        problems = self._resolve_conditions()
+        for condition in self._conditions:
+            if condition.node in self._volts and condition.is_high is None:
+                condition.update(self._volts[condition.node])
+        return problems + self._set_lines()
+
+    def _set_lines(self) -> list[str]:
+        problems = []
+        for ref in self.cores:
+            lines = [(file, line) for name, file, line in self._lines if name == ref]
+            if lines or isinstance(self._debuggers.get(ref), CoreDebugger):
+                try:
+                    problems += [f"{ref}: {text}" for text in self.debugger(ref).set_breakpoints(lines)]
+                except DebugError as exc:
+                    problems.append(str(exc))
+        return problems
+
+    def _resolve_conditions(self) -> list[str]:
+        return [text for condition in self._conditions if (text := condition.resolve(self.ext.pin_to_node))]
+
+    def debugger(self, ref: str) -> CoreDebugger:
+        """The debugger of a controller; its debug information is read at the first use."""
+        if ref not in self._debuggers:
+            core = self.cores.get(ref)
+            if core is None or not core.source_level:
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4 and MSP430 cores"
+            else:
+                try:
+                    path = core.firmware()
+                    if path is None:
+                        raise DwarfError("no firmware file is set")
+                    self._debuggers[ref] = CoreDebugger(core.cpu, Program(path))
+                except (DwarfError, OSError) as exc:
+                    self._debuggers[ref] = f"{ref}: {exc}"
+        found = self._debuggers[ref]
+        if isinstance(found, str):
+            raise DebugError(found)
+        return found
+
+    def start_source_step(self, ref: str, kind: str) -> None:
+        self.debugger(ref).start_step(kind)
+
+    def leave_breakpoints(self) -> None:
+        """Before a run goes on from a pause: a breakpoint at the present instruction does not stop it again."""
+        if self.time > 0:
+            for debugger in self._debuggers.values():
+                if isinstance(debugger, CoreDebugger):
+                    debugger.leave()
+
+    def cancel_steps(self) -> None:
+        for debugger in self._debuggers.values():
+            if isinstance(debugger, CoreDebugger):
+                debugger.cancel_step()
+
+    def source_state(self, ref: str) -> dict:
+        """Source position, call stack and variables, or {"problem": text}."""
+        try:
+            return self.debugger(ref).state()
+        except DebugError as exc:
+            return {"problem": str(exc)}
+
+    def _condition_met(self) -> bool:
+        """Follow the conditions after ngspice stopped. True if one is met; sets `halt`."""
+        met = False
+        for condition in self._conditions:
+            if condition.node not in self._volts:
+                continue
+            volts = self._volts[condition.node]
+            changed, hit = condition.update(volts)
+            if hit and not met:
+                met = True
+                self.halt = {"reason": "net", "net": condition.net, "ref": "", "text": condition.text(volts)}
+        return met
+
     # ------------------------------------------------------------------- edits
     def update(self, circuit: CircuitGraph) -> bool:
         """Adopt an edited circuit. Returns True if the analysis had to restart."""
@@ -284,10 +377,13 @@ class LiveSession:
         except Exception:                       # an unfinished edit: the previous circuit goes on
             self.circuit = previous
             self._make_cores()
+            self._set_lines()
             raise
+        self._set_lines()
         commands = self._alterations(deck.splitlines())
         if commands is not None and ext.pin_to_node == self.ext.pin_to_node:
             self.ext = ext
+            self._resolve_conditions()
             self._deck_lines = deck.splitlines()
             if commands and not self._first:
                 for command in commands:
@@ -350,27 +446,65 @@ class LiveSession:
         self._lib.ngSpice_SetBkpt(self.time - self._origin + 1e-7)
 
     # ----------------------------------------------------------------- advance
-    def _run_analog(self, until: float) -> None:
-        """Continue the transient to exactly `until`."""
+    def _run_analog(self, until: float) -> bool:
+        """Continue the transient to exactly `until`. False if a net condition was met before; `halt` tells which."""
         # An analysis of a long pause may take several budgets.
         if not self._first and self._length >= self._max_points:
             self._restart()
         if self._first:
             # A few short steps let go of the held state. Not shorter: ngspice begins with 1 % of this time,
             # and femtoseconds with microfarads leave no significant digits.
-            self._resume(self.time + 0.01 * self.max_step)
+            if not self._continue(self.time + 0.01 * self.max_step):
+                return False
         if until > self.time + 1e-12:
             try:
-                self._resume(until)
+                return self._continue(until)
             except LiveError:
                 # The integrator got stuck. A new analysis from the last good state usually gets past it.
                 if self._digital or self.time <= self._stuck_at + 10 * self.max_step:
                     raise
                 self._stuck_at, self.failed = self.time, False
                 self._restart()
-                self._resume(self.time + 0.01 * self.max_step)
+                if not self._continue(self.time + 0.01 * self.max_step):
+                    return False
                 if until > self.time + 1e-12:
-                    self._resume(until)
+                    return self._continue(until)
+        return True
+
+    def _continue(self, until: float) -> bool:
+        self._resume(until if self._first or not self._conditions else self._next_look(until))
+        if not self._conditions:
+            return True
+        while not self._condition_met():
+            before = self.time
+            if until <= before + 1e-12:
+                return True
+            self._resume(self._next_look(until))    # a condition that has only ended is armed again
+            if self.time <= before:
+                return True
+        return False
+
+    def _next_look(self, until: float) -> float:
+        """Where to stop next while net conditions are set.
+
+        ngspice reports a crossing at the end of the time step that contains it, and a step can take 1 ms.
+        Going to the crossing that the present slope predicts makes the last step a short one."""
+        target = min(until, self.time + 1e-3)
+        if self._length < 2:
+            return target
+        t0, t1 = self._last_two("time")
+        for condition in self._conditions:
+            if condition.node in self._vectors and t1 > t0:
+                v0, v1 = self._last_two(condition.node)
+                slope = (v1 - v0) / (t1 - t0)
+                left = (condition.low if condition.is_high else condition.high) - v1
+                if slope * left > 0:
+                    target = min(target, self.time + max(1.02 * left / slope, 1e-8))
+        return target if until - target > 1e-9 else until
+
+    def _last_two(self, name: str) -> tuple[float, float]:
+        info = self._info(self._vectors[name][0])
+        return info.v_realdata[info.v_length - 2], info.v_realdata[info.v_length - 1]
 
     def _resume(self, until: float) -> None:
         local = until - self._origin
@@ -384,6 +518,10 @@ class LiveSession:
             if not self._first:
                 self._lib.ngSpice_SetBkpt(local)
             self._command(f"stop when time > {local - 1e-12:.17g}")
+        if not self._first:
+            for condition in self._conditions:
+                if condition.node and condition.is_high is not None:
+                    self._command(condition.stop_command())
         self._command("run" if self._first else "resume", runs=True)
         if self._first:
             self._first = False
@@ -478,33 +616,66 @@ class LiveSession:
         return self._origin + tail(self._vectors["time"][0]), by_kind["v"], by_kind["i"]
 
     def advance(self, duration: float) -> float:
-        """Advance circuit and controllers by `duration`; returns the simulated time."""
+        """Advance circuit and controllers by `duration`, or to a breakpoint (`halt`); returns the simulated time."""
         end = self.time + duration
+        self.halt = None
         if not self.cores:
             self._run_analog(end)
             return self.time
-        if self._first:
-            self._run_analog(self.time)
-        while end - self.time > 1e-12:
+        if self._first and not self._run_analog(self.time):
+            return self.time
+        while end - self.time > 1e-12 and not self.halt:
             start = self.time
             horizon = min(end, start + self.interval)
-            changes, reached = [], horizon
+            changes, reached, stopped, given = self._late, horizon, "", {}
+            self._late = []
             for ref, core in self.cores.items():
                 vdd_node, vss_node = (self.ext.pin_to_node[f"{ref}.{n}"] for n in core.supply)
                 vss = self._volts.get(vss_node, 0.0)
                 vdd = self._volts.get(vdd_node, 0.0) - vss
                 inputs = {pin: self._volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
+                given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
                 stop, events = core.advance(start, reached, inputs, vdd)
+                if core.stopped:
+                    stopped = ref
                 reached = min(reached, stop)
                 changes += [(at, ref, delta) for at, delta in events]
-            for at, ref, delta in sorted(changes, key=lambda item: item[0]):
-                if at - self.time > 1e-10:
-                    self._run_analog(at)
-                self._set_pins(ref, delta)
+            changes.sort(key=lambda item: item[0])
+            if stopped:                                 # another controller may be ahead of the one that stopped
+                self._late = [item for item in changes if item[0] > reached + 1e-10]
+                changes = changes[:len(changes) - len(self._late)]
+            met, done = False, {}
+            while changes and not met:
+                at, ref, delta = changes[0]
+                met = at - self.time > 1e-10 and not self._run_analog(at)
+                if not met:
+                    changes.pop(0)
+                    done[ref] = at
+                    self._set_pins(ref, delta)
             # A lockstep stop needs the circuit to settle for a moment before the input is read.
-            self._run_analog(max(reached, self.time + 1e-9) if reached < horizon else reached)
+            if met or not self._run_analog(max(reached, self.time + 1e-9) if reached < horizon else reached):
+                self._go_back(start, given, changes, done)
+            elif stopped:
+                reason = self._debuggers[stopped].take_stop()
+                self.halt = {"reason": reason, "ref": stopped, "net": "", "text": f"{stopped}: {reason}"}
         return self.time
 
+    def _go_back(self, start: float, given: dict, changes: list, done: dict[str, float]) -> None:
+        """A net condition was met while the controllers were already ahead: repeat their run up to the present time.
+
+        One that cannot go back stays ahead, and its remaining pin changes follow later."""
+        self.cancel_steps()
+        for ref, (state, inputs, vdd) in given.items():
+            core = self.cores[ref]
+            if state is None:
+                self._late += [item for item in changes if item[1] == ref]
+                continue
+            self._late = [item for item in self._late if item[1] != ref]
+            core.restore(state)
+            # The circuit already has the pin changes up to `done`: the instruction that made the last one is over.
+            core.advance(start, max(self.time, done.get(ref, start) + 1 / core.cycle_hz), inputs, vdd)
+            now = core.pins()
+            self._set_pins(ref, {pin: state for pin, state in now.items() if state != self._pin_states[ref][pin]})
     def advance_wall(self, duration: float, budget_s: float) -> float:
         """Advance up to `duration`, but return after about `budget_s` of computing."""
         end, started = self.time + duration, time.perf_counter()
@@ -522,6 +693,8 @@ class LiveSession:
             elif now - t0 > budget_s / 3:
                 piece = max(piece / 2, 1e-7)
             self._piece = piece
+            if self.halt:
+                break
             if external and not self._coupling and len(self.cores) == 1:
                 # An exchange with another process costs the same however short it is. Exchange less
                 # often when that keeps the pace of real time, up to 8 ms.

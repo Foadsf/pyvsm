@@ -1,6 +1,6 @@
 """Build the Cortex-M self test and record QEMU's output as the reference.
 
-    python tests/fixtures/arm/build.py [seed] [-O2]
+    python tests/fixtures/arm/build.py [seed] [-O2]     the committed file: seed 7, -O2
 
 Needs clang, ld.lld and qemu-system-arm. The random block is generated from the seed: straight-line
 data processing, IT blocks, multiplies, bit fields and memory accesses, whose registers are printed.
@@ -92,15 +92,19 @@ def random_block(seed: int, count: int = 900) -> str:
 
 
 def build(seed: int, opt: str, elf: Path, work: Path) -> None:
+    """The ELF keeps its debug information. Its paths are relative to this directory, also those of the compiler headers."""
     work.mkdir(parents=True, exist_ok=True)
-    asm = work / f"random_{seed}.s"
-
-
+    asm, obj = work / f"random_{seed}.s", work / f"random_{seed}.o"
     asm.write_text(random_block(seed), encoding="ascii")
-    subprocess.run(["clang", "--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mfloat-abi=soft", "-ffreestanding", "-nostdlib",
-                    "-fuse-ld=lld", "-Wl,-s,-z,max-page-size=16", "-Wno-parentheses", opt, "-T", str(HERE / "selftest.ld"), str(HERE / "selftest.c"), str(asm),
-                    "-o", str(elf)], check=True)
-
+    target = ["clang", "--target=thumbv7em-none-eabi", "-mcpu=cortex-m4"]
+    resources = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run([*target, "-c", str(asm), "-o", str(obj)], check=True)
+    subprocess.run([*target, "-mfloat-abi=soft", "-ffreestanding", "-nostdlib", "-gdwarf-5", "-fdebug-compilation-dir=.",
+                    f"-ffile-prefix-map={resources}=clang", "-fuse-ld=lld", "-Wl,-z,max-page-size=16", "-Wno-parentheses", opt,
+                    "-T", "selftest.ld", "selftest.c", str(obj.resolve()), "-o", str(elf.resolve())], check=True, cwd=HERE)
+    data = elf.read_bytes()
+    if str(Path.home()).encode() in data or str(HERE).encode() in data or resources.encode() in data:
+        raise SystemExit("the ELF file contains paths of this computer")
 
 def qemu(elf: Path, seconds: float = 4.0) -> str:
     proc = subprocess.Popen(["qemu-system-arm", "-M", "netduinoplus2", "-display", "none", "-monitor", "none", "-serial", "stdio",
@@ -120,7 +124,7 @@ def qemu(elf: Path, seconds: float = 4.0) -> str:
 
 
 if __name__ == "__main__":
-    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 7
     build(seed, sys.argv[2] if len(sys.argv) > 2 else "-O2", HERE / "selftest.elf", HERE / "_build")
     (HERE / "selftest.expected").write_text(qemu(HERE / "selftest.elf"), encoding="ascii")
     print((HERE / "selftest.expected").read_text())

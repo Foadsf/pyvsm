@@ -10,6 +10,8 @@
 - At power-on capacitors are empty and coils carry no current. The operating point is solved under that condition.
 - A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works.
 
+- Breakpoints on source lines and on net conditions are evaluated in the worker, so they pause the simulation at the moment itself and not at the next frame. See [SOURCE_DEBUGGING.md](SOURCE_DEBUGGING.md).
+
 ## Pace
 
 The status bar shows simulated time per real time. *Real time* limits the speed to 1; slower settings and *Maximum speed* are in the toolbar. When the computer is too slow the simulation runs slower; its results do not change.

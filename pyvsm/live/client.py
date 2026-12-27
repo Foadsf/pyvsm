@@ -38,7 +38,7 @@ class LiveClient:
             cls._spare = _spawn()
 
     def __init__(self, circuit, base_dir=".", run: bool = True, speed: float = 1.0,
-                 max_step: float | None = None) -> None:
+                 max_step: float | None = None, breakpoints: tuple = ((), ()), source: bool = False) -> None:
         self.error: str | None = None
         self.details = ""
         self._extracted = None
@@ -49,7 +49,9 @@ class LiveClient:
         self._process = spare if spare is not None and spare.poll() is None else _spawn()
         for target in (self._read, self._read_errors):
             threading.Thread(target=target, daemon=True).start()
-        self._send("start", circuit.to_dict(), str(base_dir), {"run": run, "speed": speed, "max_step": max_step})
+        self._send("start", circuit.to_dict(), str(base_dir), {
+            "run": run, "speed": speed, "max_step": max_step, "source": source,
+            "breakpoints": (list(breakpoints[0]), list(breakpoints[1]))})
 
     # ---------------------------------------------------------------- transport
     def _read(self) -> None:
@@ -88,6 +90,16 @@ class LiveClient:
 
     def step(self, dt_s: float) -> None:
         self._send("step", dt_s)
+
+    def set_breakpoints(self, lines, conditions) -> None:
+        """Replace all: (controller, source file, line) and (net or pin, kind, value, label), see `NetCondition`.
+
+        A breakpoint pauses the simulation; the next frame has the reason in `halt`."""
+        self._send("breakpoints", list(lines), list(conditions))
+
+    def source_step(self, ref: str, kind: str) -> None:
+        """Run to the next source line of a controller: "into", "over" or "out"."""
+        self._send("source_step", ref, kind)
 
     def set_speed(self, speed: float) -> None:
         """Simulated seconds per second; 0 runs as fast as the computer allows."""

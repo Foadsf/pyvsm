@@ -7,6 +7,7 @@ lockstep stop earlier, namely before they read an input after changing an output
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
@@ -41,6 +42,8 @@ class LiveCore:
     label = ""
     interval = 1e-3         # longest time between two looks at the input pins
     external = False        # runs in another process, so every exchange has a fixed cost
+    source_level = False    # the CPU can stop at an address and show its registers and memory
+    stopped = False         # the debugger ended the last `advance`
 
     def __init__(self, comp, base_dir: Path) -> None:
         self.comp = comp
@@ -79,8 +82,27 @@ class LiveCore:
     def messages(self) -> list[str]:
         return []
 
+    def snapshot(self):
+        """State to go back to with `restore`, or None if this controller cannot go back."""
+        return None
+
+    def restore(self, state) -> None:
+        raise NotImplementedError
+
     def close(self) -> None:
         pass
+
+
+def _put_back(current, saved):
+    """Restore containers in place: decoded instructions hold references to them."""
+    if type(current) is not type(saved) or not isinstance(current, (list, dict, set, bytearray)):
+        return saved
+    if isinstance(current, (list, bytearray)):
+        current[:] = saved
+    else:
+        current.clear()
+        current.update(saved)
+    return current
 
 
 class _Recorder(list):
@@ -98,6 +120,8 @@ class _Recorder(list):
 class _CycleCore(LiveCore):
     """A built-in CPU with `cycles`, `run_until`, `lockstep` and an event list."""
     event_list = "pin_events"
+    # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
+    constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops"}
 
     def __init__(self, comp, base_dir: Path, cpu, cycle_hz: float) -> None:
         super().__init__(comp, base_dir)
@@ -131,11 +155,12 @@ class _CycleCore(LiveCore):
         self.set_inputs(volts, vdd)
         target = round((end - self._origin) * self.cycle_hz)
         cpu.run_until(target)
+        self.stopped = getattr(cpu, "stopped", False)
         if cpu.uart_tx:
             self.uart_out += cpu.uart_tx
             cpu.uart_tx.clear()
         when = lambda cycle: max(start, min(end, self._origin + cycle / self.cycle_hz))
-        reached = end if cpu.cycles >= target else when(cpu.cycles)
+        reached = end if cpu.cycles >= target and not self.stopped else when(cpu.cycles)
         return reached, [(when(cycle), delta) for cycle, delta in self._changes]
 
     def send_uart(self, data):
@@ -143,6 +168,18 @@ class _CycleCore(LiveCore):
 
     def registers(self):
         return self.cpu.registers()
+
+    def snapshot(self):
+        cpu = {name: bytearray(value) if type(value) is bytearray else copy.deepcopy(value)
+               for name, value in vars(self.cpu).items() if name not in self.constant}
+        return cpu, len(self.uart_out), dict(self._last), self._origin
+
+    def restore(self, state):
+        cpu, sent, self._last, self._origin = state
+        for name, value in cpu.items():
+            setattr(self.cpu, name, _put_back(getattr(self.cpu, name), value))
+        del self.uart_out[sent:]
+
 
 class Mcs51Live(_CycleCore):
     label = "built-in MCS-51"
@@ -179,6 +216,7 @@ class Mcs51Live(_CycleCore):
 class CortexLive(_CycleCore):
     supply = ("VDD", "VSS")
     label = "built-in Cortex-M4 (integer)"
+    source_level = True
 
     def __init__(self, comp, base_dir):
         from ..silicon.arm_cortex_m import CortexMCore
@@ -230,6 +268,7 @@ class CortexLive(_CycleCore):
 
 class Msp430Live(_CycleCore):
     label = "built-in MSP430"
+    source_level = True
 
     def __init__(self, comp, base_dir):
         from ..silicon.msp430_core import MSP430Core
