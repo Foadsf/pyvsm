@@ -8,7 +8,8 @@
 - An edit that changes a value (switch, button, potentiometer, supply, logic state) is applied to the running analysis with ngspice's `alter`. Time, charges, digital state and source phase go on.
 - An edit that changes the wiring starts a new analysis from the present node voltages and coil currents. Controllers keep their state. The internal state of logic parts and the charge inside device models start anew. An edit that cannot be simulated yet, such as a circuit without ground, is reported, and the previous circuit goes on.
 - At power-on capacitors are empty and coils carry no current. The operating point is solved under that condition.
-- A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works.
+- A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late.
+- Controller pins without a wire, a probe or another part are not solved. The window shows their level; a probe on such a pin starts a new analysis from the present state.
 
 ## Pace
 
@@ -40,9 +41,25 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | STM32F407 | built in | ARMv7-M integer instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1. No floating-point unit, DMA, SPI or I2C; code that uses the FPU stops with its address |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, UART, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega328P | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
+| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI sends as a master but receives nothing, TWI answers as a bus without devices; the messages say so. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
+
+### ATmega328P
+
+Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
+
+- Against libsimavr, instruction by instruction: program counter, registers, stack pointer, flags and clock cycle are equal over 237 349 instructions of eight random programs. `tests/fixtures/avr/simavr_reference.json` holds the results of simavr, so the test needs no simavr.
+- `python scripts/compare_simavr.py FIRMWARE` does the same with any firmware. The six example programs show no difference in registers, stack pointer or flags over 64 000 to 328 000 instructions each. For this the core imitates four simplifications of simavr (prescaler phase, ADC start and scale, the ADIF flag), and where a program reads a status flag or counter just when it changes, the reading of simavr is taken over; the script counts these. simavr does not report PWM and TXD levels as port changes, so those pins cannot be compared.
+- The decoder against `avr-objdump`, for all 65 536 opcodes.
+- Timers, PWM, USART, ADC, interrupts, EEPROM, sleep and watchdog against values computed from the datasheet. The core was not compared with a real chip.
+
+A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses.
+
+The capture, Board Link and the debugger workbench still use simavr.
+
+### The other cores
 
 The Cortex-M core gives the same output as QEMU for the test program in `tests/fixtures/arm`; 36 randomly generated programs at three optimization levels were compared during development. The 8051 and MSP430 cores are tested against hand-computed results, not against a second simulator or hardware.
 

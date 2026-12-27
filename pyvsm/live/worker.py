@@ -101,7 +101,8 @@ class Worker:
         from .session import LiveSession
         circuit = CircuitGraph()
         circuit.load_dict(circuit_dict)
-        self.session = LiveSession(circuit, base_dir, coupling_s=options.get("coupling_s"), max_step=options.get("max_step"))
+        self.session = LiveSession(circuit, base_dir, coupling_s=options.get("coupling_s"), max_step=options.get("max_step"),
+                                   only_connected=options.get("only_connected", False))
         self.speed = float(options.get("speed", 1.0))
         self._connect_decoders()
         self.running = bool(options.get("run", True))

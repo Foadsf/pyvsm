@@ -2,18 +2,27 @@
 
     python scripts/compare_simavr.py FIRMWARE [--ms 20] [--adc 2.5] [--pind 4] [--uart TEXT --uart-ms 5]
 
+    python scripts/compare_simavr.py --record tests/fixtures/avr/simavr_reference.json
+
 Both run the same firmware with the same constant inputs. The script compares the program counter,
 all registers, the stack pointer and SREG before every instruction, then the data space and the pin
 changes. The clocks of the two may differ by the few cycles at which an event is noticed: the
 largest difference is printed. It needs libsimavr like the simavr bridge does (WSL on Windows).
+simavr reports the levels that a program writes to a port, but not those of a PWM output or of TXD:
+such pins show up as different.
+
+`--record` stores what simavr does with the random programs of `tests/avr_random.py`; the test suite
+compares the core with that file and needs no simavr.
 """
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import json
 import struct
 import sys
 import tempfile
+import zlib
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -145,8 +154,8 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
         while core.sleeping and core.cycles < cycles:
             core.step()
         count += 1
-    out = {"instructions": count, "cycles": core.cycles, "drift": drift, "latency": latency, "readings": readings, "differences": differences, "uart": bytes(core.uart_tx),
-           "interrupts": core.interrupt_count}
+    out = {"instructions": count, "cycles": core.cycles, "drift": drift, "latency": latency, "readings": readings, "differences": differences,
+           "uart": bytes(core.uart_tx), "interrupts": core.interrupt_count}
     if not differences:
         # The same firmware on its own, translated and with the timing of the chip.
         core, end = AvrCore(clock), position
@@ -181,6 +190,28 @@ def _edges(changes) -> dict[str, list[tuple[int, int]]]:
     return edges
 
 
+def record(target: Path, seeds=range(8), cycles: int = 40_000) -> None:
+    """Results of simavr for random programs: a checksum over every instruction and the final state."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from avr_asm import intel_hex
+    from avr_random import random_program
+    out = []
+    with tempfile.TemporaryDirectory() as folder:
+        for seed in seeds:
+            code = random_program(1000 + seed)
+            firmware = Path(folder) / f"random{seed}.hex"
+            firmware.write_text(intel_hex(code))
+            data = reference_trace(firmware, cycles, 16_000_000, 0.0, (0, 0, 0), b"", 0)
+            end = data.index(b"\xff\xff\xff\xff" + data[-4 - 0x900:-4]) if data[-4:] == b"\0\0\0\0" else -1
+            if end < 0 or end % RECORD.size:
+                raise SystemExit("unexpected pin changes in a random program")
+            memory = data[end + 4:end + 4 + 0x900]
+            out.append({"code": code.hex(), "cycles": cycles, "instructions": end // RECORD.size, "crc32": zlib.crc32(data[:end]),
+                        "registers": memory[:32].hex(), "sram_crc32": zlib.crc32(memory[0x100:])})
+    target.write_text(json.dumps({"source": "libsimavr, recorded by scripts/compare_simavr.py --record", "programs": out}, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
+    print(f"{len(out)} programs recorded in {target}")
+
 
 def report(firmware: Path, out: dict) -> None:
     print(f"{firmware.name}: {out['instructions']} instructions, {out['cycles']} cycles, {len(out['differences'])} differences; "
@@ -201,7 +232,8 @@ def report(firmware: Path, out: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("firmware", type=Path)
+    parser.add_argument("firmware", type=Path, nargs="?")
+    parser.add_argument("--record", type=Path, metavar="FILE")
     parser.add_argument("--ms", type=float, default=20)
     parser.add_argument("--clock", type=int, default=16_000_000)
     parser.add_argument("--adc", type=float, default=2.5)
@@ -210,6 +242,11 @@ def main() -> int:
     parser.add_argument("--uart", default="")
     parser.add_argument("--uart-ms", type=float, default=5)
     args = parser.parse_args()
+    if args.record:
+        record(args.record)
+        return 0
+    if not args.firmware:
+        parser.error("which firmware?")
     out = compare(args.firmware.resolve(), round(args.ms * 1e-3 * args.clock), args.clock, args.adc, (args.pinb, args.pinc, args.pind),
                   args.uart.encode().decode("unicode_escape").encode("latin-1"), round(args.uart_ms * 1e-3 * args.clock))
     return bool(out["differences"])

@@ -144,13 +144,27 @@ class Timer:
         for _, flag, _ in self.marks:
             self.all_flags |= flag
         self.switching = any(actions for _, _, actions in self.marks)
-        self.core.state[2] = int(any(timer.switching for timer in self.core.timers))
+        self.core.outputs_changed()
+        self._average()
+
+    def _average(self) -> None:
+        """Offer the duty cycles of the outputs to the core, which may use them instead of the edges."""
+        limit = self.core.average_above
+        fast = limit is not None and self.pwm and self.divider and self.core.clock_hz / (self.divider * self.period) > limit
+        for channel in (0, 1):
+            duty = None
+            if fast and self.active[channel] and self.com[channel] > 1:
+                ocr = min(self.ocr[channel], self.top)
+                duty = (ocr + 1) / (self.top + 1) if self.slopes == 1 else ocr / self.top
+                duty = duty if self.com[channel] == 2 else 1 - duty
+            self.core.average(self.pins[channel], duty)
 
     def select_clock(self) -> None:
         select = self.core.mem[self.control + 1] & 7
         self.divider = _PRESCALE[self.number][select]
         if self.divider:
             self.ticks = (self.core.now - self.origin) // self.divider
+        self._average()
         self.schedule()
 
     def external_edge(self, rising: bool) -> None:
@@ -252,16 +266,16 @@ class Timer:
             if not plan:
                 continue
             if level != before:                             # a toggled output has twice the period
-                flips = [offset for offset, _ in plan]
-                for k in range(periods):
-                    for offset in flips:
-                        level = self.level[channel] = self.level[channel] ^ 1
-                        self.core.waveform(self.pins[channel], level, when(offset + k * self.period))
-                continue
-            for k in range(periods):
-                shift = k * self.period
-                for offset, value in plan:
-                    self.core.waveform(self.pins[channel], value, when(offset + shift))
+                changes = []
+                for shift in range(0, periods * self.period, self.period):
+                    for offset, _ in plan:
+                        before ^= 1
+                        changes.append((when(offset + shift), before))
+                self.level[channel] = before
+            else:
+                changes = [(when(offset + shift), value) for shift in range(0, periods * self.period, self.period)
+                           for offset, value in plan]
+            self.core.waveforms(self.pins[channel], changes)
 
     def force(self, channel: int) -> None:
         """FOCnx: act on the output as if the counter had matched, without the flag."""

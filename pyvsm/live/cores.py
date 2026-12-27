@@ -266,6 +266,74 @@ class Msp430Live(_CycleCore):
         return [f"watchdog reset the CPU {count} times; firmware must stop or serve WDTCTL"] if count else []
 
 
+class AvrLive(_CycleCore):
+    label = "built-in ATmega328P"
+    _STATES = {2: HIGH, 1: PULL_UP, 0: FLOATING, -2: LOW}
+
+    def _state(self, code) -> PinState:
+        """The number is the duty cycle of a PWM that is replaced by its mean conductances."""
+        return self._STATES.get(code) or PinState(high=R_DRIVE / code, low=R_DRIVE / (1 - code))
+
+    def __init__(self, comp, base_dir):
+        from ..silicon.avr_core import PIN_NAMES, AvrCore
+        clock = parse_spice_value(comp.params["clock_hz"])
+        super().__init__(comp, base_dir, AvrCore(clock_hz=clock), clock)
+        firmware = self.firmware()
+        if firmware is None:
+            raise MCUError(f"{self.ref}: no firmware file is set (double-click the part to choose one)")
+        if comp.params.get("pwm") == "average":
+            self.cpu.average_above = 2000.0
+        self.cpu.load_file(firmware)
+        self.names = PIN_NAMES
+        self.cpu.take_events()
+
+    def set_inputs(self, volts, vdd):
+        """Schmitt trigger inputs: a level counts as changed beyond 40 % or 60 % of the supply."""
+        cpu = self.cpu
+        if vdd > 6:
+            raise MCUError(f"{self.ref}: the supply must be within 1.8..5.5 V, measured {vdd:.3g} V")
+        cpu.hold_reset(vdd < 1.8 or volts.get("PC6", vdd) < 0.2 * vdd)
+        cpu.set_analog([volts.get(f"PC{i}", 0.0) for i in range(6)], vdd)
+        low, high = 0.4 * vdd, 0.6 * vdd
+        for port, base in (("B", 0x23), ("C", 0x26), ("D", 0x29)):
+            value, before = 0, cpu.external[base]
+            for bit in range(7 if port == "C" else 8):
+                level = volts.get(f"P{port}{bit}", 0.0)
+                value |= (level > (low if before >> bit & 1 else high)) << bit
+            cpu.set_input(port, value)
+        cpu.set_comparator(volts.get("PD6", 0.0) > volts.get("PD7", 0.0))
+
+    def advance(self, start, end, volts, vdd):
+        cpu, hz = self.cpu, self.cycle_hz
+        if self._origin is None:
+            self._origin = start - cpu.cycles / hz
+        origin = self._origin
+        cpu.synchronised()
+        self.set_inputs(volts, vdd)
+        target = round((end - origin) * hz)
+        cpu.run_until(target)
+        if cpu.uart_tx:
+            self.uart_out += cpu.uart_tx
+            cpu.uart_tx.clear()
+        names, states = self.names, self._state
+        changes = []
+        for cycle, pin, code in cpu.take_events():
+            at = origin + cycle / hz
+            changes.append((start if at < start else end if at > end else at, {names[pin]: states(code)}))
+        return (end if cpu.cycles >= target else max(start, min(end, origin + cpu.cycles / hz))), changes
+
+    def pins(self):
+        return {name: self._state(code) for name, code in zip(self.names, self.cpu.pin_codes)}
+
+    def memory(self):
+        return bytes(self.cpu.mem[0x100:])
+
+    def messages(self):
+        count = self.cpu.watchdog_resets
+        notes = list(self.cpu.notes.values())
+        return notes + ([f"the watchdog reset the CPU {count} times"] if count else [])
+
+
 class PyBoardLive(LiveCore):
     """The Python script runs once per millisecond of simulated time."""
     label = "Python script"
@@ -303,7 +371,7 @@ class PyBoardLive(LiveCore):
 
 
 class ExternalLive(LiveCore):
-    """ATmega328P through libsimavr, PIC18F452 and PIC16F84A through gpsim.
+    """ATmega328P through libsimavr (parameter `core` = simavr), PIC18F452 and PIC16F84A through gpsim.
 
     These simulators report levels at the end of an exchange and the share of time each pad was
     high. A pad that switched within the exchange is replayed as one pulse of that length.
@@ -387,4 +455,10 @@ class ExternalLive(LiveCore):
 
 
 CORES = {K.AT89C51: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
-         K.ATMEGA328P: ExternalLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+         K.ATMEGA328P: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+
+
+def make_core(comp, base_dir: Path) -> LiveCore:
+    if comp.kind == K.ATMEGA328P and comp.params.get("core") == "simavr":
+        return ExternalLive(comp, base_dir)
+    return CORES[comp.kind](comp, base_dir)

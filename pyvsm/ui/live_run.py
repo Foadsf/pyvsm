@@ -43,7 +43,7 @@ class LiveRun(QObject):
     def start(self, circuit, base_dir, run: bool) -> None:
         self.close()
         self.store, self._steps, self._shown_steps = LiveStore(), 0, 0
-        self.client = LiveClient(circuit, base_dir, run=run, speed=self.speed)
+        self.client = LiveClient(circuit, base_dir, run=run, speed=self.speed, only_connected=True)
         self._timer.start()
 
     def set_speed(self, speed: float) -> None:

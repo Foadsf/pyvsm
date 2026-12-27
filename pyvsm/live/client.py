@@ -38,7 +38,7 @@ class LiveClient:
             cls._spare = _spawn()
 
     def __init__(self, circuit, base_dir=".", run: bool = True, speed: float = 1.0,
-                 max_step: float | None = None) -> None:
+                 max_step: float | None = None, only_connected: bool = False) -> None:
         self.error: str | None = None
         self.details = ""
         self._extracted = None
@@ -49,7 +49,7 @@ class LiveClient:
         self._process = spare if spare is not None and spare.poll() is None else _spawn()
         for target in (self._read, self._read_errors):
             threading.Thread(target=target, daemon=True).start()
-        self._send("start", circuit.to_dict(), str(base_dir), {"run": run, "speed": speed, "max_step": max_step})
+        self._send("start", circuit.to_dict(), str(base_dir), {"run": run, "speed": speed, "max_step": max_step, "only_connected": only_connected})
 
     # ---------------------------------------------------------------- transport
     def _read(self) -> None:

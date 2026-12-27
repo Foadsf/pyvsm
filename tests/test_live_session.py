@@ -5,10 +5,12 @@ import math
 
 import numpy as np
 import pytest
+from avr_asm import assemble, intel_hex
 
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.live import LiveError, LiveSession
 from pyvsm.live import session as live_session
+from pyvsm.live.cores import LOW
 from pyvsm.model import CircuitGraph
 from pyvsm.model.demos import DEMOS, INSTRUMENT_DEMOS, pot_led, rc_switch, voltage_divider
 from pyvsm.model.pdf_mwes import PDF_MWES
@@ -138,18 +140,9 @@ def test_errors_are_reported():
         LiveSession(pic)
 
 
-def _hex(code: bytes) -> str:
-    lines = []
-    for at in range(0, len(code), 16):
-        block = code[at:at + 16]
-        record = bytes([len(block), at >> 8, at & 0xFF, 0]) + block
-        lines.append(":" + (record + bytes([-sum(record) & 0xFF])).hex().upper())
-    return "\n".join([*lines, ":00000001FF"])
-
-
 def test_mcs51_pin_timing_reaches_the_analog_side(tmp_path):
     # loop: CPL P1.0 ; MOV R7,#248 ; DJNZ R7,$ ; SJMP loop  -> 1 + 1 + 496 + 2 = 500 cycles
-    (tmp_path / "blink.hex").write_text(_hex(bytes([0xB2, 0x90, 0x7F, 0xF8, 0xDF, 0xFE, 0x80, 0xF8])))
+    (tmp_path / "blink.hex").write_text(intel_hex(bytes([0xB2, 0x90, 0x7F, 0xF8, 0xDF, 0xFE, 0x80, 0xF8])))
     c = CircuitGraph()
     c.add_component(K.AT89C51, (30, 20), params={"clock_hz": "12e6", "firmware": "blink.hex"})
     c.add_component(K.POWER_RAIL, c.components["U1"].pin_world("VCC"), params={"drive_dc": True, "voltage": "5"})
@@ -196,3 +189,94 @@ def test_generators_repeat_and_keep_their_phase_over_a_restart(kind, params, mon
     whole, pieces = sample(10_000_000), sample(3000)
     assert np.ptp(whole[-60:]) > 0.9 * np.ptp(whole)            # still running at the end
     assert pieces == pytest.approx(whole, abs=0.02 * np.ptp(whole))
+
+
+# ------------------------------------------------------------------- ATmega328P
+def avr_circuit(folder, program, **params) -> CircuitGraph:
+    """An ATmega328P on 5 V with PB1 (OC1A) through 1 kOhm into 100 nF."""
+    (folder / "avr.hex").write_text(intel_hex(assemble(*program)))
+    c = CircuitGraph()
+    c.add_component(K.ATMEGA328P, (30, 30), params={"firmware": "avr.hex", **params})
+    c.add_component(K.POWER_RAIL, c.components["U1"].pin_world("VCC"), params={"drive_dc": True, "voltage": "5"})
+    c.add_component(K.GND, c.components["U1"].pin_world("GND"))
+    c.add_component(K.RESISTOR, (60, 10), params={"value": "1k"})
+    c.add_component(K.CAPACITOR, (70, 14), 90, {"value": "100n"})
+    c.add_component(K.GND, c.components["C1"].pin_world("B"))
+    c.add_wire_path([c.components["U1"].pin_world("PB1"), c.components["R1"].pin_world("A")])
+    c.add_wire_path([c.components["R1"].pin_world("B"), c.components["C1"].pin_world("A")])
+    return c
+
+
+# The mode comes first: ICR1 cannot be written before. Timer 1, fast PWM with ICR1 = 1999 and OCR1A = 499 on PB1: 8 kHz, a quarter of the time high
+PWM = [("SBI", 0x24, 1)] + [item for address, value in ((0x80, 0x82), (0x81, 0x19), (0x87, 1999 >> 8), (0x86, 1999 & 255),
+                                                        (0x89, 499 >> 8), (0x88, 499 & 255)) for item in (("LDI", 16, value), ("STS", address, 16))]
+
+
+def test_avr_pwm_edges_are_exact_in_the_circuit(tmp_path):
+    with LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")]), tmp_path) as s:
+        t, v = run(s, 0.004, 0.0007)
+        out, cap = v[s.ext.pin_to_node["U1.PB1"]], v[s.ext.pin_to_node["C1.A"]]
+    high = out > 2.5
+    at = np.flatnonzero(high[1:] != high[:-1])
+    edges, rises = t[at + 1], high[at + 1]
+    assert np.diff(edges[rises])[1:] == pytest.approx(125e-6, abs=3e-8)
+    assert (edges[2::2] - edges[1:-1:2])[1:] == pytest.approx(31.25e-6 if rises[1] else 93.75e-6, abs=3e-8)
+    late = t > 0.002
+    assert np.trapezoid(cap[late], t[late]) / np.ptp(t[late]) == pytest.approx(1.25, abs=0.03)
+    assert np.ptp(cap[late]) == pytest.approx(5 * 0.25 * 0.75 * 125e-6 / 100e-6, rel=0.1)        # the ripple of the filter
+
+
+def test_the_averaged_avr_pwm_gives_the_same_mean_voltage(tmp_path):
+    means, points = [], []
+    for mode in ("exact", "average"):
+        with LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")], pwm=mode), tmp_path) as s:
+            t, v = run(s, 0.004, 0.0007)
+            late, cap = t > 0.002, v[s.ext.pin_to_node["C1.A"]]
+            means.append(np.trapezoid(cap[late], t[late]) / np.ptp(t[late]))
+            points.append(len(t))
+    assert means[1] == pytest.approx(means[0], abs=0.02)
+    assert points[1] < points[0] / 2
+
+
+def test_avr_reads_its_own_circuit_and_survives_edits(tmp_path):
+    # copy ADC0 (left adjusted) to r20 for ever; PB1 is a constant high output that charges the capacitor
+    adc = [("SBI", 0x24, 1), ("SBI", 0x25, 1)] + [item for address, value in ((0x7C, 0x60), (0x7A, 0x87)) for item in
+                                                  (("LDI", 16, value), ("STS", address, 16))]
+    adc += ["again:", ("LDI", 16, 0xC7), ("STS", 0x7A, 16), "wait:", ("LDS", 17, 0x7A), ("SBRC", 17, 6), ("RJMP", "wait"),
+            ("LDS", 20, 0x79), ("RJMP", "again")]
+    circuit = avr_circuit(tmp_path, adc)
+    circuit.add_wire_path([circuit.components["U1"].pin_world("PC0"), circuit.components["C1"].pin_world("A")])
+    with LiveSession(circuit, tmp_path, only_connected=True) as s:
+        s.advance(0.01)
+        cpu = s.cores["U1"].cpu
+        assert cpu.mem[20] == 255
+        x, y = circuit.components["C1"].pin_world("A")
+        circuit.add_component(K.RESISTOR, (x + 10, y + 2), 90, {"value": "1k"})         # now a divider
+        circuit.add_wire_path([(x, y), circuit.components["R2"].pin_world("A")])
+        circuit.add_component(K.GND, circuit.components["R2"].pin_world("B"))
+        cycles = cpu.cycles
+        assert s.update(circuit) is True
+        s.advance(0.01)
+        assert s.cores["U1"].cpu is cpu and cpu.cycles == pytest.approx(cycles + 160_000, abs=20)
+        assert cpu.mem[20] == pytest.approx(256 / 2.1, abs=1.5)    # 1k and 1k behind the 100 ohm of the pin
+        assert s.voltages()[s.ext.pin_to_node["U1.PD7"]] == pytest.approx(0, abs=0.01)   # not solved, still reported
+        assert s.ext.pin_to_node["U1.PD7"] not in s.samples()[1]
+
+
+def test_pins_without_a_wire_do_not_change_the_result(tmp_path):
+    results = []
+    for only_connected in (False, True):
+        with LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")]), tmp_path, only_connected=only_connected) as s:
+            s.advance(0.00305)
+            results.append([node(s, "C1.A"), *(node(s, f"U1.{pin}") for pin in s.cores["U1"].io_pins)])
+    assert results[1] == pytest.approx(results[0], abs=2e-3)
+
+
+def test_a_lost_session_does_not_disturb_the_next_analysis(tmp_path):
+    session = LiveSession(avr_circuit(tmp_path, [*PWM, "end:", ("RJMP", "end")]), tmp_path)
+    session.advance(0.0005)
+    session._edges.append((session.time + 1e-4, "U1", {"PB1": LOW}))        # left behind, and the session is not closed
+    with LiveSession(rc_loop({"waveform": "SIN", "dc": "0", "amplitude": "2", "frequency": "100"})) as s:
+        t, v = run(s, 0.02, 0.003)
+        assert v[s.ext.pin_to_node["V1.+"]] == pytest.approx(2 * np.sin(2 * math.pi * 100 * t), abs=2e-3)
+    assert len(session._edges) == 1

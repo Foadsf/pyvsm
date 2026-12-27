@@ -48,7 +48,8 @@ class _Info:
 
 
 class _Path:
-    __slots__ = ("registers", "dirty", "pairs", "flags", "touched", "t", "k", "checked", "sp", "base", "stack", "pure", "seen", "safe")
+    __slots__ = ("registers", "dirty", "pairs", "flags", "touched", "t", "k", "checked", "sp", "base", "stack", "pure", "seen", "safe",
+                 "conditions")
 
     def __init__(self) -> None:
         self.registers: dict[int, object] = {}
@@ -63,6 +64,7 @@ class _Path:
         self.pure = True
         self.seen: dict = {}
         self.safe: dict[str, int] = {}
+        self.conditions: list[tuple[str, bool]] = []    # what was decided on the way, and how
 
     def copy(self) -> "_Path":
         new = _Path()
@@ -91,6 +93,9 @@ class _Generator:
         self.names = 0
         self.used: dict[str, object] = {}
         self.count = 0
+        self.defined: dict[str, str] = {}       # variable: its expression
+        self.compared: dict[str, tuple] = {}    # text of a flag: (kind, bytes of x, bytes of y) of the comparison behind it
+        self.stepped: dict[tuple, tuple] = {}   # bytes of a sum: (bytes it was made from, constant that was added)
 
     # ----------------------------------------------------------------- helpers
     def emit(self, depth: int, text: str) -> None:
@@ -104,6 +109,7 @@ class _Generator:
         self.names += 1
         name = f"v{self.names}"
         self.emit(depth, f"{name}={expression}")
+        self.defined[name] = expression
         return name
 
     @staticmethod
@@ -236,6 +242,7 @@ class _Generator:
                 self.emit(depth, targets + recipe)
         if skip:
             self.emit(depth, skip)
+            self.count_on(depth, path)
         moves = [(f"r{r}", path.registers[r]) for r in sorted(path.dirty) if path.registers[r] != f"r{r}"]
         moves += [(f"{name}0", path.flags[name]) for name in sorted(old.entry) if name in path.flags]
         if path.t is not None:
@@ -246,10 +253,69 @@ class _Generator:
             self.emit(depth, ",".join(a for a, _ in moves) + "=" + ",".join(str(b) for _, b in moves))
         self.emit(depth, f"c+={k};continue")
 
+    def plain(self, value) -> str:
+        """The expression behind a variable that only names a byte of a sum."""
+        text = self.defined.get(value, "") if isinstance(value, str) else ""
+        return text if re.fullmatch(r"\(\w+&255\)", text) else str(value)
+
+    def depends(self, text, sources: set[str], known: dict[str, bool]) -> bool:
+        """Whether an expression changes when one of these registers does."""
+        for name in _NAME.findall(str(text)):
+            if name not in known:
+                known[name] = name in sources or name in self.defined and self.depends(self.defined[name], sources, known)
+            if known[name]:
+                return True
+        return False
+
+    def count_on(self, depth: int, path: _Path) -> None:
+        """Skip passes of a loop in which only one counter moves, up to the pass before a decision changes.
+
+        The passes that follow run as usual, so they leave the right flags behind.
+        """
+        now = {r: self.plain(value) for r, value in path.registers.items() if r in path.dirty and value != f"r{r}"}
+        for results in sorted((key for key in self.stepped if key[0] != "carry"), key=len, reverse=True):
+            before, delta = self.stepped[results]
+            registers = [int(name[1:]) for name in before if isinstance(name, str) and re.fullmatch(r"r\d+", name)]
+            if len(registers) == len(before) and all(now.get(r) == result for r, result in zip(registers, results, strict=True)):
+                break
+        else:
+            return
+        full = 1 << 8 * len(registers)
+        delta = delta % full if delta % full < full // 2 else delta % full - full
+        sources, known = {f"r{r}" for r in registers}, {}
+        others = [r for r in sorted(path.dirty) if r not in registers]
+        if not delta or any(self.depends(path.registers[r], sources, known) for r in others):
+            return
+        size, bounds = abs(delta), [f"({full - 1}-w)//{delta}" if delta > 0 else f"w//{-delta}"]
+        for text, true in path.conditions:
+            if not self.depends(text, sources, known):
+                continue
+            kind, xs, ys = self.compared.get(text, ("", (), ()))
+            if tuple(self.plain(x) for x in xs) != results or any(self.depends(y, sources, known) for y in ys):
+                return
+            y = "(" + "|".join(f"{byte}<<{8 * i}" if i else f"{byte}" for i, byte in enumerate(ys)) + ")"
+            if kind == "=" and not true:
+                bounds.append(f"({y}-w if {delta}>0 else w-{y})%{full}//{size}-1")
+            elif kind == "<" and true == (delta > 0):
+                bounds.append(f"({y}-1-w)//{size}" if true else f"(w-{y})//{size}")
+            elif kind != "<":
+                return
+        same = " and ".join(f"{path.registers[r]}==r{r}" for r in others) or "True"
+        k = path.k
+        self.emit(depth, f"if {same}:")
+        self.emit(depth + 1, "w=" + "|".join(f"{path.registers[r]}<<{8 * i}" for i, r in enumerate(registers)))
+        self.emit(depth + 1, f"n=min((lim-c-{k + self.old.longest})//{k},{','.join(bounds)})")
+        self.emit(depth + 1, "if n>1:")
+        self.emit(depth + 2, f"w+=n*{delta};c+=n*{k};" + ";".join(f"r{r}=w>>{8 * i}&255" for i, r in enumerate(registers)))
+        for r, value in ((r, path.registers[r]) for r in others):
+            if value != f"r{r}":
+                self.emit(depth + 2, f"r{r}={value}")
+        self.emit(depth + 2, f"c+={k};continue")
+
     # ------------------------------------------------------------------ memory
     def read(self, depth: int, path: _Path, address: int, cost: int, pc: int):
         """Value of a data address known in advance."""
-        from .avr_core import PIN_REGISTERS, RAM_END, SPH, SPL, SREG, TIFR0, TIFR1, TIFR2, VOLATILE
+        from .avr_core import _PORT_MASK, PIN_REGISTERS, RAM_END, SPH, SPL, SREG, TIFR0, TIFR1, TIFR2, VOLATILE
         if address < 0x20:
             return self.register(path, address)
         if address > RAM_END:
@@ -265,7 +331,7 @@ class _Generator:
             return self.new(depth, "|".join([*parts, f"{self.flag(path, 'T')}<<6", "core.iflag<<7"]))
         if address in PIN_REGISTERS:
             self.synchronise(depth, path, pc)
-            return self.new(depth, f"rp({address},c+{path.k + cost - 1}) if S[2] else m[{address}]")
+            return self.new(depth, f"rp({address},c+{path.k + cost - 1}) if S[2]&{_PORT_MASK[address]} else m[{address}]")
         if address in (TIFR0, TIFR1, TIFR2):
             # Once a program has read the flags, every change of them is an event that ends the block.
             self.emit(depth, f"if not S[{3 + address - TIFR0}]:")
@@ -360,14 +426,27 @@ class _Generator:
         else:
             t = self.new(depth, f"{x}-{y}" + (f"-({carry})" if carry != 0 else ""))
         r = _fold(f"({t}&255)")
+        below = f"({t}<0)" if carry != 0 or d is not None else f"({x}<{y})"
+        first = ("<", (), ()) if carry == 0 else self.compared.get(carry)
+        if first:
+            xs, ys = (*first[1], x), (*first[2], y)
+            self.compared[below] = ("<", xs, ys)
+            if d is not None:
+                before = self.stepped.get(("carry", carry), ()) if len(xs) > 1 else ()
+                if len(before) == len(xs) - 1:
+                    self.stepped["carry", below] = results = (*before, r)
+                    if all(isinstance(byte, int) for byte in ys):
+                        self.stepped[results] = xs, -sum(byte << 8 * i for i, byte in enumerate(ys))
         if d is not None:
             self.set(path, d, r)
         if chained:
             z = 0 if zero == 0 else f"({zero} and {r}==0)"
         else:
             z = f"({x}=={y})"
+        if first and (not chained or zero in self.compared):
+            self.compared[z] = ("=", *self.compared[below][1:])
         s = f"(({x}^128)-({y}^128)" + (f"-({carry})" if carry != 0 else "") + "<0)"
-        self.set_flags(path, C=f"({t}<0)" if carry != 0 or d is not None else f"({x}<{y})", Z=z, N=f"(({t}&128)!=0)",
+        self.set_flags(path, C=below, Z=z, N=f"(({t}&128)!=0)",
                        V=f"((({x}^{y})&({x}^{t})&128)!=0)", S=s, H=f"((({x}^{y}^{t})&16)!=0)")
 
     def logic(self, path, d, r) -> None:
@@ -601,6 +680,9 @@ class _Generator:
             self.emit(depth, f"if {condition}:")
             other = path.copy()
             other.k += extra
+            text, straight = (condition[4:], False) if condition.startswith("not ") else (condition, True)
+            other.conditions.append((text, straight))
+            path.conditions.append((text, not straight))
             self.follow(depth + 1, other, target, max(0, (limit - self.count) // 2))
             path.k += 1
             pc = following
@@ -648,6 +730,7 @@ class _Generator:
             p = self.new(depth, f"{p}-1")
         if p not in path.safe or path.safe[p] < detail:
             self.emit(depth, f"if not 255<{p}<{0x900 - detail}:")
+            path.conditions.append((p, True))
             self.leave(depth + 1, path, pc)
             path.safe[p] = detail
         place = f"m[{p}+{detail}]" if detail else f"m[{p}]"
@@ -693,7 +776,7 @@ class _Generator:
         return None
 
     def source(self) -> str:
-        old, info = self.old, self.info
+        old = self.old
         depth = 1
         path = _Path()
         path.checked = min(self.step, old.longest) if old.longest > 1 else self.step
@@ -722,7 +805,7 @@ class _Generator:
                 counter, period = delay
                 full = 1 << 8 * len(counter)
                 self.emit(depth + 1, "v=" + "|".join(f"r{r}<<{8 * i}" for i, r in enumerate(counter)))
-                self.emit(depth + 1, f"n=min((v or {full})-1,(lim-c)//{period}-1)")
+                self.emit(depth + 1, f"n=min((v or {full})-1,(lim-c-{top})//{period})")
                 self.emit(depth + 1, "if n>0:")
                 self.emit(depth + 2, f"v=v-n&{full - 1};c+=n*{period};"
                           + ";".join(f"r{r}=v>>{8 * i}&255" for i, r in enumerate(counter)))

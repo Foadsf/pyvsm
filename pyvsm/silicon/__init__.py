@@ -1,8 +1,9 @@
-"""Clean-room silicon MCU cores: ARM Cortex-M0/M3/M4 (STM32), TI MSP430, Intel 8086, and QEMU runner."""
+"""Clean-room silicon MCU cores: ARM Cortex-M0/M3/M4 (STM32), Atmel ATmega328P, TI MSP430, Intel 8086, and QEMU runner."""
 
 from .arm_cortex_m import (ADC1_BASE, FLASH_BASE, GPIOA_BASE, GPIOB_BASE, GPIOC_BASE, GPIOD_BASE,
                            RCC_BASE, SRAM_BASE, SYSTICK_BASE, TIM2_BASE, USART1_BASE, CortexMCore,
                            CortexMFault, QemuArmRunner)
+from .avr_core import AvrCore, AVRError
 from .i8086_core import I8086Core, PPI8255
 from .msp430_core import MSP430Core
 
@@ -17,7 +18,7 @@ SILICON_REGISTRY = {
 }
 
 __all__ = [
-    "CortexMCore", "CortexMFault", "QemuArmRunner", "MSP430Core", "I8086Core", "PPI8255",
+    "AvrCore", "AVRError", "CortexMCore", "CortexMFault", "QemuArmRunner", "MSP430Core", "I8086Core", "PPI8255",
     "SILICON_REGISTRY", "RCC_BASE", "GPIOA_BASE", "GPIOB_BASE", "GPIOC_BASE", "GPIOD_BASE",
     "TIM2_BASE", "USART1_BASE", "ADC1_BASE", "SYSTICK_BASE", "FLASH_BASE", "SRAM_BASE",
 ]
