@@ -95,7 +95,7 @@ class DebuggerDock(QDockWidget):
 
         self.cpu_summary = QLabel("Idle - enable Live Interactive MCU Mode or run a capture.")
         self.cpu_summary.setObjectName("dbgSummary")
-        self.cpu_summary.setStyleSheet("font-family:Consolas; padding:4px; color:#27363e;")
+        self.cpu_summary.setStyleSheet("font-family:Consolas; padding:4px;")
         self.cpu_summary.setWordWrap(True)
 
         self.tabs = QTabWidget()
@@ -107,6 +107,15 @@ class DebuggerDock(QDockWidget):
         self.pin_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.pin_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tabs.addTab(self.pin_table, "Pins & Ports")
+
+        # Tab 2: CPU Registers (8051 / ARM Cortex-M / MSP430 / PyBoard)
+        self._prev_regs: dict[str, int] = {}
+        self.reg_table = QTableWidget(0, 3)
+        self.reg_table.setObjectName("dbgRegTable")
+        self.reg_table.setHorizontalHeaderLabels(["Register", "Hex", "Decimal"])
+        self.reg_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.reg_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tabs.addTab(self.reg_table, "CPU Registers")
 
         # Tab 2: Watch Window
         watch_box = QWidget()
@@ -178,6 +187,23 @@ class DebuggerDock(QDockWidget):
             if 0 <= r < len(self._watch_exprs):
                 self._watch_exprs.pop(r)
         self._render_watches({})
+
+    def update_registers(self, regs: dict[str, int]) -> None:
+        self.reg_table.setRowCount(len(regs))
+        for r, (name, val) in enumerate(regs.items()):
+            changed = name in self._prev_regs and self._prev_regs[name] != val
+            hex_s = f"0x{val:08X}" if val > 0xFFFF else (f"0x{val:04X}" if val > 0xFF else f"0x{val:02X}")
+            for c, txt in enumerate((name, hex_s, str(val))):
+                it = QTableWidgetItem(txt)
+                if changed:
+                    it.setBackground(_CHANGED_BG)
+                self.reg_table.setItem(r, c, it)
+        self._prev_regs = dict(regs)
+
+    def load_raw_memory(self, data: bytes, base_addr: int = 0) -> None:
+        self._memory = {base_addr + i: b for i, b in enumerate(data)}
+        self.mem_info.setText(f"RAM/ROM snapshot: {len(self._memory)} bytes @ 0x{base_addr:04X}")
+        self.memory_view.setPlainText(format_hex_dump(self._memory))
 
     def load_firmware_hex(self, path: str | Path) -> int:
         p = Path(path)

@@ -196,7 +196,7 @@ class ComponentItem(QGraphicsObject):
         elif comp.kind in (K.STM32F407, K.MSP430G2553):
             self._rect = QRectF(-86, -158, 172, 316)
         elif comp.kind == K.OLED_128X64:
-            self._rect = QRectF(-126, -74, 290, 148)
+            self._rect = QRectF(-134, -74, 300, 148)
         elif comp.kind == K.CAN_TRANSCEIVER:
             self._rect = QRectF(-86, -56, 172, 112)
         elif comp.kind == K.VOLTMETER:
@@ -1156,7 +1156,7 @@ class ComponentItem(QGraphicsObject):
             _lead(p, (x, y), (-92, y))
             p.setFont(QFont("Consolas", 6, QFont.Bold))
             p.setPen(QPen(QColor("#8ec5fc")))
-            p.drawText(QRectF(-118, y - 8, 24, 16), Qt.AlignRight | Qt.AlignVCenter, pin.name)
+            p.drawText(QRectF(-120, y - 13, 26, 12), Qt.AlignCenter, pin.name)
         raw = str(self.comp.params.get("banner", "PyVSM OLED|128x64 Ready"))
         parts = raw.split("|", 1)
         l1 = parts[0][:18]
@@ -1372,10 +1372,29 @@ class ComponentItem(QGraphicsObject):
         super().mouseReleaseEvent(ev)
 
     def wheelEvent(self, ev):
+        delta = 1 if ev.delta() > 0 else -1
         if self.comp.kind == K.POTENTIOMETER:
-            step = 0.05 if ev.delta() > 0 else -0.05
-            a = min(1.0, max(0.0, round(float(self.comp.params["alpha"]) + step, 4)))
+            a = min(1.0, max(0.0, round(float(self.comp.params["alpha"]) + delta * 0.05, 4)))
             self._scene_ref.circuit.set_param(self.ref, "alpha", a, record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.TMP36:
+            cur = float(self.comp.params.get("temp_c", 25))
+            nxt = min(125.0, max(-40.0, round(cur + delta * 5.0, 1)))
+            self._scene_ref.circuit.set_param(self.ref, "temp_c", f"{nxt:g}", record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.LDR:
+            cur = float(self.comp.params.get("lux", 100))
+            nxt = min(100000.0, max(1.0, round(cur * (1.5 if delta > 0 else 1.0 / 1.5), 1)))
+            self._scene_ref.circuit.set_param(self.ref, "lux", f"{nxt:g}", record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.SERVO_MOTOR:
+            cur = float(self.comp.params.get("angle_deg", 90))
+            nxt = min(180.0, max(0.0, round(cur + delta * 10.0, 1)))
+            self.servo_angle = nxt
+            self._scene_ref.circuit.set_param(self.ref, "angle_deg", f"{nxt:g}", record=False)
             ev.accept()
             return
         super().wheelEvent(ev)

@@ -374,10 +374,15 @@ class NetlistCompiler:
                     lines.append(f"V{ref}_{pin} {ref}_{pin}_d 0 DC {lvl}")
                     lines.append(f"R{ref}_{pin} {node(pin)} {ref}_{pin}_d 100")
             elif kind == K.PYBOARD:
-                from ..mcu.pyboard_core import PyBoardCore
                 v_hi = parse_spice_value(p.get("v_high", "3.3"))
-                pb = PyBoardCore(script=str(p.get("script", "")), v_high=v_hi)
-                pin_v = pb.step(0.0)
+                pmask = str(p.get("pins_mask", "auto")).strip().lower()
+                if pmask and pmask != "auto":
+                    mask_val = int(parse_spice_value(pmask)) & 0x3F
+                    pin_v = {f"D{i}": (v_hi if (mask_val >> i) & 1 else 0.0) for i in range(6)}
+                else:
+                    from ..mcu.pyboard_core import PyBoardCore
+                    pb = PyBoardCore(script=str(p.get("script", "")), v_high=v_hi)
+                    pin_v = pb.step(0.0)
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 for pin in ("ADC0", "ADC1", "RX", "TX"):
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")

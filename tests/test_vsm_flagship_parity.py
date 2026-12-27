@@ -280,3 +280,76 @@ def test_mainwindow_wave3_console_library_shortcuts_notes_math(qapp, tmp_path):
         assert asc.exists() and "245" in asc.read_text(encoding="utf-8")
     finally:
         win.close()
+
+
+def test_wave5_multisheet_persistence_live_silicon_and_servo(qapp, tmp_path):
+    win = MainWindow()
+    win.suppress_dialogs = True
+    try:
+        # 1. Multi-sheet save & reload round-trip + sheet_header tracking
+        win.load_demo("Voltage Divider")
+        root_count = len(win.circuit.components)
+        idx2 = win.add_sheet("SUB_SILICON")
+        assert idx2 == 1 and win.sheet_tabs.count() == 2
+        assert win.sheet_header.text().startswith("SUB_SILICON")
+        win.circuit.add_component(K.PYBOARD, (10, 10), params={
+            "script": "pins['D0'] = 1; pins['D2'] = 1; uart_write('PB_OK\\n')"
+        })
+        win.circuit.add_component(K.GND, (4, 16))
+        ms_file = tmp_path / "multi_sheet.json"
+        win.save_project(ms_file)
+
+        win.new_project()
+        assert win.sheet_tabs.count() == 1
+        assert win.sheet_header.text().startswith("ROOT SHEET 1")
+
+        win.open_project(ms_file)
+        assert win.sheet_tabs.count() == 2
+        assert win.sheet_tabs.tabText(1) == "SUB_SILICON"
+        assert len(win.circuit.components) == root_count
+        win.sheet_tabs.setCurrentIndex(1)
+        assert win.sheet_header.text().startswith("SUB_SILICON")
+        assert any(c.kind == K.PYBOARD for c in win.circuit.components.values())
+
+        # 2. Live built-in PyBoard co-sim stepping updates pins_mask, VirtualTerminal, DebuggerDock
+        win._step_builtin_silicon_cores(0.01)
+        pb_comp = next(c for c in win.circuit.components.values() if c.kind == K.PYBOARD)
+        assert pb_comp.params.get("pins_mask") == "5"
+        assert "PB_OK" in win.terminal.output.toPlainText()
+        assert win.debugger.reg_table.rowCount() >= 8
+
+        # 3. Live built-in 8051 core populates CPU Registers + IRAM hex dump
+        win.new_project()
+        win.circuit.add_component(K.AT89C51, (10, 10), params={"p1_latch": "170"})
+        win.circuit.add_component(K.GND, (4, 16))
+        win._step_builtin_silicon_cores(0.001)
+        assert win.debugger.reg_table.rowCount() >= 5
+        assert "RAM/ROM snapshot:" in win.debugger.mem_info.text()
+
+        # 4. Live Servo PWM pulse width -> horn angle (50 Hz, 7.5% duty = 1.5 ms -> 90 deg)
+        win.new_project()
+        win.circuit.add_component(K.SIGNAL_GEN, (4, 8), params={
+            "waveform": "SQUARE", "amplitude": "2.5", "offset": "2.5", "frequency": "50", "duty": "7.5"
+        })
+        srv_ref = win.circuit.add_component(K.SERVO_MOTOR, (18, 8), params={"angle_deg": "0"})
+        win.circuit.add_component(K.V_SOURCE, (10, 12), params={"dc": "5"})
+        win.circuit.add_component(K.GND, (10, 16))
+        win.circuit.add_wire_path([(8, 7), (8, 6), (14, 6)])
+        win.circuit.add_wire_path([(10, 10), (10, 8), (14, 8)])
+        win.circuit.add_wire_path([(8, 9), (8, 16), (10, 16)])
+        win.circuit.add_wire_path([(14, 10), (14, 16), (10, 16)])
+        win.circuit.add_wire_path([(10, 14), (10, 16)])
+        from pyvsm.engine import SimulationCoordinator
+        eng = best_engine()
+        comp = NetlistCompiler()
+        ext = comp.extract(win.circuit)
+        assert not ext.has_errors, ext.diagnostics
+        deck = comp.to_spice(win.circuit, ext)
+        sim = eng.run_transient(deck, t_stop=0.060, t_step=1e-4)
+        win.coordinator = SimulationCoordinator(eng)
+        win.coordinator.publish_capture(win.circuit, sim, ext, deck=deck)
+        win._update_counter_and_protocols()
+        srv_item = win.scene._items[srv_ref]
+        assert 80.0 <= srv_item.servo_angle <= 100.0
+    finally:
+        win.close()

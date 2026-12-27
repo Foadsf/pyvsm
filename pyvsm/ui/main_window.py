@@ -91,6 +91,8 @@ class MainWindow(QMainWindow):
         sheet_bar.setSpacing(4)
         self.sheet_tabs = QTabBar()
         self.sheet_tabs.setObjectName("sheetTabs")
+        self.sheet_tabs.setExpanding(False)
+        self.sheet_tabs.setUsesScrollButtons(False)
         self.sheet_tabs.addTab("ROOT SHEET 1")
         self.sheet_tabs.currentChanged.connect(self._switch_sheet)
         self.add_sheet_btn = QPushButton("+ Sheet")
@@ -651,7 +653,8 @@ class MainWindow(QMainWindow):
 
     def _update_title(self) -> None:
         self.setWindowTitle(f"{'* ' if self.is_dirty else ''}{self.project_name} - PyVSM {__version__}")
-        self.sheet_header.setText(f"ROOT SHEET 1    /    {self.project_name}{'  [modified]' if self.is_dirty else ''}")
+        active_sheet = self._sheets[self._active_sheet_idx][0] if getattr(self, "_sheets", None) else "ROOT SHEET 1"
+        self.sheet_header.setText(f"{active_sheet}    /    {self.project_name}{'  [modified]' if self.is_dirty else ''}")
 
     def _confirm_discard(self) -> bool:
         if not self.is_dirty or self.suppress_dialogs:
@@ -683,6 +686,7 @@ class MainWindow(QMainWindow):
         self.stop()
         self.select_mode()
         self.circuit.clear()
+        self._reset_sheets(self.circuit.to_dict())
         self.project_path = None
         self.project_name = "Untitled"
         self._saved_snapshot = self.circuit.to_dict()
@@ -698,6 +702,7 @@ class MainWindow(QMainWindow):
         self.stop()
         self.select_mode()
         demo = (DEMOS.get(name) or INSTRUMENT_DEMOS[name])()
+        self._reset_sheets(demo.to_dict())
         self.circuit.load_dict(demo.to_dict())
         self.circuit.clear_history()
         self.circuit._notify()
@@ -729,6 +734,7 @@ class MainWindow(QMainWindow):
             return
         self.stop()
         self.select_mode()
+        self._reset_sheets(loaded.to_dict(), p if ext == ".json" else None)
         self.circuit.load_dict(loaded.to_dict())
         self.circuit.clear_history()
         self.circuit._notify()
@@ -739,6 +745,27 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.view.fit_all()
         self._sync_capture_controls()
+
+    def _reset_sheets(self, root_dict: dict, json_path: Path | None = None) -> None:
+        import json
+        sheets = [("ROOT SHEET 1", root_dict)]
+        if json_path is not None and json_path.is_file():
+            try:
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+                extra = raw.get("sheets")
+                if isinstance(extra, list) and extra:
+                    sheets = [(str(s["name"]), dict(s["circuit"])) for s in extra if "name" in s and "circuit" in s]
+            except Exception:
+                pass
+        self._sheets = sheets or [("ROOT SHEET 1", root_dict)]
+        self._active_sheet_idx = 0
+        self.sheet_tabs.blockSignals(True)
+        while self.sheet_tabs.count():
+            self.sheet_tabs.removeTab(0)
+        for name, _snap in self._sheets:
+            self.sheet_tabs.addTab(name)
+        self.sheet_tabs.setCurrentIndex(0)
+        self.sheet_tabs.blockSignals(False)
 
     def load_mcu_demo(self, kind) -> None:
         if self._capture_worker is not None or not self._confirm_discard():
@@ -854,7 +881,16 @@ class MainWindow(QMainWindow):
                 self._set_hint(str(exc))
 
     def save_project(self, path: str | Path) -> None:
-        save_project(self.circuit, path)
+        import json
+        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
+        root_circuit = CircuitGraph()
+        root_circuit.load_dict(self._sheets[0][1])
+        save_project(root_circuit, path)
+        if len(self._sheets) > 1:
+            p = Path(path)
+            data = json.loads(p.read_text(encoding="utf-8"))
+            data["sheets"] = [{"name": name, "circuit": snap} for name, snap in self._sheets]
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
         self.project_path = Path(path)
         self.project_name = self.project_path.name
         self._record_recent_project(path)
@@ -1411,6 +1447,7 @@ class MainWindow(QMainWindow):
         if self._has_live_mcu_target():
             return self._advance_live_mcu(dt_override)
         assert self.coordinator is not None
+        self._step_builtin_silicon_cores(dt_override or SLICE_DT)
         try:
             self.coordinator.step_slice(self.circuit, dt_override or SLICE_DT)
         except SimulationError as exc:
@@ -1435,7 +1472,92 @@ class MainWindow(QMainWindow):
         return True
 
     # ------------------------------------------------- live interactive MCU
+    def _step_builtin_silicon_cores(self, dt_s: float) -> None:
+        """Step live built-in PyBoard / 8051 / ARM Cortex-M / MSP430 cores coupled with ngspice."""
+        if not hasattr(self, "_silicon_cores"):
+            self._silicon_cores: dict[str, object] = {}
+        co = self.coordinator
+        volts = co.latest_node_voltages if co else {}
+        ext = co.extracted if co else None
+        t_now = co.current_time_s if co else 0.0
+        for comp in self.circuit.components.values():
+            if comp.kind == ComponentKind.PYBOARD:
+                from ..mcu.pyboard_core import PyBoardCore
+                core = self._silicon_cores.get(comp.ref)
+                if not isinstance(core, PyBoardCore):
+                    core = PyBoardCore(script=str(comp.params.get("script", "")),
+                                       v_high=parse_spice_value(comp.params.get("v_high", "3.3")))
+                    self._silicon_cores[comp.ref] = core
+                adc_in = {}
+                if ext is not None:
+                    for ch in ("ADC0", "ADC1"):
+                        n = ext.pin_to_node.get(f"{comp.ref}.{ch}")
+                        if n in volts:
+                            adc_in[ch] = volts[n]
+                core.step(t_now, adc=adc_in)
+                mask = sum((1 << i) for i in range(6) if core.pins.get(f"D{i}", 0))
+                self.circuit.set_param(comp.ref, "pins_mask", str(mask), record=False)
+                if core.uart_tx:
+                    self.terminal.append_rx(bytes(core.uart_tx))
+                    core.uart_tx.clear()
+                self.debugger.update_registers({"STEP": core.step_count, **{k: int(v) for k, v in core.pins.items()}})
+            elif comp.kind == ComponentKind.AT89C51:
+                from ..mcu.mcs51_core import MCS51Core
+                core = self._silicon_cores.get(comp.ref)
+                if not isinstance(core, MCS51Core):
+                    core = MCS51Core(clock_hz=parse_spice_value(comp.params.get("clock_hz", "12e6")))
+                    fw = str(comp.params.get("firmware", "")).strip()
+                    if fw and Path(fw).is_file():
+                        core.load_hex_file(fw)
+                    else:
+                        core.write_direct(0x90, int(parse_spice_value(comp.params.get("p1_latch", "255"))) & 0xFF)
+                    self._silicon_cores[comp.ref] = core
+                core.run_for_seconds(min(dt_s, 1e-4))
+                self.circuit.set_param(comp.ref, "p1_latch", str(core.read_direct(0x90)), record=False)
+                if core.uart_tx:
+                    self.terminal.append_rx(bytes(core.uart_tx))
+                    core.uart_tx.clear()
+                self.debugger.update_registers(core.registers())
+                self.debugger.load_raw_memory(bytes(core.iram), base_addr=0)
+            elif comp.kind == ComponentKind.STM32F407:
+                try:
+                    from ..silicon.arm_cortex_m import CortexMCore
+                except ImportError:
+                    continue
+                core = self._silicon_cores.get(comp.ref)
+                if not isinstance(core, CortexMCore):
+                    core = CortexMCore(variant="STM32F407VG",
+                                       clock_hz=parse_spice_value(comp.params.get("clock_hz", "168e6")),
+                                       strict_clock_gate=False)
+                    fw = str(comp.params.get("firmware", "")).strip()
+                    if fw and Path(fw).is_file():
+                        core.load_binary(Path(fw).read_bytes())
+                    else:
+                        core.gpio["GPIOA"].odr = int(parse_spice_value(comp.params.get("pa_odr", "0"))) & 0xFFFF
+                    self._silicon_cores[comp.ref] = core
+                if str(comp.params.get("firmware", "")).strip():
+                    core.run_cycles(100)
+                    self.circuit.set_param(comp.ref, "pa_odr", str(core.gpio["GPIOA"].odr), record=False)
+                if core.uart_tx:
+                    self.terminal.append_rx(bytes(core.uart_tx))
+                    core.uart_tx.clear()
+                self.debugger.update_registers(core.registers())
+            elif comp.kind == ComponentKind.MSP430G2553:
+                try:
+                    from ..silicon.msp430_core import MSP430Core
+                except ImportError:
+                    continue
+                core = self._silicon_cores.get(comp.ref)
+                if not isinstance(core, MSP430Core):
+                    core = MSP430Core(variant="MSP430G2553",
+                                      clock_hz=parse_spice_value(comp.params.get("clock_hz", "16e6")))
+                    core.mem[0x0021] = int(parse_spice_value(comp.params.get("p1_out", "0"))) & 0xFF
+                    self._silicon_cores[comp.ref] = core
+                self.debugger.update_registers(core.registers())
+
     def _close_live_mcu(self) -> None:
+        if hasattr(self, "_silicon_cores"):
+            self._silicon_cores.clear()
         if self._live_mcu is not None:
             try:
                 self._live_mcu.close()
@@ -1680,6 +1802,20 @@ class MainWindow(QMainWindow):
                     item.meter_text = self.counter.summary_text()
                     item.update()
                 self.counter.show()
+
+        # Live RC Servo horn angle from measured PWM pulse width (1.0..2.0 ms -> 0..180 deg)
+        for comp in self.circuit.components.values():
+            if comp.kind == ComponentKind.SERVO_MOTOR:
+                node = ext.pin_to_node.get(f"{comp.ref}.PWM")
+                if node and node != "0":
+                    from .counter_dock import measure_counter_waveform
+                    m = measure_counter_waveform(co.history_t, co._node_series(node), threshold=2.5)
+                    if m.pulse_width_s == m.pulse_width_s and 0.5e-3 <= m.pulse_width_s <= 2.5e-3:
+                        ang = max(0.0, min(180.0, (m.pulse_width_s - 1.0e-3) / 1.0e-3 * 180.0))
+                        item = self.scene._items.get(comp.ref)
+                        if item is not None:
+                            item.servo_angle = ang
+                            item.update()
 
         from .protocol_dock import format_i2c_event, format_spi_frame
         all_rows: list[tuple[str, float, str, str]] = []
