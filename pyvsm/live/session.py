@@ -479,11 +479,15 @@ class LiveSession:
         self._resume(until if self._first or not self._conditions else self._next_look(until))
         if not self._conditions:
             return True
+        looks = 0
         while not self._condition_met():
             before = self.time
             if until <= before + 1e-12:
                 return True
-            self._resume(self._next_look(until))    # a condition that has only ended is armed again
+            # A net that rests at its limit is always about to cross it: do not go there in ever smaller steps.
+            looks += 1
+            target = self._next_look(until) if looks % 16 else min(until, before + 1e-3)
+            self._resume(target)                    # a condition that has only ended is armed again
             if self.time <= before:
                 return True
         return False
@@ -493,6 +497,7 @@ class LiveSession:
 
         ngspice reports a crossing at the end of the time step that contains it, and a step can take 1 ms.
         Going to the crossing that the present slope predicts makes the last step a short one."""
+        nearest = 2e-4 * self.max_step          # ngspice drops a breakpoint within 5e-5 of max_step from another
         target = min(until, self.time + 1e-3)
         if self._length < 2:
             return target
@@ -503,8 +508,8 @@ class LiveSession:
                 slope = (v1 - v0) / (t1 - t0)
                 left = (condition.low if condition.is_high else condition.high) - v1
                 if slope * left > 0:
-                    target = min(target, self.time + max(1.02 * left / slope, 1e-8))
-        return target if until - target > 1e-9 else until
+                    target = min(target, self.time + max(1.02 * left / slope, nearest))
+        return target if until - target > nearest else until
 
     def _last_two(self, name: str) -> tuple[float, float]:
         info = self._info(self._vectors[name][0])

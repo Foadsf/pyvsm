@@ -387,6 +387,21 @@ def test_the_voltage_is_exact_also_right_after_the_samples_were_read():
 
 
 @needs_ngspice
+def test_a_net_that_rests_at_its_limit_does_not_stop_the_time():
+    """Rounding noise just below the limit looks like a crossing within nanoseconds, again and again."""
+    from pyvsm.model.demos import voltage_divider
+    with LiveSession(voltage_divider()) as session:
+        session.advance(1e-3)
+        session.set_breakpoints([], [("R1.B", "above", 2.6, "MID")])
+        session._last_two = lambda name: (0.0, 1e-8) if name == "time" else (2.6 - 2e-12, 2.6 - 1e-12)
+        looks, resume = [], session._resume
+        session._resume = lambda until: looks.append(until) or resume(until)
+        begin = time.monotonic()
+        while session.time < 0.02 and time.monotonic() - begin < 5:
+            session.advance(min(1e-3, 0.02 - session.time))
+        assert session.time == pytest.approx(0.02) and session.halt is None and len(looks) < 1000
+
+@needs_ngspice
 def test_an_edge_pauses_at_the_clock_cycle_of_the_pin_change():
     with LiveSession(oscillator()) as session:
         core = session.cores["U1"]
