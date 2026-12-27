@@ -20,6 +20,7 @@ import time
 import numpy as np
 
 from ..debug import DwarfError, Program
+from ..debug.dwarf import DAMAGED
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
@@ -303,8 +304,8 @@ class LiveSession:
             if lines or isinstance(self._debuggers.get(ref), CoreDebugger):
                 try:
                     problems += [f"{ref}: {text}" for text in self.debugger(ref).set_breakpoints(lines)]
-                except DebugError as exc:
-                    problems.append(str(exc))
+                except DAMAGED as exc:
+                    problems.append(str(exc) or type(exc).__name__)
         return problems
 
     def _resolve_conditions(self) -> list[str]:
@@ -330,7 +331,10 @@ class LiveSession:
         return found
 
     def start_source_step(self, ref: str, kind: str) -> None:
-        self.debugger(ref).start_step(kind)
+        try:
+            self.debugger(ref).start_step(kind)
+        except DAMAGED as exc:
+            raise DebugError(str(exc) or type(exc).__name__) from exc
 
     def leave_breakpoints(self) -> None:
         """Before a run goes on from a pause: a breakpoint at the present instruction does not stop it again."""
@@ -348,8 +352,8 @@ class LiveSession:
         """Source position, call stack and variables, or {"problem": text}."""
         try:
             return self.debugger(ref).state()
-        except DebugError as exc:
-            return {"problem": str(exc)}
+        except DAMAGED as exc:                      # DebugError is one of them
+            return {"problem": str(exc) or type(exc).__name__}
 
     def _condition_met(self) -> bool:
         """Follow the conditions after ngspice stopped. True if one is met; sets `halt`."""
@@ -636,7 +640,9 @@ class LiveSession:
                 inputs = {pin: self._volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
                 given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
                 stop, events = core.advance(start, reached, inputs, vdd)
-                if core.stopped:
+                if core.stopped:                        # earlier than the one before: controllers never pass `reached`
+                    if stopped:
+                        self._debuggers[stopped].postpone()
                     stopped = ref
                 reached = min(reached, stop)
                 changes += [(at, ref, delta) for at, delta in events]
@@ -674,6 +680,8 @@ class LiveSession:
             core.restore(state)
             # The circuit already has the pin changes up to `done`: the instruction that made the last one is over.
             core.advance(start, max(self.time, done.get(ref, start) + 1 / core.cycle_hz), inputs, vdd)
+            if core.stopped:
+                self._debuggers[ref].postpone()
             now = core.pins()
             self._set_pins(ref, {pin: state for pin, state in now.items() if state != self._pin_states[ref][pin]})
     def advance_wall(self, duration: float, budget_s: float) -> float:

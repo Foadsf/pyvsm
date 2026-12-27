@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import random
 import re
 import time
 
@@ -76,6 +77,31 @@ def test_firmware_without_debug_information_says_what_to_do(tmp_path):
     (tmp_path / "stripped.elf").write_bytes(data)
     with pytest.raises(DwarfError, match="-g"):
         Program(tmp_path / "stripped.elf")
+
+
+def test_damaged_debug_information_never_raises_anything_else(tmp_path):
+    """Random damage to the debug sections. The simulation reads this file in its own process and must survive it."""
+    rnd, survived = random.Random(5), 0
+    for path, stop in ((SELFTEST, 0x08001C52), (STM32, 0x080001DE), (MSP430, 0xC02A)):
+        original = path.read_bytes()
+        begin = original.index(b"clang version")                        # behind the code
+        memory = lambda address, size: bytes(size)
+        for _ in range(40):
+            data = bytearray(original)
+            for _ in range(rnd.choice([1, 3, 30])):
+                data[rnd.randrange(begin, len(data))] = rnd.randrange(256)
+            (tmp_path / "x.elf").write_bytes(data)
+            try:
+                program = Program(tmp_path / "x.elf")
+            except DwarfError:
+                continue
+            survived += 1
+            registers = [stop if n == program.target.pc else 0x20000400 for n in range(16)]
+            program.main_file(), program.stack(registers, memory), program.variables(registers, memory)
+            for file in program.files:
+                for line in program.code_lines(file):
+                    program.breakpoint(file, line)
+    assert survived > 40
 
 
 @pytest.mark.parametrize("path", [SELFTEST, STM32, MSP430], ids=["selftest", "stm32", "msp430"])
@@ -436,6 +462,28 @@ def test_two_controllers_one_breakpoint():
             hits.append(session.time)
         assert [b - a for a, b in zip(hits, hits[1:])] == pytest.approx([1e-4, 1e-4], abs=2e-6)
         assert int(values(session.source_state("U1"))["ticks"]) in (2, 3)
+
+
+@needs_ngspice
+def test_breakpoints_of_two_controllers_in_the_same_interval_are_both_reported():
+    from pyvsm.model import ComponentKind as K
+    circuit = oscillator()
+    ref = circuit.add_component(K.STM32F407, (60, 14), params={"firmware": str(STM32)})
+    circuit.add_component(K.POWER_RAIL, circuit.components[ref].pin_world("VDD"), params={"voltage": "3.3", "drive_dc": True})
+    circuit.add_component(K.GND, circuit.components[ref].pin_world("VSS"))
+    with LiveSession(circuit) as session:
+        file = "stm32_oscillator.c"
+        # U1 is computed first and stops at a later line than the other one, a few cycles apart.
+        session.set_breakpoints([("U1", file, line_of(STM32, "SYSTICK(8) = 0;")), (ref, file, line_of(STM32, "SYSTICK(4) = 1599;"))], [])
+        stops = []
+        for _ in range(2):
+            session.leave_breakpoints()
+            session.advance(1e-3)
+            stops.append((session.halt["ref"], session.time))
+        assert [name for name, _ in stops] == [ref, "U1"] and 0 < stops[1][1] - stops[0][1] < 20e-6
+        session.leave_breakpoints()
+        session.advance(1e-3)
+        assert session.halt is None
 
 
 # ------------------------------------------------------------------------ worker process

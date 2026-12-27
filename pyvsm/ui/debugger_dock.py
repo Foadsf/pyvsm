@@ -255,11 +255,8 @@ class DebuggerDock(QDockWidget):
 
     def show_halt(self, halt: dict) -> None:
         """Bring the reason of a pause to the front."""
-        hit = (halt["net"],)
-        if halt["ref"]:
-            state = self.source._states.get(halt["ref"], {})
-            hit = (halt["ref"], state.get("file"), state.get("line"))
-        self.breakpoints.show_lines(list(self.source.breakpoints), hit if halt["reason"] != "step" else ())
+        hit = self.source.breakpoint_at_stop(halt["ref"]) if halt["ref"] else (halt["net"],)
+        self.breakpoints.show_lines(list(self.source.breakpoints), hit)
         self.tabs.setCurrentWidget(self.source if halt["ref"] else self.breakpoints)
 
     def add_watch(self, expr: str) -> None:

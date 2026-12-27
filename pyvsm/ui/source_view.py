@@ -314,6 +314,12 @@ class SourcePanel(QWidget):
             self.breakpoints_changed.emit()
 
     # ------------------------------------------------------------------- state
+    def breakpoint_at_stop(self, ref: str) -> tuple:
+        """The breakpoint at which a paused controller is. Its line can be the header of the function that is shown."""
+        program, pc = self.program(ref), self._states.get(ref, {}).get("pc")
+        return next((item for item in sorted(self.breakpoints) if item[0] == ref and isinstance(program, Program)
+                     and pc in program.breakpoint(item[1], item[2])[1]), ())
+
     def show_states(self, states: dict[str, dict], focus: str = "") -> None:
         """Positions of the paused controllers; none while the simulation runs."""
         self._states = states

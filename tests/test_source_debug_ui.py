@@ -122,6 +122,13 @@ def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     panel.toggle_breakpoint(line)
     wait(lambda: win.sim_state == "paused")
     assert panel.view.current == line
+    # On the header of a function the pause is behind its prologue; the list still marks the breakpoint.
+    dock.clear_breakpoints()
+    header = source_line(panel, "static void control(")
+    panel.toggle_breakpoint(header)
+    win.act_play.trigger()
+    wait(lambda: win.sim_state == "paused")
+    assert panel.view.current == header + 1 and list(table(dock.breakpoints.table).values()) == ["paused here"]
 
 
 def test_missing_sources_and_firmware_without_debug_information(win, tmp_path):

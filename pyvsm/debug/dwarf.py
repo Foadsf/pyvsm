@@ -37,6 +37,10 @@ class Unavailable(Exception):
     """A value that does not exist at this address (optimized out) or cannot be read."""
 
 
+# What damaged debug information can cause. Such a file loses its source view, never the simulation.
+DAMAGED = (DwarfError, Unavailable, ArithmeticError, LookupError, MemoryError, RecursionError, TypeError, ValueError, struct.error, zlib.error)
+
+
 class Reader:
     def __init__(self, data: bytes, pos: int = 0, end: int | None = None) -> None:
         self.data, self.pos, self.end = data, pos, len(data) if end is None else end
@@ -145,7 +149,11 @@ class Die:
 
     @property
     def name(self) -> str:
-        return self.get(A_NAME, "")
+        try:
+            name = self.get(A_NAME, "")
+        except DAMAGED:
+            name = ""
+        return name if isinstance(name, str) else ""
 
     @property
     def type(self) -> "Die | None":
@@ -157,6 +165,12 @@ class Die:
         return None
 
     def ranges(self) -> list[tuple[int, int]]:
+        try:
+            return self._ranges()
+        except DAMAGED:
+            return []
+
+    def _ranges(self) -> list[tuple[int, int]]:
         if A_RANGES in self.attrs:
             return self.unit.range_list(self.attrs[A_RANGES])
         low = self.own(A_LOW_PC)
@@ -257,7 +271,10 @@ class Unit:
             self._dies = {}
             reader, stack = Reader(self.dwarf.info, self._first), []
             while reader.pos < self.end:
-                die, children = self._entry(reader, stack[-1] if stack else None)
+                try:
+                    die, children = self._entry(reader, stack[-1] if stack else None)
+                except DAMAGED:
+                    break                                   # keep what was readable
                 if die is None:
                     if stack:
                         stack.pop()
@@ -559,11 +576,15 @@ class Dwarf:
     def frame_rules(self, pc: int) -> FrameRules | None:
         """How to find the caller's registers from those at `pc`. A step asks for it at every statement it passes."""
         if pc not in self._rules:
-            self._rules[pc] = self._find_rules(pc)
+            try:
+                self._rules[pc] = self._find_rules(pc)
+            except DAMAGED:
+                self._rules[pc] = None
         return self._rules[pc]
 
     def _find_rules(self, pc: int) -> FrameRules | None:
         if self._frames is None:
+            self._frames = []
             self._frames = self._parse_frames()
         k = bisect_right(self._frames, pc, key=lambda item: item[0]) - 1
         if k < 0 or pc >= self._frames[k][1]:
@@ -758,4 +779,4 @@ def evaluate(expression: bytes, unit: Unit | None, machine: Machine, stack: list
     return [(*(result or ("memory", stack[-1])), None)]
 
 
-__all__ = ["Die", "Dwarf", "DwarfError", "ElfFile", "FrameRules", "Machine", "Span", "Unavailable", "Unit", "evaluate"]
+__all__ = ["DAMAGED", "Die", "Dwarf", "DwarfError", "ElfFile", "FrameRules", "Machine", "Span", "Unavailable", "Unit", "evaluate"]

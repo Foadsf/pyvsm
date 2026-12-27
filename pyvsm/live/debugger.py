@@ -25,8 +25,8 @@ class CoreDebugger:
     def __init__(self, cpu, program: Program) -> None:
         self.cpu, self.program = cpu, program
         self.breakpoints: frozenset[int] = frozenset()
-        self.reason = ""
         self._step = None
+        self._postponed = False
 
     def read(self, address: int, size: int) -> bytes:
         data = self.cpu.peek(address, size)
@@ -51,7 +51,13 @@ class CoreDebugger:
 
     def leave(self) -> None:
         """The next run starts with the instruction at which the CPU is, even if a breakpoint is there."""
-        self.cpu.skip = self.cpu.regs[self.program.target.pc]
+        if not self._postponed:
+            self.cpu.skip = self.cpu.regs[self.program.target.pc]
+        self._postponed = False
+
+    def postpone(self) -> None:
+        """The simulation pauses for another reason just before this stop: stop here again in the next run."""
+        self.cpu.skip, self._postponed = -1, True
 
     def cancel_step(self) -> None:
         self._step = None

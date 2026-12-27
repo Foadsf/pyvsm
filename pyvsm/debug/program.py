@@ -15,7 +15,7 @@ import struct
 from . import dwarf as d
 from .dwarf import Die, Dwarf, ElfFile, Machine, Span, Unavailable, evaluate
 
-MAX_ELEMENTS, MAX_DEPTH, MAX_GLOBALS, MAX_FRAMES = 64, 4, 200, 32
+MAX_ELEMENTS, MAX_DEPTH, MAX_GLOBALS, MAX_FRAMES, MAX_BYTES = 64, 4, 200, 32, 1 << 16
 _QUALIFIERS = {d.T_CONST: "const ", d.T_VOLATILE: "volatile ", d.T_RESTRICT: "", d.T_ATOMIC: "_Atomic "}
 _KEYWORDS = {d.T_STRUCT: "struct", d.T_UNION: "union", d.T_ENUM: "enum"}
 
@@ -76,6 +76,14 @@ class Function:
 class Program:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+        try:
+            self._load()
+        except d.DwarfError:
+            raise
+        except d.DAMAGED as exc:
+            raise d.DwarfError(f"the debug information is damaged ({type(exc).__name__})") from exc
+
+    def _load(self) -> None:
         elf = ElfFile(self.path.read_bytes())
         if elf.machine not in TARGETS:
             raise d.DwarfError("source-level debugging supports ARM and MSP430 firmware")
@@ -205,7 +213,7 @@ class Program:
                 cfa = evaluate(rules.cfa[1], None, machine)[0][1]
             else:
                 return None, None
-        except Unavailable:
+        except d.DAMAGED:
             return None, None
         first = self.function_at(self.dwarf.elf.entry_point, physical=True)
         if first is not None and first.holds(pc):
@@ -234,7 +242,7 @@ class Program:
                     return cfa, self._exception_caller(out, back, read)
                 back &= ~1
             out[target.pc] = back
-        except Unavailable:
+        except d.DAMAGED:
             return cfa, None
         return cfa, out
 
@@ -284,7 +292,7 @@ class Program:
                 try:
                     kind, value, _size = evaluate(physical.die.unit.expression(base, pc) or b"", physical.die.unit, machine)[0]
                     machine.frame_base = registers[value] if kind == "register" else value
-                except Unavailable:
+                except d.DAMAGED:
                     pass
             for die in self._in_scope(function.die, pc):
                 if die.name:
@@ -318,21 +326,22 @@ class Program:
         return out
 
     def _variable(self, die: Die, pc: int, machine: Machine, scope: str) -> Variable:
-        kind = die.type
-        name = type_name(kind)
+        name = "?"
         try:
+            kind = die.type
+            name = type_name(kind)
             data = self._fetch(die, kind, pc, machine)
             value = decode(kind, data)
             text = self._pointer_text(kind, value, machine.read) or show(kind, value)
         except Unavailable as exc:
             return Variable(die.name, name, None, str(exc) or "optimized out", scope)
-        except (d.DwarfError, IndexError, TypeError, struct.error):
+        except d.DAMAGED:
             return Variable(die.name, name, None, "not readable", scope)
         return Variable(die.name, name, value, text, scope)
 
     @staticmethod
     def _fetch(die: Die, kind: Die | None, pc: int, machine: Machine) -> bytes:
-        size = byte_size(kind)
+        size = min(byte_size(kind), MAX_BYTES)
         if d.A_LOCATION not in die.attrs:
             constant = die.get(d.A_CONST_VALUE)
             if constant is None:
@@ -343,7 +352,7 @@ class Program:
             raise Unavailable
         data = b""
         for place, value, count in evaluate(expression, die.unit, machine):
-            count = size if count is None else count
+            count = size if count is None else min(count, size)
             if place == "memory":
                 data += machine.read(value, count)
             elif place == "register":
@@ -379,9 +388,11 @@ class Program:
 # --------------------------------------------------------------------------- types
 def strip(kind: Die | None) -> Die | None:
     """The type without typedefs and qualifiers."""
-    while kind is not None and (kind.tag in _QUALIFIERS or kind.tag == d.T_TYPEDEF):
+    for _ in range(32):
+        if kind is None or kind.tag not in _QUALIFIERS and kind.tag != d.T_TYPEDEF:
+            return kind
         kind = kind.type
-    return kind
+    raise d.DwarfError("a type refers to itself")
 
 
 def type_name(kind: Die | None, depth: int = 0) -> str:
