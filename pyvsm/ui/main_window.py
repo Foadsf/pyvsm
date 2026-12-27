@@ -1430,6 +1430,7 @@ class MainWindow(QMainWindow):
         if self._run_is_live():
             if self.live.active:
                 self.live.client.run()
+                self.debugger.leave_halt()          # not with the next refresh, which can take 0.25 s
             else:
                 self._start_live(run=True)
         else:

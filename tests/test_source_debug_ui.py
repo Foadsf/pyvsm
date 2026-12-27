@@ -100,6 +100,7 @@ def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     probe = next(p.probe_id for p in win.circuit.probes.values() if p.label == "VC")
     assert win.coordinator.probe_voltage(win.circuit, probe) == pytest.approx(1.5, abs=0.005)
     win.act_play.trigger()
+    assert "paused here" not in table(dock.breakpoints.table).values()
     wait(lambda: win.sim_state == "paused")
     assert panel.view.current == line and dock.tabs.currentWidget() is panel
     assert panel.position.text().endswith("control < main < " + ("Reset_Handler" if name == STM32 else "start"))
@@ -116,6 +117,7 @@ def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     dock.clear_breakpoints()
     at = win.live.store.time
     win.act_play.trigger()
+    assert panel.view.current == 0 and not panel.step_buttons["into"].isEnabled()       # at once, not at the next refresh
     wait(lambda: win.live.store.time > at + 0.03)
     assert win.sim_state == "running" and panel.view.current == 0 and not panel.step_buttons["into"].isEnabled()
     # A breakpoint set during the run works too.

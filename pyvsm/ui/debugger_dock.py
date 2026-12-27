@@ -259,6 +259,11 @@ class DebuggerDock(QDockWidget):
         self.breakpoints.show_lines(list(self.source.breakpoints), hit)
         self.tabs.setCurrentWidget(self.source if halt["ref"] else self.breakpoints)
 
+    def leave_halt(self) -> None:
+        """The run goes on: no current line, no steps, no breakpoint marked as the reason of a pause."""
+        self.source.show_states({})
+        self.breakpoints.show_lines(list(self.source.breakpoints))
+
     def add_watch(self, expr: str) -> None:
         cleaned = expr.strip()
         if cleaned and cleaned not in self._watch_exprs:
@@ -341,8 +346,7 @@ class DebuggerDock(QDockWidget):
     def clear(self) -> None:
         self._prev_pins.clear()
         self._prev_watches.clear()
-        self.source.show_states({})
-        self.breakpoints.show_lines(list(self.source.breakpoints))
+        self.leave_halt()
         self.pin_table.setRowCount(0)
         self.cpu_summary.setText("Idle - enable Live Interactive MCU Mode or run a capture.")
 
