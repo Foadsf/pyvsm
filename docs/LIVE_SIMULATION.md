@@ -15,7 +15,7 @@
 
 The status bar shows simulated time per real time. *Real time* limits the speed to 1; slower settings and *Maximum speed* are in the toolbar. When the computer is too slow the simulation runs slower; its results do not change.
 
-Measured on a Windows 11 laptop that was busy with other work, without the window, 1.5 s per circuit:
+Measured on a Windows 11 laptop that was busy with other work, without the window, 0.5 to 1.5 s per circuit:
 
 | Circuit | Speed relative to real time |
 |---|---|
@@ -28,7 +28,12 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | 1 kHz generator + RC filter + instruments | about 2.5 |
 | 741 amplifier at 10 kHz | about 0.1 |
 | AT89C51, 12 MHz, toggling a pin at 1 kHz | about 1 |
-| ATmega328P through simavr in WSL | about 0.4 |
+| ATmega328P demos: LED feedback, CHA-102 | about 3 |
+| ATmega328P demo CHC-102 | about 1.2 |
+| ATmega328P demo `uno_io` (ADC, UART, 8 kHz PWM into an RC filter), averaged PWM | about 1.4 |
+| The same with every PWM edge | 0.4 to 0.5 |
+| StandardFirmata in the same circuit | about 0.6 |
+| The same demo through simavr in WSL | about 0.4 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
 A signal of frequency f needs at least 40 time steps per period, about 60 000 to 100 000 steps per second are possible, and that decides the pace of analog circuits.
@@ -55,7 +60,7 @@ Code that runs often is translated to Python functions, and idle loops and delay
 - The decoder against `avr-objdump`, for all 65 536 opcodes.
 - Timers, PWM, USART, ADC, interrupts, EEPROM, sleep and watchdog against values computed from the datasheet. The core was not compared with a real chip.
 
-A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses.
+A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 The capture, Board Link and the debugger workbench still use simavr.
 
