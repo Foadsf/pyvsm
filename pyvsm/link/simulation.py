@@ -17,7 +17,7 @@ from ..mcu.common import MCUError
 from ..mcu.networks import extract_circuit, gpio_inputs, stamp_gpio
 from ..model import MCU_KINDS, ComponentKind as K, parse_spice_value
 from ..tempdirs import TemporaryDirectory
-from ..model.io import load_project
+from ..model.io import load_complete_circuit
 from ..netlist import element_name
 from .mapping import LineParser, apply_rules, format_command
 from .profile import Profile, Signal, SignalError, _as_list, load_profile
@@ -36,9 +36,13 @@ class _AvrAdapter:
         from ..mcu.avr_session import AvrSession
         self.session = AvrSession(firmware, clock_hz, workdir, supply_v=supply_v)
         self.cycle_hz = clock_hz
+        self._analog = None
 
     def advance(self, cycles, inputs):
-        self.session.set_adc_voltages({ch: inputs[f"PC{ch}"] for ch in range(_ADC_CHANNELS) if f"PC{ch}" in inputs})
+        analog = {ch: inputs[f"PC{ch}"] for ch in range(_ADC_CHANNELS) if f"PC{ch}" in inputs}
+        if analog != self._analog:                      # every request is a round trip to the bridge
+            self.session.set_adc_voltages(analog)
+            self._analog = analog
         return self.session.advance(cycles, inputs)
 
     def send_uart(self, data):
@@ -92,7 +96,7 @@ class LinkSimulation:
         self.engine = engine or best_engine()
         if self.engine is None:
             raise MCUError("a real ngspice engine is required; `pyvsm --check-backends` shows what was found")
-        self.circuit = load_project(self.plant)
+        self.circuit = load_complete_circuit(self.plant)
         mcus = [c for c in self.circuit.components.values() if c.kind in MCU_KINDS]
         if len(mcus) != 1:
             raise MCUError(f"the plant must contain exactly one microcontroller, found {len(mcus)}")

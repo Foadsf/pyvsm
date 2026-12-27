@@ -60,12 +60,12 @@ def load_menu(w, name):
     actions = [a for a in w.findChildren(QAction) if a.text() == name]
     assert len(actions) == 1
     actions[0].trigger()
-    assert not w.act_pause.isEnabled() and not w.act_step.isEnabled()
+    assert not w.act_pause.isEnabled() and w.act_step.isEnabled() and w.act_play.isEnabled()
     assert w.project_path is None
 
 
 def run(w, app):
-    w.act_play.trigger()
+    w.act_capture.trigger()
     assert w._capture_worker is not None
     assert w.act_stop.isEnabled() and not w.act_step.isEnabled() and not w.act_pause.isEnabled()
     wait_capture(w, app)
@@ -254,7 +254,7 @@ def test_pdf_menu_native_capture_edit_save_reopen(win, app, tmp_path, name):
         print(f"MEASURE amplifier samples={len(t)}, swing={before:.6g}, edited swing={changed:.6g}")
     # Native invalid-probe falsifier: real worker must refuse rather than show stale curves.
     win.circuit.add_probe((999, 999), "UNCONNECTED_CONTROL")
-    win.act_play.trigger()
+    win.act_capture.trigger()
     wait_capture(win, app)
     assert win.last_capture is None and not win.graph._traces
     assert "FAILED" in win.sim_label.text()
@@ -325,7 +325,7 @@ def test_stop_signal_cancels_real_qt_worker(win, app, monkeypatch):
         raise RuntimeError("cancelled by UI stop control")
     monkeypatch.setattr(TransientRunner, "run", controlled)
     load_menu(win, next(n for n in PDF_MWES if "555" in n))
-    win.act_play.trigger()
+    win.act_capture.trigger()
     assert entered.wait(2)
     assert snapshots == [win.circuit.to_dict()]
     win.act_stop.trigger()

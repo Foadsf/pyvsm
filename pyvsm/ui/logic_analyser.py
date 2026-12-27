@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QHBoxLayout,
-                               QLabel, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QLabel, QPushButton, QVBoxLayout, QWidget)
 
+from .flow import FlowLayout
 from ..model import LOGIC_ANALYSER_CHANNELS, format_si
 from .protocol_decoders import decode_i2c, decode_spi, decode_uart
 
@@ -54,7 +54,7 @@ class LogicAnalyserDock(QDockWidget):
         self.cursor2.sigPositionChanged.connect(self._update_readout)
         self.plot.scene().sigMouseClicked.connect(self._on_click)
 
-        bar = QHBoxLayout()
+        bar = FlowLayout()
         bar.setSpacing(6)
         bar.addWidget(QLabel("Threshold:"))
         self.threshold = QDoubleSpinBox()

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QFormLayout, Q
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from .flow import scrollable
 from ..model import SPECS, CircuitGraph, ParamSpec, format_si, validate_param
 
 
@@ -56,7 +57,7 @@ class PropertyInspectorDock(QDockWidget):
         lay.addWidget(QLabel("Pin Connectivity & Live Operating Point"))
         lay.addWidget(self.pin_table)
         lay.addStretch(1)
-        self.setWidget(body)
+        self.setWidget(scrollable(body))
 
     def _clear_form(self) -> None:
         self._editors.clear()

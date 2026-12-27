@@ -415,7 +415,8 @@ class CircuitScene(QGraphicsScene):
             return
         ext = r["ext"]
         volts = {node: value for node, value in r["v"].items() if math.isfinite(value)}
-        vmax = max([abs(v) for v in volts.values()] + [1.0])
+        nets = set(ext.pin_to_node.values())        # the solver reports internal nodes too
+        vmax = max([abs(v) for node, v in volts.items() if node in nets] + [1.0])
         for wid, item in self._wires.items():
             node = ext.wire_to_node.get(wid)
             item.set_color(voltage_color(volts[node], vmax) if node in volts else None)
@@ -465,7 +466,9 @@ class CircuitScene(QGraphicsScene):
                 kv = parse_spice_value(item.comp.params.get("kv", "300"))
                 if mp in volts and mm in volts:
                     dv = volts[mp] - volts[mm]
-                    item.motor_rpm = dv * kv
+                    # A continuous run solves the mechanics; elsewhere the motor is taken as settled.
+                    speed = volts.get(f"{ref.lower()}_w")
+                    item.motor_rpm = dv * kv if speed is None else speed * 30 / math.pi
                     item.motor_angle = (item.motor_angle + item.motor_rpm * 0.04) % 360.0
             elif item.comp.kind == K.BUZZER:
                 bp = ext.pin_to_node.get(f"{ref}.+")

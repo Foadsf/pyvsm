@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import ExtractedNetlist, NetlistCompiler, element_name, sense_name
 from .base import ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError, SimulationResult
@@ -76,6 +78,14 @@ class SimulationCoordinator:
         self.last_deck = deck
         self.last_log = result.raw_log
 
+    def publish_live(self, store, extracted: ExtractedNetlist) -> None:
+        """Show the rolling history of a live run (see `pyvsm.live.LiveStore`); arrays, not lists."""
+        self.extracted = extracted
+        self.current_time_s = store.time
+        self.latest_node_voltages, self.latest_currents = store.volts, store.shown_currents
+        self.history_t = store.times()
+        self.history_v, self.history_i = store.series("v"), store.series("i")
+
     def run_ac(self, circuit: CircuitGraph, sweep_mode: str = "dec", points: int = 20,
                f_start: float = 1.0, f_stop: float = 1e6,
                ac_source: str = "auto") -> tuple[ACResult, ExtractedNetlist]:
@@ -126,8 +136,9 @@ class SimulationCoordinator:
         ext = self._prepare(circuit)
         reactive = [c for c in circuit.components.values()
                     if c.kind in (K.CAPACITOR, K.INDUCTOR)]
+        compiler = NetlistCompiler(mechanics=False)     # a slice cannot carry the speed of a motor
         if not reactive:
-            deck = self.compiler.to_spice(circuit, ext)
+            deck = compiler.to_spice(circuit, ext)
             self.last_deck = deck
             res = self.engine.run_dc_op(deck)
             self.last_log = res.raw_log
@@ -137,7 +148,7 @@ class SimulationCoordinator:
             res.branch_currents = {k: v[-1:] for k, v in res.branch_currents.items()}
         else:
             ic = {c.ref: self.state.get(c.ref, 0.0) for c in reactive}
-            deck = self.compiler.to_spice(circuit, ext, None, ic)
+            deck = compiler.to_spice(circuit, ext, None, ic)
             self.last_deck = deck
             res = self.engine.run_transient(deck, dt_s / self.substeps, dt_s, uic=True)
             self.last_log = res.raw_log
@@ -213,10 +224,14 @@ class SimulationCoordinator:
         reference = circuit.probes[probe_id].reference
         if reference is not None:
             other = self._node_series(ext.point_to_node.get(reference) if ext else None)
+            if isinstance(self.history_t, np.ndarray):
+                return np.asarray(values) - np.asarray(other) if len(values) == len(other) else []
             return [a - b for a, b in zip(values, other)]
         return values
 
     def _node_series(self, node):
+        if isinstance(self.history_t, np.ndarray):
+            return np.zeros(len(self.history_t)) if node == "0" else self.history_v.get(node, np.empty(0))
         return [0.0] * len(self.history_t) if node == "0" else list(self.history_v.get(node, []))
 
     def current_probe_series(self, circuit: CircuitGraph, probe_id: str) -> list[float]:
@@ -227,10 +242,14 @@ class SimulationCoordinator:
         if comp.kind == K.RESISTOR:
             a, b = (self.extracted.pin_to_node[f"{comp.ref}.{pin}"] for pin in ("A", "B"))
             resistance = parse_spice_value(comp.params["value"])
+            if isinstance(self.history_t, np.ndarray):
+                return probe.direction * (np.asarray(self._node_series(a)) - np.asarray(self._node_series(b))) / resistance
             values = [(va - vb) / resistance for va, vb in zip(self._node_series(a), self._node_series(b))]
         else:
             name = sense_name(comp.ref) if comp.kind == K.LED else element_name(comp.kind, comp.ref)
             values = self.history_i.get(f"i({name.lower()})", [])
+            if isinstance(values, np.ndarray):
+                return probe.direction * values
         return [probe.direction * value for value in values]
 
     def led_current(self, ref: str) -> float:

@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox
                                QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from ..model import format_si
+from .flow import FlowLayout
+from .graph_dock import decimate
 
 CHANNELS = "ABCD"
 CHANNEL_COLORS = {"A": "#f5e400", "B": "#3aa0ff", "C": "#ff4d6d", "D": "#3ddc84"}
@@ -47,6 +49,16 @@ def _fit(ladder: list[float], needed: float) -> float:
     return next((v for v in ladder if v >= needed), ladder[-1])
 
 
+def _weights(t: np.ndarray) -> np.ndarray:
+    """Share of each interval. The solver takes many small steps at an edge, so samples do not count equally."""
+    span = float(t[-1] - t[0])
+    return np.diff(t) / span if span > 0 else np.full(len(t) - 1, 1.0 / (len(t) - 1))
+
+
+def _time_mean(t: np.ndarray, y: np.ndarray) -> float:
+    return float(np.dot(_weights(t), y[:-1] + y[1:]) / 2) if len(y) > 1 else float(np.mean(y))
+
+
 def _waveform_stats(t: np.ndarray, y: np.ndarray) -> dict[str, float]:
     """Compute Vpp, Vrms, Vmean, Vmin, Vmax, frequency, duty cycle, rise time (10-90%), fall time (90-10%)."""
     if len(y) < 2:
@@ -54,15 +66,16 @@ def _waveform_stats(t: np.ndarray, y: np.ndarray) -> dict[str, float]:
                 "frequency": math.nan, "duty_pct": math.nan, "rise_s": math.nan, "fall_s": math.nan}
     vmin, vmax = float(np.min(y)), float(np.max(y))
     vpp = vmax - vmin
-    vmean = float(np.mean(y))
-    vrms = float(np.sqrt(np.mean(y * y)))
+    vmean = _time_mean(t, y)
+    y0, y1 = y[:-1], y[1:]
+    vrms = float(np.sqrt(np.dot(_weights(t), y0 * y0 + y0 * y1 + y1 * y1) / 3))
     freq = _frequency(t, y)
     duty = math.nan
     rise_s = math.nan
     fall_s = math.nan
     if vpp > 1e-9:
         mid = (vmin + vmax) * 0.5
-        duty = 100.0 * float(np.mean(y >= mid))
+        duty = 100.0 * _time_mean(t, (y >= mid).astype(float))
         lo = vmin + 0.1 * vpp
         hi = vmin + 0.9 * vpp
         # First rising transition from 10% to 90%
@@ -106,6 +119,9 @@ class OscilloscopeDock(QDockWidget):
         self._t = np.array([])
         self._raw: dict[str, np.ndarray | None] = {c: None for c in CHANNELS}
         self._nets: dict[str, str | None] = {c: None for c in CHANNELS}
+        self._live = False
+        self._touched = False
+        self._setups = 0
         self.screen = pg.PlotWidget(background="#06150c")
         self.screen.setMouseEnabled(False, False)
         self.screen.hideButtons()
@@ -188,8 +204,7 @@ class OscilloscopeDock(QDockWidget):
         timebase_row.addWidget(self.auto_button)
 
         # Trigger & Mode / Math / Cursor controls
-        trigger_row = QHBoxLayout()
-        trigger_row.setSpacing(6)
+        trigger_row = FlowLayout()
         trigger_row.addWidget(QLabel("Trigger:"))
         self.trigger_source = QComboBox()
         self.trigger_source.setObjectName("scopeTriggerSource")
@@ -210,8 +225,7 @@ class OscilloscopeDock(QDockWidget):
         self.trigger_level.valueChanged.connect(self._redraw)
         trigger_row.addWidget(self.trigger_level)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(6)
+        mode_row = FlowLayout()
         mode_row.addWidget(QLabel("Mode:"))
         self.display_mode = QComboBox()
         self.display_mode.setObjectName("scopeDisplayMode")
@@ -250,13 +264,25 @@ class OscilloscopeDock(QDockWidget):
         layout.addLayout(controls)
         layout.addWidget(self.readout)
         self.setWidget(body)
-        self.setMinimumWidth(410)
+        for combo in (*self.volts.values(), *self.coupling.values(), self.timebase, self.trigger_source,
+                      self.trigger_slope, self.display_mode):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+        for combo in (*self.volts.values(), *self.coupling.values(), self.timebase, self.trigger_source, self.trigger_slope):
+            combo.currentIndexChanged.connect(self._user_changed)
+        for spin in (*self.position.values(), self.trigger_level):
+            spin.valueChanged.connect(self._user_changed)
         self.clear()
 
     # ------------------------------------------------------------------ data
     def set_capture(self, ref: str, t, channels: dict[str, list[float] | None],
-                    nets: dict[str, str | None] | None = None) -> None:
-        """Show one capture. `channels[c]` is None for an unconnected input."""
+                    nets: dict[str, str | None] | None = None, live: bool = False) -> None:
+        """Show one capture. `channels[c]` is None for an unconnected input.
+
+        With `live` the screen follows the latest samples and the knobs stay as the user set them."""
+        started, self._live = live and not self._live, live
+        if started:
+            self._touched, self._setups = False, 0
         self.instrument_ref = ref
         self.setWindowTitle(f"DIGITAL OSCILLOSCOPE - {ref}")
         self._t = np.asarray(t, dtype=float)
@@ -272,9 +298,20 @@ class OscilloscopeDock(QDockWidget):
             elif self.coupling[c].currentText() == "OFF":
                 self.coupling[c].setCurrentText("DC")
             self.coupling[c].blockSignals(False)
-        self.auto_setup()
+        if not live:
+            self.auto_setup()
+        elif not self._touched and len(self._t) > 1 and self._setups < 3 and \
+                self._t[-1] - self._t[0] > (0.02, 0.3, 1.5)[self._setups]:
+            self._setups += 1               # early for a quick picture, again once slow signals have shown up
+            self.auto_setup()
+        else:
+            self._redraw()
+
+    def _user_changed(self, *_args) -> None:
+        self._touched = True
 
     def clear(self) -> None:
+        self._live = False
         self._t = np.array([])
         self._raw = {c: None for c in CHANNELS}
         for curve in (*self.curves.values(), self.math_ab_curve, self.math_cd_curve, self.xy_curve):
@@ -286,10 +323,13 @@ class OscilloscopeDock(QDockWidget):
         """Pick knob detents that fit each active channel and the whole capture."""
         if len(self._t) < 2:
             return
-        widgets = [*self.volts.values(), *self.position.values(), self.timebase, self.horizontal]
+        widgets = [*self.volts.values(), *self.position.values(), self.timebase, self.horizontal,
+                   self.trigger_source, self.trigger_slope, self.trigger_level]
         for widget in widgets:
             widget.blockSignals(True)
         duration = self._t[-1] - self._t[0]
+        if self._live:
+            duration = self._setup_live_trigger(duration)
         self.timebase.setCurrentIndex(SECONDS_PER_DIV.index(_fit(SECONDS_PER_DIV, duration / DIVISIONS_X)))
         self.horizontal.setValue(0)
         active = [c for c in CHANNELS if self._raw[c] is not None]
@@ -303,6 +343,21 @@ class OscilloscopeDock(QDockWidget):
         for widget in widgets:
             widget.blockSignals(False)
         self._redraw()
+
+    def _setup_live_trigger(self, duration: float) -> float:
+        """Stand still on a periodic signal, roll otherwise. Returns the time span to show."""
+        for c in CHANNELS:
+            if self._raw[c] is None or np.ptp(self._raw[c]) < 1e-3:
+                continue
+            frequency = _frequency(self._t, self._raw[c])
+            if math.isfinite(frequency) and frequency * duration > 3:
+                y = self._display(c)
+                self.trigger_source.setCurrentText(c)
+                self.trigger_slope.setCurrentText("Rising")
+                self.trigger_level.setValue(float(np.max(y) + np.min(y)) / 2)
+                return min(4 / frequency, duration)
+        self.trigger_source.setCurrentText("Free")
+        return 2.0
 
     def volts_per_div(self, c: str) -> float:
         return VOLTS_PER_DIV[self.volts[c].currentIndex()]
@@ -323,6 +378,8 @@ class OscilloscopeDock(QDockWidget):
             hits = np.flatnonzero((y[:-1] < lvl) & (y[1:] >= lvl))
         else:
             hits = np.flatnonzero((y[:-1] > lvl) & (y[1:] <= lvl))
+        if self._live:                      # the latest crossing with a full screen behind it
+            hits = hits[self._t[hits] <= self._t[-1] - 9 * self.seconds_per_div()][-1:]
         if not len(hits):
             return None
         idx = int(hits[0])
@@ -337,6 +394,9 @@ class OscilloscopeDock(QDockWidget):
             return (0.0, DIVISIONS_X * self.seconds_per_div())
         span = DIVISIONS_X * self.seconds_per_div()
         trig = self.trigger_time()
+        if self._live:
+            start = trig - self.seconds_per_div() if trig is not None else max(0.0, self._t[-1] - span)
+            return (start, start + span)
         if trig is not None:
             # Place trigger at 1 division from left, shiftable by horizontal slider around that origin.
             offset = (self.horizontal.value() / 1000.0) * max(0.0, (self._t[-1] - self._t[0]) - span)
@@ -352,7 +412,7 @@ class OscilloscopeDock(QDockWidget):
         if coupling == "GND":
             return np.zeros_like(y)
         if coupling == "AC":
-            return y - np.mean(y)
+            return y - _time_mean(self._t, y)
         return y
 
     def _timebase_changed(self) -> None:
@@ -440,8 +500,9 @@ class OscilloscopeDock(QDockWidget):
                     lines.append(f"{c}: not connected")
                 continue
             y = self._display(c)
-            x = (self._t[visible] - start) / self.seconds_per_div()
-            self.curves[c].setData(x, y[visible] / self.volts_per_div(c) + self.position[c].value())
+            x, shown = decimate(self._t[visible], y[visible])
+            self.curves[c].setData((x - start) / self.seconds_per_div(),
+                                   shown / self.volts_per_div(c) + self.position[c].value())
             raw = self._raw[c][visible]
             st = _waveform_stats(self._t[visible], raw)
             extras = []

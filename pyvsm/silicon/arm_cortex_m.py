@@ -1,425 +1,960 @@
-"""Clean-room ARM Cortex-M0 / M3 / M4 (STM32F103 / STM32F407) silicon core and QEMU runner.
+"""Clean-room ARM Cortex-M (ARMv7-M integer instruction set) core with STM32F4 peripherals.
 
-Implements:
-- Thumb-16 + key Thumb-32 instruction execution (MOV/ADD/SUB/LSL/LSR/ASR/AND/ORR/EOR/CMP/LDR/STR/PUSH/POP/B/Bcc/BL/BX/NOP)
-- Core registers R0..R12, SP(R13), LR(R14), PC(R15), xPSR (N, Z, C, V flags)
-- SysTick counter & NVIC interrupt pending registers
-- STM32-class peripheral register map with RCC peripheral clock gating:
-    * RCC   (0x40023800): AHB1ENR / APB2ENR (accessing an unclocked peripheral raises BusFault)
-    * GPIOA..GPIOD (0x40020000 + 0x400*idx): MODER, IDR, ODR, BSRR, BRR
-    * TIM2  (0x40000000): CR1, PSC, ARR, CNT, SR
-    * USART1(0x40011000): SR, DR, BRR, CR1 (writes to DR emit bytes to uart_tx)
-    * ADC1  (0x40012000): SR, CR2, DR (reads analog channel voltage as 12-bit code)
-- Optional native `qemu-system-arm` runner for compiled Cortex-M ELF images.
+CPU: Thumb-16 and Thumb-32 integer instructions, IT blocks, exceptions with priorities and
+nesting (NMI/HardFault/SVCall/PendSV/SysTick/IRQ), MSP/PSP, PRIMASK/BASEPRI, bit banding.
+There is no FPU: a floating point instruction raises `CortexMFault` with its address, as does
+every other instruction the core does not implement. Nothing is skipped silently.
+
+Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX, TIM2-TIM5
+with update/compare interrupts and PWM outputs, ADC1 with channel selection, SysTick, NVIC.
+
+`clock_hz` is the SYSCLK the firmware configures (16 MHz HSI after reset); the PLL itself is
+not simulated. Pin changes are recorded with the CPU cycle at which they occur.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import deque
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 
-
-# STM32F4-style canonical peripheral base addresses
 RCC_BASE = 0x40023800
-GPIOA_BASE = 0x40020000
-GPIOB_BASE = 0x40020400
-GPIOC_BASE = 0x40020800
-GPIOD_BASE = 0x40020C00
-TIM2_BASE = 0x40000000
-USART1_BASE = 0x40011000
-ADC1_BASE = 0x40012000
+GPIOA_BASE, GPIOB_BASE, GPIOC_BASE, GPIOD_BASE = 0x40020000, 0x40020400, 0x40020800, 0x40020C00
+TIM2_BASE, USART1_BASE, USART2_BASE, ADC1_BASE = 0x40000000, 0x40011000, 0x40004400, 0x40012000
 SYSTICK_BASE = 0xE000E010
+FLASH_BASE, SRAM_BASE = 0x08000000, 0x20000000
 
-FLASH_BASE = 0x08000000
-SRAM_BASE = 0x20000000
+_M = 0xFFFFFFFF
+_NEVER = 1 << 62
+_PORTS = ("GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE")
+# IRQ number, (RCC register, bit)
+_TIMERS = {"TIM2": (28, 0), "TIM3": (29, 1), "TIM4": (30, 2), "TIM5": (50, 3)}
+_USARTS = {"USART1": (USART1_BASE, 37, "apb2", 4), "USART2": (USART2_BASE, 38, "apb1", 17)}
+_ADC_IRQ = 18
+# Timer channel -> pin and alternate function (STM32F407 datasheet, table 9), limited to PA/PB.
+_PWM_PINS = {("TIM2", 0): (("GPIOA", 0, 1), ("GPIOA", 5, 1), ("GPIOA", 15, 1)), ("TIM2", 1): (("GPIOA", 1, 1), ("GPIOB", 3, 1)),
+             ("TIM2", 2): (("GPIOA", 2, 1), ("GPIOB", 10, 1)), ("TIM2", 3): (("GPIOA", 3, 1), ("GPIOB", 11, 1)),
+             ("TIM3", 0): (("GPIOA", 6, 2), ("GPIOB", 4, 2)), ("TIM3", 1): (("GPIOA", 7, 2), ("GPIOB", 5, 2)),
+             ("TIM3", 2): (("GPIOB", 0, 2),), ("TIM3", 3): (("GPIOB", 1, 2),),
+             ("TIM4", 0): (("GPIOB", 6, 2),), ("TIM4", 1): (("GPIOB", 7, 2),), ("TIM4", 2): (("GPIOB", 8, 2),),
+             ("TIM4", 3): (("GPIOB", 9, 2),),
+             ("TIM5", 0): (("GPIOA", 0, 2),), ("TIM5", 1): (("GPIOA", 1, 2),), ("TIM5", 2): (("GPIOA", 2, 2),),
+             ("TIM5", 3): (("GPIOA", 3, 2),)}
+_TX_PINS = {"USART1": (("GPIOA", 9, 7), ("GPIOB", 6, 7)), "USART2": (("GPIOA", 2, 7), ("GPIOD", 5, 7))}
 
 
 class CortexMFault(RuntimeError):
-    """Raised on BusFault (e.g. unclocked peripheral access) or HardFault."""
+    """An access or instruction the real part would fault on, or one this model does not have."""
 
 
-@dataclass
+class _SyncNeeded(Exception):
+    """Internal: an input read must wait for the circuit."""
+
+
 class GPIOPort:
-    moder: int = 0
-    idr: int = 0
-    odr: int = 0
-    ext_in: int = 0
+    def __init__(self) -> None:
+        self.ext_in = 0
+        self.reset()
+
+    def reset(self) -> None:
+        self.moder = self.odr = self.pupdr = self.otyper = self.ospeedr = 0
+        self.afr = [0, 0]
+        self.alt = 0            # levels of pins driven by a peripheral
+
+    @property
+    def idr(self) -> int:
+        return self.read(0x10)
+
+    def mode_mask(self, mode: int) -> int:
+        return sum(1 << i for i in range(16) if self.moder >> 2 * i & 3 == mode)
 
     def read(self, offset: int) -> int:
-        if offset == 0x00:
-            return self.moder
-        if offset == 0x10:  # IDR combines driven outputs and external inputs
-            out_mask = sum(((1 << i) if ((self.moder >> (2 * i)) & 3) == 1 else 0) for i in range(16))
-            return (self.odr & out_mask) | (self.ext_in & (~out_mask & 0xFFFF))
-        if offset == 0x14:
-            return self.odr
-        return 0
+        if offset == 0x10:
+            out = self.mode_mask(1)
+            pulled = sum(1 << i for i in range(16) if self.otyper >> i & 1 and self.odr >> i & 1) & out
+            driven = out & ~pulled
+            return self.odr & driven | self.ext_in & ~driven & 0xFFFF
+        return {0x00: self.moder, 0x04: self.otyper, 0x08: self.ospeedr, 0x0C: self.pupdr, 0x14: self.odr,
+                0x20: self.afr[0], 0x24: self.afr[1]}.get(offset, 0)
 
     def write(self, offset: int, val: int) -> None:
         if offset == 0x00:
-            self.moder = val & 0xFFFFFFFF
+            self.moder = val
+        elif offset == 0x04:
+            self.otyper = val & 0xFFFF
+        elif offset == 0x08:
+            self.ospeedr = val
+        elif offset == 0x0C:
+            self.pupdr = val
         elif offset == 0x14:
             self.odr = val & 0xFFFF
-        elif offset == 0x18:  # BSRR: lower 16 bits set, upper 16 bits reset
-            self.odr = (self.odr | (val & 0xFFFF)) & ~((val >> 16) & 0xFFFF)
-        elif offset == 0x28:  # BRR
-            self.odr &= ~(val & 0xFFFF)
+        elif offset == 0x18:    # BSRR: set has priority over reset
+            self.odr = self.odr & ~(val >> 16) | val & 0xFFFF
+        elif offset in (0x20, 0x24):
+            self.afr[offset == 0x24] = val
+        elif offset == 0x28:    # BRR of the F0/F3 families
+            self.odr &= ~val & 0xFFFF
 
 
-@dataclass
-class CortexMCore:
-    """Clean-room ARM Cortex-M0/M3/M4 silicon model with STM32 peripheral registers."""
+class _Timer:
+    """General purpose up-counting timer, advanced lazily from the CPU cycle counter."""
 
-    variant: str = "STM32F407VG"
-    clock_hz: float = 16e6
-    strict_clock_gate: bool = True
-    flash: bytearray = field(default_factory=lambda: bytearray(131072))
-    sram: bytearray = field(default_factory=lambda: bytearray(65536))
-    regs: list[int] = field(default_factory=lambda: [0] * 16)
-    xpsr: int = 0x01000000  # Thumb bit T=1
-    cycles: int = 0
-    halted: bool = False
-    rcc_ahb1enr: int = 0
-    rcc_apb1enr: int = 0
-    rcc_apb2enr: int = 0
-    gpio: dict[str, GPIOPort] = field(default_factory=lambda: {
-        "GPIOA": GPIOPort(), "GPIOB": GPIOPort(), "GPIOC": GPIOPort(), "GPIOD": GPIOPort()
-    })
-    tim2: dict[str, int] = field(default_factory=lambda: {"CR1": 0, "PSC": 0, "ARR": 0xFFFF, "CNT": 0, "SR": 0})
-    systick: dict[str, int] = field(default_factory=lambda: {"CTRL": 0, "LOAD": 0, "VAL": 0})
-    usart1_cr1: int = 0
-    usart1_brr: int = 0
-    uart_tx: bytearray = field(default_factory=bytearray)
-    uart_rx: bytearray = field(default_factory=bytearray)
-    adc_volts: float = 0.0
-    vref: float = 3.3
+    def __init__(self) -> None:
+        self.reset()
 
     def reset(self) -> None:
+        self.cr1 = self.dier = self.sr = self.ccer = self.cnt = self.psc = self._psc = 0
+        self.arr = self._arr = 0xFFFFFFFF
+        self.ccmr, self.ccr, self._ccr = [0, 0], [0] * 4, [0] * 4
+        self.sync = self.rest = 0
+        self.other: dict[int, int] = {}
+
+    def advance(self, cycle: int) -> None:
+        elapsed, self.sync = cycle - self.sync, cycle
+        if not self.cr1 & 1 or elapsed <= 0:
+            return
+        ticks, self.rest = divmod(self.rest + elapsed, self._psc + 1)
+        while ticks > 0:
+            left = self._arr + 1 - self.cnt if self.cnt <= self._arr else 1
+            step = min(ticks, left)
+            for ch in range(4):
+                if self.cnt < self._ccr[ch] <= self.cnt + step - (step == left):
+                    self.sr |= 2 << ch
+            self.cnt += step
+            ticks -= step
+            if step == left:
+                self.update()
+                if self._arr == 0:
+                    break
+
+    def update(self, forced: bool = False) -> None:
+        self.cnt = 0
+        self._psc, self._arr, self._ccr = self.psc, self.arr, list(self.ccr)
+        if not self.cr1 & 2 and not (forced and self.cr1 & 4):
+            self.sr |= 1
+        if self.cr1 & 8 and not forced:     # one-pulse mode
+            self.cr1 &= ~1
+
+    def next_event(self, cycle: int, pwm: bool) -> int:
+        """Cycle of the next overflow or compare that is visible outside of the registers."""
+        if not self.cr1 & 1 or not (self.dier & 0x1F or pwm):
+            return _NEVER
+        targets = [self._arr + 1]
+        for ch in range(4):
+            if self._ccr[ch] > self.cnt and (pwm or self.dier >> ch + 1 & 1):
+                targets.append(self._ccr[ch])
+        ticks = max(1, min(targets) - self.cnt)
+        return cycle + ticks * (self._psc + 1) - self.rest
+
+    def pwm_level(self, ch: int) -> int | None:
+        """Output level of a channel, None while its output is off."""
+        if not self.ccer >> 4 * ch & 1:
+            return None
+        mode = self.ccmr[ch >> 1] >> (8 * (ch & 1) + 4) & 7
+        if mode in (6, 7):
+            active = self.cnt < self._ccr[ch]
+            active = active if mode == 6 else not active
+        elif mode in (4, 5):
+            active = mode == 5
+        else:
+            return None
+        return int(active) ^ (self.ccer >> 4 * ch + 1 & 1)
+
+    def read(self, off: int) -> int:
+        if 0x34 <= off <= 0x40:
+            return self.ccr[(off - 0x34) >> 2]
+        return {0x00: self.cr1, 0x0C: self.dier, 0x10: self.sr, 0x18: self.ccmr[0], 0x1C: self.ccmr[1],
+                0x20: self.ccer, 0x24: self.cnt, 0x28: self.psc, 0x2C: self.arr}.get(off, self.other.get(off, 0))
+
+    def write(self, off: int, val: int) -> None:
+        if off == 0x00:
+            self.cr1 = val & 0x3FF
+        elif off == 0x0C:
+            self.dier = val & 0xFFFF
+        elif off == 0x10:
+            self.sr &= val
+        elif off == 0x14:
+            if val & 1:
+                self.rest = 0
+                self.update(forced=True)
+            self.sr |= val & 0x1E
+        elif off in (0x18, 0x1C):
+            self.ccmr[off == 0x1C] = val
+        elif off == 0x20:
+            self.ccer = val
+        elif off == 0x24:
+            self.cnt = val
+        elif off == 0x28:
+            self.psc = val & 0xFFFF
+        elif off == 0x2C:
+            self.arr = val
+            if not self.cr1 & 0x80:
+                self._arr = val
+        elif 0x34 <= off <= 0x40:
+            ch = (off - 0x34) >> 2
+            self.ccr[ch] = val
+            if not self.ccmr[ch >> 1] >> (8 * (ch & 1) + 3) & 1:
+                self._ccr[ch] = val
+        else:
+            self.other[off] = val
+
+
+class _Usart:
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.cr1 = self.cr2 = self.cr3 = self.brr = 0
+        self.txe, self.tc, self.rxne, self.dr = True, True, False, 0
+        self.shift_end = _NEVER
+        self.holding: int | None = None
+        self.level = 1
+        self.edges: deque[tuple[int, int]] = deque()
+        self.rx: deque[int] = deque()
+        self.rx_due = _NEVER
+
+    def status(self) -> int:
+        return self.txe << 7 | self.tc << 6 | self.rxne << 5
+
+    def frame_bits(self) -> int:
+        return 10 + (self.cr1 >> 12 & 1)
+
+
+class CortexMCore:
+    """ARMv7-M integer core. Instructions are decoded once per address into closures."""
+
+    def __init__(self, variant: str = "STM32F407VG", clock_hz: float = 16e6, strict_clock_gate: bool = True,
+                 flash_size: int = 1 << 20, sram_size: int = 128 << 10) -> None:
+        self.variant, self.clock_hz, self.strict_clock_gate = variant, clock_hz, strict_clock_gate
+        self.flash, self.sram = bytearray(flash_size), bytearray(sram_size)
+        self.ccm = bytearray(64 << 10)
+        self.gpio = {name: GPIOPort() for name in _PORTS}
+        self.timers = {name: _Timer() for name in _TIMERS}
+        self.usarts = {name: _Usart() for name in _USARTS}
+        self.uart_tx = bytearray()
+        self.adc_volts = 0.0
+        self.adc_inputs: dict[int, float] = {}
+        self.vref = 3.3
+        self.lockstep = False
+        self.pin_events: list[tuple[int, str, int]] = []   # cycle, port, -
         self.regs = [0] * 16
-        self.xpsr = 0x01000000
+        self._code: dict[int, tuple] = {}
+        self._code_it: dict[int, tuple] = {}
+        self.reset()
+
+    # --------------------------------------------------------------- lifecycle
+    def reset(self) -> None:
+        self.n = self.z = self.c = self.v = self.q = 0
+        self.it = self.ipsr = self.primask = self.basepri = self.faultmask = self.control = 0
         self.cycles = 0
         self.halted = False
-        self.rcc_ahb1enr = 0
-        self.rcc_apb1enr = 0
-        self.rcc_apb2enr = 0
+        self.waiting = self._event = False
+        self.rcc: dict[int, int] = {0x00: 0x83, 0x04: 0x24003010}
         for port in self.gpio.values():
-            port.moder = port.odr = port.idr = 0
-        self.tim2 = {"CR1": 0, "PSC": 0, "ARR": 0xFFFF, "CNT": 0, "SR": 0}
-        self.systick = {"CTRL": 0, "LOAD": 0, "VAL": 0}
+            port.reset()
+        for unit in (*self.timers.values(), *self.usarts.values()):
+            unit.reset()
         self.uart_tx.clear()
-        self.uart_rx.clear()
-        # Vector table at FLASH_BASE: word 0 = initial SP, word 1 = Reset_Handler
-        sp = struct.unpack_from("<I", self.flash, 0)[0]
-        pc = struct.unpack_from("<I", self.flash, 4)[0]
-        self.regs[13] = sp if sp else (SRAM_BASE + len(self.sram))
-        self.regs[14] = 0xFFFFFFFF
-        self.regs[15] = (pc & ~1) if pc else FLASH_BASE
+        self.pin_events.clear()
+        self.adc = {0x08: 0, 0x34: 0}
+        self.adc_eoc = _NEVER
+        self.adc_result = 0
+        self.systick = {"CTRL": 0, "LOAD": 0, "VAL": 0}
+        self._systick_sync = 0
+        self.nvic_enable, self.pending, self.active = 0, set(), []
+        self.priority: dict[int, int] = {}
+        self.vtor = FLASH_BASE
+        self.scs: dict[int, int] = {}
+        self.warnings: list[str] = []
+        self.monitor: int | None = None
+        self._dirty = True
+        self._due = 0
+        self.other_sp = 0
+        self.regs[:] = [0] * 16
+        sp, pc = struct.unpack_from("<II", self.flash, 0)
+        self.regs[13] = (sp or SRAM_BASE + len(self.sram)) & ~3
+        self.regs[14] = _M
+        self.regs[15] = pc & ~1 if pc else FLASH_BASE
 
     def load_binary(self, image: bytes, base_addr: int = FLASH_BASE) -> None:
         off = base_addr - FLASH_BASE
         if off < 0 or off + len(image) > len(self.flash):
             raise ValueError("binary image exceeds flash bounds")
-        self.flash[:] = b"\x00" * len(self.flash)
+        self.flash[:] = bytes(len(self.flash))
         self.flash[off:off + len(image)] = image
+        self._code.clear()
+        self._code_it.clear()
         self.reset()
 
     def load_vector_and_code(self, code: bytes, sp: int = SRAM_BASE + 0x4000, entry_offset: int = 0x40) -> None:
-        """Convenience loader writing a valid Cortex-M vector table + Thumb code into flash."""
-        img = bytearray(entry_offset + len(code))
-        struct.pack_into("<II", img, 0, sp, (FLASH_BASE + entry_offset) | 1)
-        img[entry_offset:entry_offset + len(code)] = code
-        self.load_binary(bytes(img))
+        """Write a minimal vector table followed by Thumb code."""
+        image = bytearray(entry_offset + len(code))
+        struct.pack_into("<II", image, 0, sp, FLASH_BASE + entry_offset | 1)
+        image[entry_offset:] = code
+        self.load_binary(bytes(image))
 
-    # -------------------------------------------------------------- memory bus
+    def load_file(self, path: str | Path) -> None:
+        """Load an ELF, Intel HEX or raw binary image."""
+        path = Path(path)
+        data = path.read_bytes()
+        if data[:4] == b"\x7fELF":
+            self.load_binary(elf_flash_image(data))
+        elif path.suffix.lower() in (".hex", ".ihex"):
+            self.load_binary(hex_flash_image(data.decode("ascii")))
+        else:
+            self.load_binary(data)
+
+    @property
+    def xpsr(self) -> int:
+        return (self.n << 31 | self.z << 30 | self.c << 29 | self.v << 28 | self.q << 27 | 1 << 24
+                | (self.it & 3) << 25 | (self.it >> 2) << 10 | self.ipsr)
+
+    def _set_apsr(self, value: int) -> None:
+        self.n, self.z, self.c, self.v, self.q = (value >> b & 1 for b in (31, 30, 29, 28, 27))
+
+    @property
+    def rcc_ahb1enr(self) -> int:
+        return self.rcc.get(0x30, 0)
+
+    @property
+    def tim2(self) -> dict[str, int]:
+        t = self.timers["TIM2"]
+        t.advance(self.cycles)
+        return {"CR1": t.cr1, "PSC": t.psc, "ARR": t.arr, "CNT": t.cnt, "SR": t.sr}
+
+    # ------------------------------------------------------------------ memory
+    def _region(self, addr: int, size: int):
+        if SRAM_BASE <= addr <= SRAM_BASE + len(self.sram) - size:
+            return self.sram, addr - SRAM_BASE
+        if FLASH_BASE <= addr <= FLASH_BASE + len(self.flash) - size:
+            return self.flash, addr - FLASH_BASE
+        if addr <= len(self.flash) - size:                  # flash aliased at 0
+            return self.flash, addr
+        if 0x10000000 <= addr <= 0x10000000 + len(self.ccm) - size:
+            return self.ccm, addr - 0x10000000
+        return None, 0
+
+    def read(self, addr: int, size: int) -> int:
+        mem, off = self._region(addr, size)
+        if mem is not None:
+            return int.from_bytes(mem[off:off + size], "little")
+        if 0x22000000 <= addr < 0x24000000 or 0x42000000 <= addr < 0x44000000:
+            word = addr - 0x22000000 if addr < 0x24000000 else addr - 0x42000000
+            base = SRAM_BASE if addr < 0x24000000 else 0x40000000
+            return self.read(base + (word >> 5 & ~3), 4) >> (word >> 2 & 31) & 1
+        return self._bus_read(addr & ~3) >> 8 * (addr & 3) & (1 << 8 * size) - 1
+
+    def write(self, addr: int, value: int, size: int) -> None:
+        mem, off = self._region(addr, size)
+        if mem is not None:
+            if mem is self.flash:
+                raise CortexMFault(f"write to flash at 0x{addr:08X} (PC 0x{self.regs[15]:08X}); flash programming is not simulated")
+            mem[off:off + size] = (value & (1 << 8 * size) - 1).to_bytes(size, "little")
+            return
+        if 0x22000000 <= addr < 0x24000000 or 0x42000000 <= addr < 0x44000000:
+            word = addr - 0x22000000 if addr < 0x24000000 else addr - 0x42000000
+            target = (SRAM_BASE if addr < 0x24000000 else 0x40000000) + (word >> 5 & ~3)
+            bit = 1 << (word >> 2 & 31)
+            old = self.read(target, 4)
+            self.write(target, old | bit if value & 1 else old & ~bit, 4)
+            return
+        if size < 4:
+            shift = 8 * (addr & 3)
+            mask = (1 << 8 * size) - 1 << shift
+            keep = 0 if self._write_only(addr & ~3) else self._bus_read(addr & ~3, peek=True) & ~mask
+            value = keep | value << shift & mask
+        self._bus_write(addr & ~3, value & _M)
+
+    @staticmethod
+    def _write_only(addr: int) -> bool:
+        return 0x40020000 <= addr < 0x40021400 and addr & 0x3FF == 0x18
+
     def read32(self, addr: int) -> int:
-        addr &= 0xFFFFFFFF
-        if FLASH_BASE <= addr < FLASH_BASE + len(self.flash) - 3:
-            return struct.unpack_from("<I", self.flash, addr - FLASH_BASE)[0]
-        if SRAM_BASE <= addr < SRAM_BASE + len(self.sram) - 3:
-            return struct.unpack_from("<I", self.sram, addr - SRAM_BASE)[0]
-        if RCC_BASE <= addr < RCC_BASE + 0x100:
-            off = addr - RCC_BASE
-            if off == 0x30:
-                return self.rcc_ahb1enr
-            if off == 0x40:
-                return self.rcc_apb1enr
-            if off == 0x44:
-                return self.rcc_apb2enr
-            return 0
-        for idx, name in enumerate(("GPIOA", "GPIOB", "GPIOC", "GPIOD")):
-            base = GPIOA_BASE + idx * 0x400
-            if base <= addr < base + 0x400:
-                if self.strict_clock_gate and not (self.rcc_ahb1enr & (1 << idx)):
-                    raise CortexMFault(f"BusFault: {name} accessed before RCC_AHB1ENR bit {idx} enabled")
-                return self.gpio[name].read(addr - base)
-        if TIM2_BASE <= addr < TIM2_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb1enr & 1):
-                raise CortexMFault("BusFault: TIM2 accessed before RCC_APB1ENR bit 0 enabled")
-            off = addr - TIM2_BASE
-            return {0x00: self.tim2["CR1"], 0x10: self.tim2["SR"], 0x24: self.tim2["CNT"],
-                    0x28: self.tim2["PSC"], 0x2C: self.tim2["ARR"]}.get(off, 0)
-        if USART1_BASE <= addr < USART1_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb2enr & (1 << 4)):
-                raise CortexMFault("BusFault: USART1 accessed before RCC_APB2ENR bit 4 enabled")
-            off = addr - USART1_BASE
-            if off == 0x00:  # SR: TXE=1 (bit 7), TC=1 (bit 6), RXNE (bit 5)
-                return 0xC0 | (0x20 if self.uart_rx else 0x00)
-            if off == 0x04:  # DR
-                return self.uart_rx.pop(0) if self.uart_rx else 0
-            return self.usart1_cr1 if off == 0x0C else self.usart1_brr
-        if ADC1_BASE <= addr < ADC1_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb2enr & (1 << 8)):
-                raise CortexMFault("BusFault: ADC1 accessed before RCC_APB2ENR bit 8 enabled")
-            off = addr - ADC1_BASE
-            if off == 0x00:
-                return 0x02  # EOC ready
-            if off == 0x4C:  # DR 12-bit conversion
-                return max(0, min(4095, int(round((self.adc_volts / self.vref) * 4095.0))))
-            return 0
-        if SYSTICK_BASE <= addr < SYSTICK_BASE + 0x10:
-            return {0x0: self.systick["CTRL"], 0x4: self.systick["LOAD"], 0x8: self.systick["VAL"]}.get(addr - SYSTICK_BASE, 0)
-        raise CortexMFault(f"BusFault: invalid read32 at 0x{addr:08X}")
+        return self.read(addr & _M, 4)
 
     def write32(self, addr: int, val: int) -> None:
-        addr &= 0xFFFFFFFF
-        val &= 0xFFFFFFFF
-        if SRAM_BASE <= addr < SRAM_BASE + len(self.sram) - 3:
-            struct.pack_into("<I", self.sram, addr - SRAM_BASE, val)
-            return
+        self.write(addr & _M, val & _M, 4)
+
+    # ------------------------------------------------------------- peripherals
+    def _clocked(self, name: str, register: int, bit: int) -> bool:
+        if self.rcc.get(register, 0) >> bit & 1:
+            return True
+        text = f"{name} accessed before its clock was enabled (RCC offset 0x{register:02X} bit {bit})"
+        if self.strict_clock_gate:
+            raise CortexMFault(f"BusFault: {text}")
+        if text not in self.warnings:
+            self.warnings.append(text)
+        return False
+
+    def _peripheral(self, addr: int):
+        """(name, unit, offset, clocked) of an APB/AHB peripheral, or None."""
+        if 0x40020000 <= addr < 0x40021400:
+            idx = addr - 0x40020000 >> 10
+            return _PORTS[idx], self.gpio[_PORTS[idx]], addr & 0x3FF, self._clocked(_PORTS[idx], 0x30, idx)
+        if 0x40000000 <= addr < 0x40001000:
+            name = f"TIM{2 + (addr - 0x40000000 >> 10)}"
+            return name, self.timers[name], addr & 0x3FF, self._clocked(name, 0x40, _TIMERS[name][1])
+        for name, (base, _irq, bus, bit) in _USARTS.items():
+            if base <= addr < base + 0x400:
+                return name, self.usarts[name], addr & 0x3FF, self._clocked(name, 0x44 if bus == "apb2" else 0x40, bit)
+        if ADC1_BASE <= addr < ADC1_BASE + 0x400:
+            return "ADC1", None, addr & 0x3FF, self._clocked("ADC1", 0x44, 8)
+        return None
+
+    def _bus_read(self, addr: int, peek: bool = False) -> int:
         if RCC_BASE <= addr < RCC_BASE + 0x100:
             off = addr - RCC_BASE
-            if off == 0x30:
-                self.rcc_ahb1enr = val
-            elif off == 0x40:
-                self.rcc_apb1enr = val
-            elif off == 0x44:
-                self.rcc_apb2enr = val
+            value = self.rcc.get(off, 0)
+            if off == 0x00:         # oscillators are ready as soon as they are enabled
+                return value | (value & 0x05050001) << 1
+            if off == 0x08:         # SWS follows SW
+                return value & ~0xC | (value & 3) << 2
+            return value
+        if addr >= 0xE0000000:
+            return self._scs_read(addr)
+        unit = self._peripheral(addr)
+        if unit is None:
+            if 0x40000000 <= addr < 0x60000000:
+                return self._unmodelled(addr)
+            raise CortexMFault(f"BusFault: read from 0x{addr:08X} (PC 0x{self.regs[15]:08X})")
+        name, obj, off, clocked = unit
+        if not clocked:
+            return 0
+        if isinstance(obj, GPIOPort):
+            if off == 0x10 and self.lockstep and self.pin_events and not peek:
+                raise _SyncNeeded
+            return obj.read(off)
+        if isinstance(obj, _Timer):
+            obj.advance(self.cycles)
+            return obj.read(off)
+        if isinstance(obj, _Usart):
+            self._run_usart(name, obj)
+            if off == 0x04 and not peek:
+                obj.rxne = False
+                self._dirty = True
+            return {0x00: obj.status(), 0x04: obj.dr, 0x08: obj.brr, 0x0C: obj.cr1, 0x10: obj.cr2,
+                    0x14: obj.cr3}.get(off, 0)
+        if off == 0x00:
+            return 2 if self._adc_done() else 0
+        if off == 0x4C:
+            if not peek:
+                done, self.adc_eoc = self._adc_done(), _NEVER
+                if not done and self.adc_result == 0 and not self.adc[0x08] & 1:
+                    return self._convert()          # firmware without a start: the current level
+            return self.adc_result
+        return self.adc.get(off, 0)
+
+    def _unmodelled(self, addr: int) -> int:
+        text = f"peripheral register 0x{addr:08X} is not simulated (reads as written)"
+        if text not in self.warnings and len(self.warnings) < 100:
+            self.warnings.append(text)
+        return self.scs.get(addr, 0)
+
+    def _bus_write(self, addr: int, value: int) -> None:
+        self._dirty = True
+        if RCC_BASE <= addr < RCC_BASE + 0x100:
+            self.rcc[addr - RCC_BASE] = value
             return
-        for idx, name in enumerate(("GPIOA", "GPIOB", "GPIOC", "GPIOD")):
-            base = GPIOA_BASE + idx * 0x400
-            if base <= addr < base + 0x400:
-                if self.strict_clock_gate and not (self.rcc_ahb1enr & (1 << idx)):
-                    raise CortexMFault(f"BusFault: {name} write before RCC_AHB1ENR bit {idx} enabled")
-                self.gpio[name].write(addr - base, val)
-                return
-        if TIM2_BASE <= addr < TIM2_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb1enr & 1):
-                raise CortexMFault("BusFault: TIM2 write before RCC_APB1ENR bit 0 enabled")
-            off = addr - TIM2_BASE
-            key = {0x00: "CR1", 0x10: "SR", 0x24: "CNT", 0x28: "PSC", 0x2C: "ARR"}.get(off)
-            if key:
-                self.tim2[key] = val & 0xFFFF
+        if addr >= 0xE0000000:
+            self._scs_write(addr, value)
             return
-        if USART1_BASE <= addr < USART1_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb2enr & (1 << 4)):
-                raise CortexMFault("BusFault: USART1 write before RCC_APB2ENR bit 4 enabled")
-            off = addr - USART1_BASE
+        unit = self._peripheral(addr)
+        if unit is None:
+            if not 0x40000000 <= addr < 0x60000000:
+                raise CortexMFault(f"BusFault: write to 0x{addr:08X} (PC 0x{self.regs[15]:08X})")
+            self._unmodelled(addr)
+            self.scs[addr] = value
+            return
+        name, obj, off, clocked = unit
+        if not clocked:
+            return
+        if isinstance(obj, GPIOPort):
+            before = obj.moder, obj.odr, obj.pupdr, obj.otyper, obj.afr[0], obj.afr[1]
+            obj.write(off, value)
+            if before != (obj.moder, obj.odr, obj.pupdr, obj.otyper, obj.afr[0], obj.afr[1]):
+                self.pin_events.append((self.cycles, name, 0))
+        elif isinstance(obj, _Timer):
+            obj.advance(self.cycles)
+            obj.write(off, value)
+        elif isinstance(obj, _Usart):
+            self._run_usart(name, obj)
             if off == 0x04:
-                self.uart_tx.append(val & 0xFF)
-            elif off == 0x08:
-                self.usart1_brr = val
-            elif off == 0x0C:
-                self.usart1_cr1 = val
+                self._usart_send(obj, value & 0xFF)
+            elif off == 0x00:
+                obj.tc, obj.rxne = obj.tc and bool(value & 0x40), obj.rxne and bool(value & 0x20)
+            elif off in (0x08, 0x0C, 0x10, 0x14):
+                setattr(obj, {0x08: "brr", 0x0C: "cr1", 0x10: "cr2", 0x14: "cr3"}[off], value)
+                self._usart_rx_schedule(obj)
+        else:
+            self.adc[off] = value & ~(1 << 30) if off == 0x08 else value
+            if off == 0x08 and value & 1 and value & (1 << 30 | 2):
+                self.adc_result = self._convert()
+                self.adc_eoc = self.cycles + 30 * 2          # 15 ADC clocks at PCLK2 / 2
+
+    def _adc_done(self) -> bool:
+        return self.cycles >= self.adc_eoc
+
+    def _convert(self) -> int:
+        if self.lockstep and self.pin_events:
+            raise _SyncNeeded
+        channel = self.adc.get(0x34, 0) & 31
+        volts = self.adc_inputs.get(channel, self.adc_volts)
+        return max(0, min(4095, round(volts / self.vref * 4095)))
+
+    # USART -------------------------------------------------------------------
+    def _bit_cycles(self, usart: _Usart) -> int:
+        return max(usart.brr & 0xFFFF, 8)
+
+    def send_uart(self, data: bytes, unit: str = "USART1") -> int:
+        usart = self.usarts[unit]
+        usart.rx.extend(data)
+        self._usart_rx_schedule(usart)
+        self._dirty = True
+        return len(data)
+
+    @property
+    def uart_rx(self) -> deque:
+        return self.usarts["USART1"].rx
+
+    def _usart_rx_schedule(self, u: _Usart) -> None:
+        if u.rx and u.rx_due == _NEVER and u.cr1 & 0x2004 == 0x2004:
+            u.rx_due = self.cycles + u.frame_bits() * self._bit_cycles(u)
+
+    def _usart_start(self, u: _Usart, value: int, at: int) -> None:
+        bit = self._bit_cycles(u)
+        for i, level in enumerate((0, *(value >> k & 1 for k in range(8)), 1)):
+            u.edges.append((at + i * bit, level))
+        u.shift_end = at + u.frame_bits() * bit
+        self.uart_tx.append(value)
+
+    def _usart_send(self, u: _Usart, value: int) -> None:
+        u.tc = False
+        if not u.cr1 & 0x2008 == 0x2008:
+            self.uart_tx.append(value)              # transmitter not enabled: visible, but no waveform
+            u.tc = True
             return
-        if ADC1_BASE <= addr < ADC1_BASE + 0x400:
-            if self.strict_clock_gate and not (self.rcc_apb2enr & (1 << 8)):
-                raise CortexMFault("BusFault: ADC1 write before RCC_APB2ENR bit 8 enabled")
-            return
-        if SYSTICK_BASE <= addr < SYSTICK_BASE + 0x10:
-            key = {0x0: "CTRL", 0x4: "LOAD", 0x8: "VAL"}.get(addr - SYSTICK_BASE)
-            if key:
-                self.systick[key] = val & 0x00FFFFFF
-            return
-        raise CortexMFault(f"BusFault: invalid write32 at 0x{addr:08X}")
+        if u.shift_end == _NEVER:
+            self._usart_start(u, value, self.cycles)
+        else:
+            u.holding, u.txe = value, False
 
-    def _read16(self, addr: int) -> int:
-        if FLASH_BASE <= addr < FLASH_BASE + len(self.flash) - 1:
-            return struct.unpack_from("<H", self.flash, addr - FLASH_BASE)[0]
-        if SRAM_BASE <= addr < SRAM_BASE + len(self.sram) - 1:
-            return struct.unpack_from("<H", self.sram, addr - SRAM_BASE)[0]
-        raise CortexMFault(f"BusFault: invalid fetch16 at 0x{addr:08X}")
-
-    def _set_nz(self, val: int) -> int:
-        v = val & 0xFFFFFFFF
-        self.xpsr = (self.xpsr & ~0xC0000000) | ((1 << 31) if (v & 0x80000000) else 0) | ((1 << 30) if v == 0 else 0)
-        return v
-
-    def _set_nzcv_add(self, a: int, b: int) -> int:
-        res = a + b
-        r32 = self._set_nz(res)
-        c = 1 if res > 0xFFFFFFFF else 0
-        v = 1 if (~(a ^ b) & (a ^ r32) & 0x80000000) else 0
-        self.xpsr = (self.xpsr & ~0x30000000) | (c << 29) | (v << 28)
-        return r32
-
-    def _set_nzcv_sub(self, a: int, b: int) -> int:
-        res = a - b
-        r32 = self._set_nz(res)
-        c = 1 if a >= b else 0
-        v = 1 if ((a ^ b) & (a ^ r32) & 0x80000000) else 0
-        self.xpsr = (self.xpsr & ~0x30000000) | (c << 29) | (v << 28)
-        return r32
-
-    def _cond_ok(self, cond: int) -> bool:
-        n = (self.xpsr >> 31) & 1
-        z = (self.xpsr >> 30) & 1
-        c = (self.xpsr >> 29) & 1
-        v = (self.xpsr >> 28) & 1
-        return {
-            0x0: z == 1, 0x1: z == 0, 0x2: c == 1, 0x3: c == 0,
-            0x4: n == 1, 0x5: n == 0, 0x6: v == 1, 0x7: v == 0,
-            0x8: c == 1 and z == 0, 0x9: c == 0 or z == 1,
-            0xA: n == v, 0xB: n != v, 0xC: z == 0 and n == v, 0xD: z == 1 or n != v,
-        }.get(cond, True)
-
-    def _tick_peripherals(self) -> None:
-        if self.tim2["CR1"] & 1:
-            self.tim2["CNT"] += 1
-            if self.tim2["CNT"] > self.tim2["ARR"]:
-                self.tim2["CNT"] = 0
-                self.tim2["SR"] |= 1
-        if self.systick["CTRL"] & 1 and self.systick["LOAD"] > 0:
-            if self.systick["VAL"] == 0:
-                self.systick["VAL"] = self.systick["LOAD"]
-                self.systick["CTRL"] |= (1 << 16)
+    def _run_usart(self, name: str, u: _Usart) -> None:
+        now = self.cycles
+        if u.shift_end <= now:
+            if u.holding is not None:
+                value, at = u.holding, u.shift_end
+                u.holding, u.txe = None, True
+                self._usart_start(u, value, at)
             else:
-                self.systick["VAL"] -= 1
+                u.shift_end, u.tc = _NEVER, True
+            self._dirty = True
+        while u.edges and u.edges[0][0] <= now:
+            at, level = u.edges.popleft()
+            if level != u.level:
+                u.level = level
+                self.pin_events.append((at, name, level))
+        if u.rx_due <= now:
+            u.rx_due = _NEVER
+            if u.rx and not u.rxne:
+                u.dr, u.rxne = u.rx.popleft(), True
+                self._dirty = True
+            if u.rx:
+                u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and not u.holding else 64)
 
-    # ------------------------------------------------------------- execution
+    # System control space ------------------------------------------------------
+    def _run_systick(self) -> None:
+        elapsed, self._systick_sync = self.cycles - self._systick_sync, self.cycles
+        st = self.systick
+        if not st["CTRL"] & 1 or elapsed <= 0 or not st["LOAD"]:
+            return
+        elapsed = elapsed if st["CTRL"] & 4 else elapsed // 8 or 1
+        value = st["VAL"] or st["LOAD"] + 1
+        if elapsed >= value:
+            st["CTRL"] |= 1 << 16
+            if st["CTRL"] & 2:
+                self.pending.add(15)
+                self._dirty = True
+            rest = (elapsed - value) % (st["LOAD"] + 1)
+            st["VAL"] = st["LOAD"] + 1 - rest if rest else 0
+        else:
+            st["VAL"] = value - elapsed
+
+    def _scs_read(self, addr: int) -> int:
+        if SYSTICK_BASE <= addr < SYSTICK_BASE + 0x10:
+            self._run_systick()
+            st, off = self.systick, addr - SYSTICK_BASE
+            if off == 0:
+                value = st["CTRL"]
+                st["CTRL"] &= ~(1 << 16)
+                return value
+            return {4: st["LOAD"], 8: st["VAL"]}.get(off, 0)
+        off = addr - 0xE000E000
+        if 0x100 <= off < 0x120 or 0x180 <= off < 0x1A0:
+            return self.nvic_enable >> 8 * (off & 0x1C) & _M
+        if 0x200 <= off < 0x220 or 0x280 <= off < 0x2A0:
+            first = 16 + 8 * (off & 0x1C)
+            return sum(1 << i for i in range(32) if first + i in self.pending)
+        if 0x400 <= off < 0x4F0:
+            return sum(self.priority.get(16 + off - 0x400 + i, 0) << 8 * i for i in range(4))
+        if 0xD18 <= off < 0xD24:
+            return sum(self.priority.get(4 + off - 0xD18 + i, 0) << 8 * i for i in range(4))
+        if off == 0xD00:
+            return 0x410FC241
+        if off == 0xD04:
+            return self.ipsr | (1 << 28 if 14 in self.pending else 0) | (1 << 26 if 15 in self.pending else 0)
+        if off == 0xD08:
+            return self.vtor
+        if addr == 0xE0001004:
+            return self.cycles & _M
+        return self.scs.get(addr, 0)
+
+    def _scs_write(self, addr: int, value: int) -> None:
+        if SYSTICK_BASE <= addr < SYSTICK_BASE + 0x10:
+            self._run_systick()
+            st, off = self.systick, addr - SYSTICK_BASE
+            if off == 0:
+                st["CTRL"] = value & 7
+            elif off == 4:
+                st["LOAD"] = value & 0xFFFFFF
+            elif off == 8:
+                st["VAL"] = 0
+                st["CTRL"] &= ~(1 << 16)
+            return
+        off = addr - 0xE000E000
+        shift = 8 * (off & 0x1C)
+        if 0x100 <= off < 0x120:
+            self.nvic_enable |= value << shift
+        elif 0x180 <= off < 0x1A0:
+            self.nvic_enable &= ~(value << shift)
+        elif 0x200 <= off < 0x220:
+            self.pending |= {16 + shift + i for i in range(32) if value >> i & 1}
+        elif 0x280 <= off < 0x2A0:
+            self.pending -= {16 + shift + i for i in range(32) if value >> i & 1}
+        elif 0x400 <= off < 0x4F0:
+            for i in range(4):
+                self.priority[16 + off - 0x400 + i] = value >> 8 * i & 0xF0
+        elif 0xD18 <= off < 0xD24:
+            for i in range(4):
+                self.priority[4 + off - 0xD18 + i] = value >> 8 * i & 0xF0
+        elif off == 0xD04:
+            for bit, number in ((28, 14), (26, 15)):
+                if value >> bit & 1:
+                    self.pending.add(number)
+                if value >> bit - 1 & 1:
+                    self.pending.discard(number)
+        elif off == 0xD08:
+            self.vtor = value & ~0x7F
+        elif off == 0xD0C and value >> 16 == 0x05FA and value & 4:
+            cycles = self.cycles
+            self.reset()
+            self.cycles = self._systick_sync = cycles
+            for timer in self.timers.values():
+                timer.sync = cycles
+        else:
+            self.scs[addr] = value
+
+    # ---------------------------------------------------------------- exceptions
+    def _exception_priority(self, number: int) -> int:
+        return {1: -3, 2: -2, 3: -1}.get(number, self.priority.get(number, 0))
+
+    def _execution_priority(self) -> int:
+        level = min((self._exception_priority(n) for n in self.active), default=256)
+        if self.basepri:
+            level = min(level, self.basepri)
+        if self.primask:
+            level = min(level, 0)
+        return min(level, -1) if self.faultmask else level
+
+    def _refresh(self) -> None:
+        """Bring the peripherals to the current cycle, collect requests, find the next event."""
+        self._dirty = False
+        now, due = self.cycles, _NEVER
+        self._run_systick()
+        st = self.systick
+        if st["CTRL"] & 3 == 3 and st["LOAD"]:
+            due = now + (st["VAL"] or st["LOAD"] + 1) * (1 if st["CTRL"] & 4 else 8)
+        for name, timer in self.timers.items():
+            timer.advance(now)
+            if timer.sr & timer.dier & 0x1F:
+                self.pending.add(16 + _TIMERS[name][0])
+            if timer.cr1 & 1:
+                pwm = False
+                if timer.ccer & 0x1111:
+                    for ch in range(4):
+                        pwm |= self._drive_alternate(_PWM_PINS.get((name, ch), ()), timer.pwm_level(ch), now)
+                due = min(due, timer.next_event(now, pwm))
+        for name, usart in self.usarts.items():
+            self._run_usart(name, usart)
+            if usart.cr1 & 0x20 and usart.rxne or usart.cr1 & 0x80 and usart.txe or usart.cr1 & 0x40 and usart.tc:
+                self.pending.add(16 + _USARTS[name][1])
+            due = min(due, usart.shift_end, usart.rx_due, usart.edges[0][0] if usart.edges else _NEVER)
+        if self.adc_eoc != _NEVER and self.adc.get(0x04, 0) & 0x20:
+            if self._adc_done():
+                self.pending.add(16 + _ADC_IRQ)
+            else:
+                due = min(due, self.adc_eoc)
+        self._dirty = False
+        self._due = max(due, now + 1)
+
+    def _drive_alternate(self, pins, level: int | None, at: int) -> bool:
+        used = False
+        for port_name, bit, function in pins:
+            port = self.gpio[port_name]
+            if port.moder >> 2 * bit & 3 == 2 and port.afr[bit >> 3] >> 4 * (bit & 7) & 15 == function:
+                used = True
+                if level is not None and port.alt >> bit & 1 != level:
+                    port.alt ^= 1 << bit
+                    self.pin_events.append((at, port_name, 0))
+        return used
+
+    def _enabled(self, number: int) -> bool:
+        return number < 16 or bool(self.nvic_enable >> number - 16 & 1)
+
+    def _take_exception(self) -> bool:
+        candidates = [n for n in self.pending if self._enabled(n) and n not in self.active]
+        if not candidates:
+            return False
+        number = min(candidates, key=lambda n: (self._exception_priority(n), n))
+        if self._exception_priority(number) >= self._execution_priority():
+            return False
+        self.pending.discard(number)
+        self._enter(number, self.regs[15])
+        return True
+
+    def _enter(self, number: int, return_address: int) -> None:
+        r = self.regs
+        aligned = r[13] >> 2 & 1
+        r[13] = r[13] - 4 * aligned - 32
+        frame = (r[0], r[1], r[2], r[3], r[12], r[14], return_address, self.xpsr | aligned << 9)
+        for i, value in enumerate(frame):
+            self.write(r[13] + 4 * i, value, 4)
+        psp = bool(self.control & 2)
+        r[14] = 0xFFFFFFF1 if self.active else 0xFFFFFFFD if psp else 0xFFFFFFF9
+        if psp:
+            r[13], self.other_sp = self.other_sp, r[13]
+            self.control &= ~2
+        self.active.append(number)
+        self.ipsr, self.it = number, 0
+        r[15] = self.read(self.vtor + 4 * number, 4) & ~1
+        self.waiting = False
+        self.cycles += 12
+        self._dirty = True
+
+    def _return(self, code: int) -> None:
+        r = self.regs
+        if not self.active:
+            raise CortexMFault(f"exception return outside of a handler (LR 0x{code:08X})")
+        self.active.pop()
+        if code & 0xF == 0xD:
+            r[13], self.other_sp = self.other_sp, r[13]
+            self.control |= 2
+        values = [self.read(r[13] + 4 * i, 4) for i in range(8)]
+        r[13] += 32 + 4 * (values[7] >> 9 & 1)
+        r[0], r[1], r[2], r[3], r[12], r[14] = values[:6]
+        r[15] = values[6] & ~1
+        self._set_apsr(values[7])
+        self.ipsr = values[7] & 0x1FF
+        self.it = (values[7] >> 25 & 3) | (values[7] >> 10 & 0x3F) << 2
+        self.faultmask = 0
+        self.cycles += 10
+        self._dirty = True
+
+    def _bx(self, target: int) -> None:
+        if target >= 0xFFFFFFE0 and self.active:
+            self._return(target)
+            return
+        if not target & 1:
+            raise CortexMFault(f"UsageFault: branch to ARM state (0x{target:08X})")
+        self.regs[15] = target & ~1
+
+    # ----------------------------------------------------------------- execution
+    def _cond(self, cond: int) -> bool:
+        base = cond >> 1
+        if base == 0:
+            result = self.z
+        elif base == 1:
+            result = self.c
+        elif base == 2:
+            result = self.n
+        elif base == 3:
+            result = self.v
+        elif base == 4:
+            result = self.c and not self.z
+        elif base == 5:
+            result = self.n == self.v
+        elif base == 6:
+            result = self.n == self.v and not self.z
+        else:
+            return True
+        return bool(result) != bool(cond & 1)
+
+    def _decode(self, pc: int, in_it: bool) -> tuple:
+        from .thumb_decode import decode
+        hw = self.read(pc, 2)
+        entry = decode(self, pc, hw, self.read(pc + 2, 2) if hw >> 11 in (29, 30, 31) else 0, in_it)
+        if FLASH_BASE <= pc < FLASH_BASE + len(self.flash) or pc < len(self.flash):
+            (self._code_it if in_it else self._code)[pc] = entry
+        return entry
+
+    def _execute(self) -> None:
+        r = self.regs
+        pc = r[15]
+        if self.it:
+            fn, size, cost = self._code_it.get(pc) or self._decode(pc, True)
+            it = self.it
+            r[15] = pc + size
+            self.it = 0 if not it & 7 else it & 0xE0 | it << 1 & 0x1F
+            if self._cond(it >> 4):
+                try:
+                    fn()
+                except _SyncNeeded:
+                    r[15], self.it = pc, it
+                    raise
+                self.cycles += cost
+            else:
+                self.cycles += 1
+            return
+        fn, size, cost = self._code.get(pc) or self._decode(pc, False)
+        r[15] = pc + size
+        try:
+            fn()
+        except _SyncNeeded:
+            r[15] = pc
+            raise
+        self.cycles += cost
+
     def step(self) -> int:
-        """Execute one Thumb-16 (or Thumb-32 BL) instruction."""
-        pc = self.regs[15]
-        ins = self._read16(pc)
-        self.regs[15] = (pc + 2) & 0xFFFFFFFF
-
-        top5 = ins >> 11
-        top4 = ins >> 12
-
-        if ins == 0xBF00:  # NOP
+        """Execute one instruction, or accept one exception; returns the cycles used."""
+        start = self.cycles
+        self._refresh()
+        if self.halted or self._take_exception():
+            return self.cycles - start
+        if self.waiting:
+            self.cycles += 1
+            return 1
+        try:
+            self._execute()
+        except _SyncNeeded:
             pass
-        elif ins == 0xBF30:  # WFI
-            self.halted = True
-        elif top5 == 0b00100:  # MOVS Rd, #imm8
-            rd = (ins >> 8) & 7
-            self.regs[rd] = self._set_nz(ins & 0xFF)
-        elif top5 == 0b00101:  # CMP Rn, #imm8
-            rn = (ins >> 8) & 7
-            self._set_nzcv_sub(self.regs[rn], ins & 0xFF)
-        elif top5 == 0b00110:  # ADDS Rd, #imm8
-            rd = (ins >> 8) & 7
-            self.regs[rd] = self._set_nzcv_add(self.regs[rd], ins & 0xFF)
-        elif top5 == 0b00111:  # SUBS Rd, #imm8
-            rd = (ins >> 8) & 7
-            self.regs[rd] = self._set_nzcv_sub(self.regs[rd], ins & 0xFF)
-        elif top5 == 0b00000:  # LSLS Rd, Rm, #imm5
-            imm5, rm, rd = (ins >> 6) & 0x1F, (ins >> 3) & 7, ins & 7
-            self.regs[rd] = self._set_nz(self.regs[rm] << imm5)
-        elif top5 == 0b00001:  # LSRS Rd, Rm, #imm5
-            imm5, rm, rd = (ins >> 6) & 0x1F, (ins >> 3) & 7, ins & 7
-            sh = imm5 if imm5 else 32
-            self.regs[rd] = self._set_nz(self.regs[rm] >> sh if sh < 32 else 0)
-        elif (ins >> 9) == 0b0001100:  # ADDS Rd, Rn, Rm
-            rm, rn, rd = (ins >> 6) & 7, (ins >> 3) & 7, ins & 7
-            self.regs[rd] = self._set_nzcv_add(self.regs[rn], self.regs[rm])
-        elif (ins >> 9) == 0b0001101:  # SUBS Rd, Rn, Rm
-            rm, rn, rd = (ins >> 6) & 7, (ins >> 3) & 7, ins & 7
-            self.regs[rd] = self._set_nzcv_sub(self.regs[rn], self.regs[rm])
-        elif (ins >> 10) == 0b010000:  # ALU register ops
-            op, rm, rd = (ins >> 6) & 0xF, (ins >> 3) & 7, ins & 7
-            if op == 0x0:  # ANDS
-                self.regs[rd] = self._set_nz(self.regs[rd] & self.regs[rm])
-            elif op == 0x1:  # EORS
-                self.regs[rd] = self._set_nz(self.regs[rd] ^ self.regs[rm])
-            elif op == 0xA:  # CMP
-                self._set_nzcv_sub(self.regs[rd], self.regs[rm])
-            elif op == 0xC:  # ORRS
-                self.regs[rd] = self._set_nz(self.regs[rd] | self.regs[rm])
-            elif op == 0xE:  # BICS
-                self.regs[rd] = self._set_nz(self.regs[rd] & ~self.regs[rm])
-            elif op == 0xF:  # MVNS
-                self.regs[rd] = self._set_nz(~self.regs[rm])
-        elif (ins >> 8) == 0b01000111:  # BX Rm / BLX Rm
-            rm = (ins >> 3) & 0xF
-            if ins & 0x80:
-                self.regs[14] = self.regs[15] | 1
-            self.regs[15] = self.regs[rm] & ~1
-        elif top5 == 0b01001:  # LDR Rt, [PC, #imm8*4]
-            rt = (ins >> 8) & 7
-            imm = (ins & 0xFF) << 2
-            base = (pc + 4) & ~3
-            self.regs[rt] = self.read32(base + imm)
-        elif top5 == 0b01100:  # STR Rt, [Rn, #imm5*4]
-            imm = ((ins >> 6) & 0x1F) << 2
-            rn, rt = (ins >> 3) & 7, ins & 7
-            self.write32(self.regs[rn] + imm, self.regs[rt])
-        elif top5 == 0b01101:  # LDR Rt, [Rn, #imm5*4]
-            imm = ((ins >> 6) & 0x1F) << 2
-            rn, rt = (ins >> 3) & 7, ins & 7
-            self.regs[rt] = self.read32(self.regs[rn] + imm)
-        elif (ins >> 9) == 0b1011010:  # PUSH {rlist, lr}
-            reg_list = ins & 0xFF
-            push_lr = (ins >> 8) & 1
-            to_push = [r for r in range(8) if reg_list & (1 << r)] + ([14] if push_lr else [])
-            for r in reversed(to_push):
-                self.regs[13] = (self.regs[13] - 4) & 0xFFFFFFFF
-                self.write32(self.regs[13], self.regs[r])
-        elif (ins >> 9) == 0b1011110:  # POP {rlist, pc}
-            reg_list = ins & 0xFF
-            pop_pc = (ins >> 8) & 1
-            for r in range(8):
-                if reg_list & (1 << r):
-                    self.regs[r] = self.read32(self.regs[13])
-                    self.regs[13] = (self.regs[13] + 4) & 0xFFFFFFFF
-            if pop_pc:
-                self.regs[15] = self.read32(self.regs[13]) & ~1
-                self.regs[13] = (self.regs[13] + 4) & 0xFFFFFFFF
-        elif top4 == 0xD and ((ins >> 8) & 0xF) < 0xE:  # B<cond> imm8
-            cond = (ins >> 8) & 0xF
-            imm = ins & 0xFF
-            off = (imm - 256 if imm >= 128 else imm) << 1
-            if self._cond_ok(cond):
-                self.regs[15] = (pc + 4 + off) & 0xFFFFFFFF
-        elif top5 == 0b11100:  # B imm11
-            imm = ins & 0x7FF
-            off = (imm - 2048 if imm >= 1024 else imm) << 1
-            self.regs[15] = (pc + 4 + off) & 0xFFFFFFFF
-        elif top5 == 0b11110:  # Thumb-32 BL
-            ins2 = self._read16(self.regs[15])
-            self.regs[15] = (self.regs[15] + 2) & 0xFFFFFFFF
-            s = (ins >> 10) & 1
-            imm10 = ins & 0x3FF
-            j1 = (ins2 >> 13) & 1
-            j2 = (ins2 >> 11) & 1
-            imm11 = ins2 & 0x7FF
-            i1 = ~(j1 ^ s) & 1
-            i2 = ~(j2 ^ s) & 1
-            off = (s << 24) | (i1 << 23) | (i2 << 22) | (imm10 << 12) | (imm11 << 1)
-            if s:
-                off -= (1 << 25)
-            self.regs[14] = self.regs[15] | 1
-            self.regs[15] = (pc + 4 + off) & 0xFFFFFFFF
+        self.halted = self.halted or self.waiting and not self._can_wake()
+        return self.cycles - start
 
-        self.cycles += 1
-        self._tick_peripherals()
-        return 1
+    def _can_wake(self) -> bool:
+        return bool(self.nvic_enable or self.systick["CTRL"] & 2 or self.pending)
+
+    def run_until(self, target: int) -> int:
+        """Run to CPU cycle `target`; earlier only for lockstep. Returns the cycle reached."""
+        r, code, decode = self.regs, self._code, self._decode
+        while self.cycles < target:
+            self._refresh()
+            if self.pending and self._take_exception():
+                continue
+            limit = min(target, self._due)
+            if self.waiting or self.halted:
+                if self.waiting and (self._event or any(self._enabled(n) for n in self.pending)):
+                    self.waiting = self._event = False      # also wakes with PRIMASK set
+                else:
+                    self.cycles = limit
+                    continue
+            try:
+                while self.cycles < limit and not self._dirty:
+                    if self.it:
+                        self._execute()
+                        continue
+                    pc = r[15]
+                    entry = code.get(pc) or decode(pc, False)
+                    r[15] = pc + entry[1]
+                    entry[0]()
+                    self.cycles += entry[2]
+                    if self.waiting:
+                        break
+            except _SyncNeeded:
+                if not self.it:
+                    r[15] = pc
+                break
+        self._refresh()
+        return self.cycles
 
     def run_cycles(self, count: int) -> int:
-        ran = 0
-        while ran < count and not self.halted:
-            ran += self.step()
-        return ran
+        """Run for `count` cycles; returns early when the CPU sleeps with nothing to wake it."""
+        start = self.cycles
+        while self.cycles - start < count and not self.halted:
+            self.run_until(min(start + count, self.cycles + 1000))
+            if self.waiting and not self._can_wake():
+                self.halted = True
+        return self.cycles - start
+
+    # ---------------------------------------------------------------- inspection
+    def pin_drive(self, port_name: str, bit: int) -> tuple[int | None, int]:
+        """(level or None if not driven, pull: 1 up, -1 down, 0 none)."""
+        port = self.gpio[port_name]
+        mode, pull = port.moder >> 2 * bit & 3, {1: 1, 2: -1}.get(port.pupdr >> 2 * bit & 3, 0)
+        if mode == 1:
+            level = port.odr >> bit & 1
+            return (None if level and port.otyper >> bit & 1 else level), pull
+        if mode == 2:
+            function = port.afr[bit >> 3] >> 4 * (bit & 7) & 15
+            for name, pins in _TX_PINS.items():
+                if (port_name, bit, function) in pins:
+                    return self.usarts[name].level, pull
+            for (timer, ch), pins in _PWM_PINS.items():
+                if (port_name, bit, function) in pins and self.timers[timer].ccer >> 4 * ch & 1:
+                    return port.alt >> bit & 1, pull
+        return None, 0 if mode == 3 else pull
 
     def registers(self) -> dict[str, int]:
         out = {f"R{i}": self.regs[i] for i in range(13)}
-        out.update({"SP": self.regs[13], "LR": self.regs[14], "PC": self.regs[15], "xPSR": self.xpsr})
-        return out
+        return {**out, "SP": self.regs[13], "LR": self.regs[14], "PC": self.regs[15], "xPSR": self.xpsr}
+
+
+# -------------------------------------------------------------------- image files
+def elf_flash_image(data: bytes) -> bytes:
+    """Flash contents of an ARM ELF executable, placed by physical (load) address."""
+    if data[:7] != b"\x7fELF\x01\x01\x01" or struct.unpack_from("<H", data, 18)[0] != 40:
+        raise ValueError("not a 32-bit little-endian ARM ELF file")
+    phoff, = struct.unpack_from("<I", data, 28)
+    phentsize, phnum = struct.unpack_from("<HH", data, 42)
+    image = bytearray()
+    for i in range(phnum):
+        kind, offset, _vaddr, paddr, filesz = struct.unpack_from("<5I", data, phoff + i * phentsize)
+        if kind != 1 or not filesz:
+            continue
+        start = paddr - FLASH_BASE if paddr >= FLASH_BASE else paddr
+        if not 0 <= start <= 2 << 20:
+            raise ValueError(f"ELF segment at 0x{paddr:08X} is outside of the flash")
+        image.extend(bytes(max(0, start + filesz - len(image))))
+        image[start:start + filesz] = data[offset:offset + filesz]
+    if not image:
+        raise ValueError("ELF file has no loadable flash segment")
+    return bytes(image)
+
+
+def hex_flash_image(text: str) -> bytes:
+    """Flash contents of an Intel HEX file linked at 0x08000000 or 0."""
+    chunks, base = {}, 0
+    for number, line in enumerate(text.split(), 1):
+        raw = bytes.fromhex(line[1:])
+        if line[0] != ":" or len(raw) < 5 or len(raw) != raw[0] + 5 or sum(raw) & 0xFF:
+            raise ValueError(f"HEX line {number}: bad length or checksum")
+        if raw[3] == 0:
+            chunks[base + (raw[1] << 8 | raw[2])] = raw[4:-1]
+        elif raw[3] in (2, 4):
+            base = int.from_bytes(raw[4:6], "big") << (4 if raw[3] == 2 else 16)
+        elif raw[3] == 1:
+            break
+    if not chunks:
+        raise ValueError("HEX file contains no data")
+    origin = FLASH_BASE if min(chunks) >= FLASH_BASE else 0
+    image = bytearray(max(a + len(d) for a, d in chunks.items()) - origin)
+    for addr, chunk in chunks.items():
+        image[addr - origin:addr - origin + len(chunk)] = chunk
+    return bytes(image)
 
 
 class QemuArmRunner:
-    """Wrapper around native `qemu-system-arm` when installed for full ARM Cortex-M ELF execution."""
+    """Runs a Cortex-M ELF in an installed `qemu-system-arm`, as an independent reference."""
 
     def __init__(self, qemu_exe: str | None = None) -> None:
         self.exe = qemu_exe or shutil.which("qemu-system-arm")
@@ -430,15 +965,16 @@ class QemuArmRunner:
     def version(self) -> str:
         if not self.exe:
             return ""
-        res = subprocess.run([self.exe, "--version"], capture_output=True, text=True, timeout=10)
-        return res.stdout.splitlines()[0] if res.stdout else ""
+        result = subprocess.run([self.exe, "--version"], capture_output=True, text=True, timeout=10)
+        return result.stdout.splitlines()[0] if result.stdout else ""
 
     def run_elf(self, elf_path: str | Path, machine: str = "lm3s6965evb", timeout_s: float = 5.0) -> str:
         if not self.exe:
             raise RuntimeError("qemu-system-arm is not installed on PATH")
         cmd = [self.exe, "-M", machine, "-nographic", "-semihosting", "-kernel", str(elf_path)]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL)
             return proc.stdout + proc.stderr
         except subprocess.TimeoutExpired as exc:
-            return (exc.stdout or b"").decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout or "")
+            out = exc.stdout or b""
+            return out.decode("utf-8", errors="replace") if isinstance(out, bytes) else str(out)

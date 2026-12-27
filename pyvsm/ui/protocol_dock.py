@@ -5,10 +5,11 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHeaderView, QLabel,
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from .flow import FlowLayout
 from ..model import format_si
 from .protocol_decoders import decode_i2c, decode_spi
 
@@ -52,7 +53,7 @@ class ProtocolDebuggerDock(QDockWidget):
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.clicked.connect(self.clear)
 
-        top = QHBoxLayout()
+        top = FlowLayout()
         top.addWidget(self.filter_edit, 1)
         top.addWidget(self.export_btn)
         top.addWidget(self.clear_btn)

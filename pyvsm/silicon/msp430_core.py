@@ -1,234 +1,641 @@
-"""Clean-room TI MSP430 16-bit RISC silicon core (MSP430G2553 / MSP430F5529 class).
+"""Clean-room TI MSP430 16-bit RISC core with the MSP430G2553 peripherals firmware normally uses.
 
-Implements the MSP430 16-bit orthogonal ISA (Format I double-operand, Format II single-operand,
-Format III conditional jumps) plus canonical peripheral registers:
-- WDTCTL (0x0120)
-- P1IN/P1OUT/P1DIR (0x0020..0x0022), P2IN/P2OUT/P2DIR (0x0028..0x002A)
-- TA0CTL/TA0R/TA0CCR0 (0x0160, 0x0170, 0x0172)
-- ADC10MEM (0x01B4)
-- UCA0TXBUF / UCA0RXBUF (0x0067 / 0x0066)
+CPU: the complete MSP430 instruction set (27 core instructions, all addressing modes) with
+the cycle counts of the MSP430x2xx family guide, interrupts and the low-power modes.
+Peripherals: ports P1/P2 with interrupts, Timer0_A3 and Timer1_A3 (up, continuous, up/down;
+compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD, and the watchdog, which
+runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
+
+MCLK = SMCLK = `clock_hz`; ACLK is 32768 Hz. The DCO registers do not change the clock.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import deque
+from pathlib import Path
 import struct
 
+SR_C, SR_Z, SR_N, SR_GIE, SR_CPUOFF, SR_V = 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0100
+_NEVER = 1 << 62
+IE1, IE2, IFG1, IFG2 = 0x00, 0x01, 0x02, 0x03
+P1IN, P1OUT, P1DIR, P1IFG, P1IES, P1IE, P1SEL, P1REN = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27
+P2IN, P2OUT, P2DIR, P2IFG, P2IES, P2IE, P2SEL, P2REN = 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F
+P1SEL2, P2SEL2 = 0x41, 0x42
+UCA0CTL1, UCA0BR0, UCA0BR1, UCA0RXBUF, UCA0TXBUF = 0x61, 0x62, 0x63, 0x66, 0x67
+WDTCTL, ADC10CTL0, ADC10CTL1, ADC10MEM = 0x120, 0x1B0, 0x1B2, 0x1B4
+_TIMER_BASE = (0x160, 0x180)
+_VECTORS = {"ta1_0": 0xFFFA, "ta1_1": 0xFFF8, "wdt": 0xFFF4, "ta0_0": 0xFFF2, "ta0_1": 0xFFF0, "rx": 0xFFEE,
+            "tx": 0xFFEC, "adc": 0xFFEA, "p2": 0xFFE6, "p1": 0xFFE4}       # highest priority first
 
-SR_C = 0x0001
-SR_Z = 0x0002
-SR_N = 0x0004
-SR_V = 0x0100
+
+class MSP430Error(RuntimeError):
+    """An illegal instruction or an unusable firmware image."""
 
 
-@dataclass
+class _SyncNeeded(Exception):
+    """Internal: an input read must wait for the circuit."""
+
+
 class MSP430Core:
-    """Clean-room TI MSP430 16-bit RISC CPU with GPIO, Timer_A, ADC10, and USCI_A0 UART."""
-
-    variant: str = "MSP430G2553"
-    clock_hz: float = 1e6
-    mem: bytearray = field(default_factory=lambda: bytearray(65536))
-    regs: list[int] = field(default_factory=lambda: [0] * 16)
-    cycles: int = 0
-    halted: bool = False
-    p1_ext: int = 0
-    p2_ext: int = 0
-    adc10_volts: float = 0.0
-    vref: float = 3.3
-    uart_tx: bytearray = field(default_factory=bytearray)
-    uart_rx: bytearray = field(default_factory=bytearray)
-
-    def reset(self) -> None:
+    def __init__(self, variant: str = "MSP430G2553", clock_hz: float = 1e6) -> None:
+        self.variant, self.clock_hz = variant, clock_hz
+        self.mem = bytearray(65536)
         self.regs = [0] * 16
+        self.adc10_volts, self.vref = 0.0, 3.3
+        self.adc_inputs: dict[int, float] = {}
+        self.p1_ext = self.p2_ext = 0
+        self.uart_tx = bytearray()
+        self.lockstep = False
+        self.pin_events: list[tuple[int, str, int]] = []
+        self.reset()
+
+    # --------------------------------------------------------------- lifecycle
+    def reset(self) -> None:
+        self.mem[:0x200] = bytes(0x200)
+        self.mem[IFG2] = 0x02
+        self.regs[:] = [0] * 16
+        self.regs[0] = struct.unpack_from("<H", self.mem, 0xFFFE)[0] or 0xC000
+        self.regs[1] = 0x0400
         self.cycles = 0
         self.halted = False
         self.uart_tx.clear()
-        self.uart_rx.clear()
-        pc = struct.unpack_from("<H", self.mem, 0xFFFE)[0]
-        self.regs[0] = pc if pc else 0xC000
-        self.regs[1] = 0x0400  # SP
+        self.uart_rx: deque[int] = deque()
+        self.pin_events.clear()
+        self.txd = 1
+        self._edges: deque[tuple[int, int]] = deque()
+        self._tx_done = self._rx_due = self._adc_done = _NEVER
+        self._tx_next: int | None = None
+        self._timer_sync, self._timer_rest, self._timer_down = [0, 0], [0.0, 0.0], [False, False]
+        self.timer_out = [[0] * 3, [0] * 3]
+        self._wdt_from = 0
+        self.watchdog_resets = getattr(self, "watchdog_resets", 0)
+        self._dirty = True
+        self._due = 0
+        self._started = False
 
     def load_code(self, code: bytes, origin: int = 0xC000) -> None:
-        self.mem[:] = b"\x00" * 65536
+        self.mem[:] = bytes(65536)
         self.mem[origin:origin + len(code)] = code
         struct.pack_into("<H", self.mem, 0xFFFE, origin)
+        self.watchdog_resets = 0
         self.reset()
+
+    def load_file(self, path: str | Path) -> None:
+        """Load an ELF, Intel HEX or TI-TXT image that contains the reset vector."""
+        data = Path(path).read_bytes()
+        image = bytearray(65536)
+        if data[:4] == b"\x7fELF":
+            if data[4:6] != b"\x01\x01" or struct.unpack_from("<H", data, 18)[0] != 105:
+                raise MSP430Error("not an MSP430 ELF file")
+            phoff, = struct.unpack_from("<I", data, 28)
+            size, count = struct.unpack_from("<HH", data, 42)
+            for i in range(count):
+                kind, offset, _v, addr, length = struct.unpack_from("<5I", data, phoff + i * size)
+                if kind == 1 and addr + length <= 65536:
+                    image[addr:addr + length] = data[offset:offset + length]
+        elif data.lstrip()[:1] == b"@":
+            addr = 0
+            for token in data.decode("ascii").split():
+                if token[0] == "@":
+                    addr = int(token[1:], 16)
+                elif token.lower() == "q":
+                    break
+                else:
+                    image[addr] = int(token, 16)
+                    addr += 1
+        else:
+            for number, line in enumerate(data.decode("ascii").split(), 1):
+                raw = bytes.fromhex(line[1:])
+                if line[0] != ":" or len(raw) < 5 or len(raw) != raw[0] + 5 or sum(raw) & 0xFF:
+                    raise MSP430Error(f"HEX line {number}: bad length or checksum")
+                if raw[3] == 0:
+                    addr = raw[1] << 8 | raw[2]
+                    image[addr:addr + raw[0]] = raw[4:-1]
+        if not any(image[0xFFFE:]):
+            raise MSP430Error("the image has no reset vector at 0xFFFE")
+        self.mem[:] = image[:65536]
+        self.watchdog_resets = 0
+        self.reset()
+
+    # ------------------------------------------------------------------ memory
+    def _port_in(self, base: int, ext: int) -> int:
+        direction = self.mem[base + 2]
+        return self.mem[base + 1] & direction | ext & ~direction & 0xFF
 
     def read8(self, addr: int) -> int:
         addr &= 0xFFFF
-        if addr == 0x0020:  # P1IN
-            d = self.mem[0x0022]
-            return (self.mem[0x0021] & d) | (self.p1_ext & (~d & 0xFF))
-        if addr == 0x0028:  # P2IN
-            d = self.mem[0x002A]
-            return (self.mem[0x0029] & d) | (self.p2_ext & (~d & 0xFF))
-        if addr == 0x0066:  # UCA0RXBUF
-            return self.uart_rx.pop(0) if self.uart_rx else 0
+        if addr >= 0x200:
+            return self.mem[addr]
+        if addr in (P1IN, P2IN):
+            if self.lockstep and self.pin_events:
+                raise _SyncNeeded
+            return self._port_in(addr, self.p1_ext if addr == P1IN else self.p2_ext)
+        if addr == UCA0RXBUF:
+            self.mem[IFG2] &= ~1
+            self._schedule_rx()
+        elif addr == IFG2:
+            self._run_uart()
+        elif 0x100 <= addr:
+            return self.read16(addr & ~1) >> 8 * (addr & 1) & 0xFF
         return self.mem[addr]
-
-    def write8(self, addr: int, val: int) -> None:
-        addr &= 0xFFFF
-        v = val & 0xFF
-        self.mem[addr] = v
-        if addr == 0x0067:  # UCA0TXBUF
-            self.uart_tx.append(v)
 
     def read16(self, addr: int) -> int:
         addr &= 0xFFFE
-        if addr == 0x01B4:  # ADC10MEM
-            return max(0, min(1023, int(round((self.adc10_volts / self.vref) * 1023.0))))
-        return self.read8(addr) | (self.read8(addr + 1) << 8)
+        if 0x100 <= addr < 0x200:
+            if 0x160 <= addr < 0x1A0:
+                self._run_timer(addr >= 0x180)
+            elif addr == 0x12E or addr == 0x11E:            # TA0IV / TA1IV: highest pending source
+                n = int(addr == 0x11E)
+                base = _TIMER_BASE[n]
+                self._run_timer(n)
+                for value, reg in ((2, base + 4), (4, base + 6), (10, base)):
+                    word = self._word(reg)
+                    if word & 1 and word & (2 if value == 10 else 16):
+                        self._set_word(reg, word & ~1)
+                        self._dirty = True
+                        return value
+                return 0
+            elif addr == WDTCTL:
+                return 0x6900 | self.mem[WDTCTL]
+            elif addr == ADC10MEM:
+                if self._word(ADC10CTL0) & 0x12 != 0x12 and not self._word(ADC10MEM):
+                    return self._convert()
+            elif addr == ADC10CTL0:
+                self._run_adc()
+            return self._word(addr)
+        return self.read8(addr) | self.read8(addr + 1) << 8
+
+    def _word(self, addr: int) -> int:
+        return self.mem[addr] | self.mem[addr + 1] << 8
+
+    def _set_word(self, addr: int, value: int) -> None:
+        self.mem[addr], self.mem[addr + 1] = value & 0xFF, value >> 8 & 0xFF
+
+    def write8(self, addr: int, val: int) -> None:
+        addr &= 0xFFFF
+        val &= 0xFF
+        if addr >= 0x200:
+            if addr >= 0x1000:
+                raise MSP430Error(f"write to flash at 0x{addr:04X} (PC 0x{self.regs[0]:04X})")
+            self.mem[addr] = val
+            return
+        if 0x100 <= addr:
+            shift = 8 * (addr & 1)
+            self.write16(addr & ~1, self._word(addr & ~1) & ~(0xFF << shift) | val << shift)
+            return
+        self._dirty = True
+        if addr in (P1IN, P2IN):
+            return
+        old, self.mem[addr] = self.mem[addr], val
+        if addr in (P1OUT, P1DIR, P1SEL, P1REN, P1SEL2, P2OUT, P2DIR, P2SEL, P2REN, P2SEL2) and old != val:
+            self.pin_events.append((self.cycles, "P2" if P2IN <= addr <= P2REN or addr == P2SEL2 else "P1", 0))
+        elif addr == UCA0TXBUF:
+            self._send(val)
+        elif addr == UCA0CTL1 and old & 1 and not val & 1:
+            self.mem[IFG2] |= 2
+            self._schedule_rx()
 
     def write16(self, addr: int, val: int) -> None:
         addr &= 0xFFFE
-        self.write8(addr, val & 0xFF)
-        self.write8(addr + 1, (val >> 8) & 0xFF)
+        val &= 0xFFFF
+        if not 0x100 <= addr < 0x200:
+            self.write8(addr, val & 0xFF)
+            self.write8(addr + 1, val >> 8)
+            return
+        self._dirty = True
+        if addr == WDTCTL:
+            if val >> 8 != 0x5A:
+                self._watchdog_reset("wrong WDTCTL password")
+                return
+            self.mem[WDTCTL] = val & 0xFF
+            if val & 8 or not self._wdt_from:
+                self._wdt_from = self.cycles
+        elif 0x160 <= addr < 0x1A0:
+            n = int(addr >= 0x180)
+            self._run_timer(n)
+            if addr == _TIMER_BASE[n] and val & 4:          # TACLR
+                self._set_word(addr + 0x10, 0)
+                self._timer_rest[n], self._timer_down[n] = 0.0, False
+                val &= ~4
+            self._set_word(addr, val)
+            self._outputs(n)
+        elif addr == ADC10CTL0:
+            self._set_word(addr, val)
+            if val & 3 == 3 and val & 0x10:
+                self._set_word(addr, val & ~1)
+                self._set_word(ADC10MEM, self._convert())
+                self._adc_done = self.cycles + max(1, round((13 + (4, 8, 16, 64)[val >> 11 & 3]) * self.clock_hz / 5e6))
+        else:
+            self._set_word(addr, val)
 
-    def _fetch16(self) -> int:
-        v = self.read16(self.regs[0])
-        self.regs[0] = (self.regs[0] + 2) & 0xFFFF
-        return v
+    # ------------------------------------------------------------- peripherals
+    def _convert(self) -> int:
+        if self.lockstep and self.pin_events:
+            raise _SyncNeeded
+        volts = self.adc_inputs.get(self._word(ADC10CTL1) >> 12, self.adc10_volts)
+        return max(0, min(1023, round(volts / self.vref * 1023)))
 
-    def _get_src(self, reg: int, as_bits: int, bw: int) -> int:
-        # Constant generators R2 (SR) & R3 (CG)
+    def _run_adc(self) -> None:
+        if self._adc_done <= self.cycles:
+            self._adc_done = _NEVER
+            self._set_word(ADC10CTL0, self._word(ADC10CTL0) | 4)
+            self._dirty = True
+
+    def _bit_cycles(self) -> float:
+        divider = self.mem[UCA0BR0] | self.mem[UCA0BR1] << 8
+        source = self.clock_hz / 32768 if self.mem[UCA0CTL1] >> 6 == 1 else 1.0
+        return max(divider, 1) * source
+
+    def _send(self, value: int) -> None:
+        self.mem[IFG2] &= ~2
+        if self.mem[UCA0CTL1] & 1 or self.mem[UCA0BR0] | self.mem[UCA0BR1] == 0:
+            self.uart_tx.append(value)                      # module in reset: no waveform
+        elif self._tx_done == _NEVER:
+            self._start_frame(value, self.cycles)
+        else:
+            self._tx_next = value
+
+    def _start_frame(self, value: int, at: int) -> None:
+        bit = self._bit_cycles()
+        for i, level in enumerate((0, *(value >> k & 1 for k in range(8)), 1)):
+            self._edges.append((at + round(i * bit), level))
+        self._tx_done = at + round(10 * bit)
+        self.mem[IFG2] |= 2                                 # the shift register took the byte
+        self.uart_tx.append(value)
+
+    def send_uart(self, data: bytes) -> int:
+        self.uart_rx.extend(data)
+        self._schedule_rx()
+        self._dirty = True
+        return len(data)
+
+    def _schedule_rx(self) -> None:
+        if self.uart_rx and self._rx_due == _NEVER and not self.mem[UCA0CTL1] & 1 and self.mem[UCA0BR0] | self.mem[UCA0BR1]:
+            self._rx_due = self.cycles + round(10 * self._bit_cycles())
+
+    def _run_uart(self) -> None:
+        while self._edges and self._edges[0][0] <= self.cycles:
+            at, level = self._edges.popleft()
+            if level != self.txd:
+                self.txd = level
+                self.pin_events.append((at, "TXD", level))
+        if self._tx_done <= self.cycles:
+            at, self._tx_done = self._tx_done, _NEVER
+            if self._tx_next is not None:
+                value, self._tx_next = self._tx_next, None
+                self._start_frame(value, at)
+            self._dirty = True
+        if self._rx_due <= self.cycles and not self.mem[IFG2] & 1:
+            self._rx_due = _NEVER
+            if self.uart_rx:
+                self.mem[UCA0RXBUF] = self.uart_rx.popleft()
+                self.mem[IFG2] |= 1
+                self._dirty = True
+
+    def _timer_clock(self, n: int) -> float:
+        """Timer counts per CPU cycle; 0 while stopped."""
+        ctl = self._word(_TIMER_BASE[n])
+        source, mode = ctl >> 8 & 3, ctl >> 4 & 3
+        if not mode or source in (0, 3) or mode in (1, 3) and not self._word(_TIMER_BASE[n] + 0x12):
+            return 0.0
+        return (32768 / self.clock_hz if source == 1 else 1.0) / (1 << (ctl >> 6 & 3))
+
+    def _next_count(self, n: int) -> int:
+        """Counts to the next compare match or end of the current ramp."""
+        base = _TIMER_BASE[n]
+        value, mode = self._word(base + 0x10), self._word(base) >> 4 & 3
+        top = 0xFFFF if mode == 2 else self._word(base + 0x12)
+        ccr = [self._word(base + 0x12 + 2 * i) for i in range(3)]
+        if self._timer_down[n]:
+            return min([value, *(value - c for c in ccr if c < value)]) or 1
+        if value > top:
+            return 1
+        ends = [c - value for c in ccr if value < c <= top]
+        return min([top + 1 - value if mode != 3 else max(top - value, 1), *ends])
+
+    def _run_timer(self, n: int) -> None:
+        n = int(n)
+        elapsed, self._timer_sync[n] = self.cycles - self._timer_sync[n], self.cycles
+        rate = self._timer_clock(n)
+        if not rate or elapsed <= 0:
+            return
+        total = self._timer_rest[n] + elapsed * rate
+        counts = int(total + 1e-9)
+        self._timer_rest[n] = total - counts
+        base = _TIMER_BASE[n]
+        mode = self._word(base) >> 4 & 3
+        top = 0xFFFF if mode == 2 else self._word(base + 0x12)
+        while counts > 0:
+            step = min(counts, self._next_count(n))
+            counts -= step
+            value = self._word(base + 0x10) + (-step if self._timer_down[n] else step)
+            if self._timer_down[n]:
+                if value <= 0:
+                    value, self._timer_down[n] = 0, False
+                    self._set_word(base, self._word(base) | 1)
+            elif mode == 3 and value >= top:
+                value, self._timer_down[n] = top, True
+            elif value > top:
+                value = 0
+                self._set_word(base, self._word(base) | 1)
+            self._set_word(base + 0x10, value)
+            for i in range(3):
+                if value == self._word(base + 0x12 + 2 * i):
+                    self._set_word(base + 2 + 2 * i, self._word(base + 2 + 2 * i) | 1)
+                    self._output_event(n, i, "equ")
+                    if i == 0:
+                        for k in (1, 2):
+                            self._output_event(n, k, "equ0")
+            self._dirty = True
+
+    def _output_event(self, n: int, i: int, event: str) -> None:
+        mode = self._word(_TIMER_BASE[n] + 2 + 2 * i) >> 5 & 7
+        out = self.timer_out[n]
+        if event == "equ":
+            out[i] = {1: 1, 2: out[i] ^ 1, 3: 1, 4: out[i] ^ 1, 5: 0, 6: out[i] ^ 1, 7: 0}.get(mode, out[i])
+        else:
+            out[i] = {2: 0, 3: 0, 6: 1, 7: 1}.get(mode, out[i])
+
+    def _outputs(self, n: int) -> None:
+        for i in range(3):
+            control = self._word(_TIMER_BASE[n] + 2 + 2 * i)
+            if not control >> 5 & 7:
+                self.timer_out[n][i] = control >> 2 & 1
+
+    def _watchdog_reset(self, _why: str) -> None:
+        cycles, count = self.cycles, self.watchdog_resets + 1
+        self.reset()
+        self.cycles = self._wdt_from = cycles
+        self._timer_sync = [cycles, cycles]
+        self.watchdog_resets = count
+
+    def _refresh(self) -> None:
+        self._dirty = False
+        before = [list(o) for o in self.timer_out]
+        for n in (0, 1):
+            self._run_timer(n)
+        if before != self.timer_out and (self.mem[P1SEL] | self.mem[P2SEL]):
+            self.pin_events.append((self.cycles, "P1", 0))
+        self._run_uart()
+        self._run_adc()
+        due = [self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER]
+        if not self.mem[IFG2] & 1:
+            due.append(self._rx_due)
+        for n in (0, 1):
+            rate = self._timer_clock(n)
+            if rate:
+                due.append(self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
+        control = self.mem[WDTCTL]
+        if not control & 0x80:
+            interval = (32768, 8192, 512, 64)[control & 3] * (self.clock_hz / 32768 if control & 4 else 1)
+            end = self._wdt_from + int(interval)
+            if end <= self.cycles:
+                self._wdt_from = self.cycles
+                if control & 0x10:
+                    self.mem[IFG1] |= 1
+                else:
+                    self._watchdog_reset("expired")
+                    return
+                end = self.cycles + int(interval)
+            due.append(end)
+        self._dirty = False
+        self._due = max(min(due), self.cycles + 1)
+
+    def set_port_input(self, port: str, value: int) -> None:
+        """Levels the circuit puts on P1 or P2; edges selected by PxIES set PxIFG."""
+        value &= 0xFF
+        base = P1IN if port == "P1" else P2IN
+        old = self.p1_ext if port == "P1" else self.p2_ext
+        falling = self.mem[base + 4]
+        inputs = ~self.mem[base + 2] & 0xFF
+        self.mem[base + 3] |= (old & ~value & falling | ~old & value & ~falling) & inputs if self._started else 0
+        if port == "P1":
+            self.p1_ext = value
+        else:
+            self.p2_ext = value
+        self._dirty = True
+
+    def _requests(self) -> str | None:
+        m, w = self.mem, self._word
+        active = {"ta1_0": w(0x182) & 0x11 == 0x11, "ta1_1": any(w(a) & 0x11 == 0x11 for a in (0x184, 0x186)) or w(0x180) & 3 == 3,
+                  "wdt": m[IE1] & m[IFG1] & 1, "ta0_0": w(0x162) & 0x11 == 0x11,
+                  "ta0_1": any(w(a) & 0x11 == 0x11 for a in (0x164, 0x166)) or w(0x160) & 3 == 3,
+                  "rx": m[IE2] & m[IFG2] & 1, "tx": m[IE2] & m[IFG2] & 2, "adc": w(ADC10CTL0) & 0xC == 0xC,
+                  "p2": m[P2IE] & m[P2IFG], "p1": m[P1IE] & m[P1IFG]}
+        return next((name for name in _VECTORS if active[name]), None)
+
+    def _interrupt(self) -> bool:
+        source = self._requests()
+        if source is None:
+            return False
+        self._push(self.regs[0])
+        self._push(self.regs[2])
+        self.regs[2] = 0
+        self.regs[0] = self._word(_VECTORS[source])
+        for name, addr in (("ta0_0", 0x162), ("ta1_0", 0x182), ("adc", ADC10CTL0)):     # single-source flags clear themselves
+            if name == source:
+                self._set_word(addr, self._word(addr) & ~(4 if name == "adc" else 1))
+        if source == "wdt":
+            self.mem[IFG1] &= ~1
+        self.cycles += 6
+        self._dirty = True
+        return True
+
+    # --------------------------------------------------------------- execution
+    def _push(self, value: int) -> None:
+        self.regs[1] = self.regs[1] - 2 & 0xFFFF
+        self.write16(self.regs[1], value)
+
+    def _fetch(self) -> int:
+        pc = self.regs[0]
+        self.regs[0] = pc + 2 & 0xFFFF
+        return self._word(pc)
+
+    def _operand(self, reg: int, mode: int, byte: int) -> tuple[int, int | None, int]:
+        """(value, address or None, cycles) of a source / single operand."""
+        r = self.regs
         if reg == 3:
-            return {0: 0, 1: 1, 2: 2, 3: 0xFF if bw else 0xFFFF}[as_bits]
-        if reg == 2 and as_bits >= 2:
-            return 4 if as_bits == 2 else 8
-        if as_bits == 0:
-            return self.regs[reg] & (0xFF if bw else 0xFFFF)
-        if as_bits == 1:
-            base = 0 if reg == 2 else self.regs[reg]
-            ea = (base + self._fetch16()) & 0xFFFF
-            return self.read8(ea) if bw else self.read16(ea)
-        if as_bits == 2:
-            ea = self.regs[reg]
-            return self.read8(ea) if bw else self.read16(ea)
-        # as_bits == 3: @Rn+ (or #imm when Rn == PC)
-        ea = self.regs[reg]
-        step = 1 if (bw and reg not in (0, 1)) else 2
-        self.regs[reg] = (self.regs[reg] + step) & 0xFFFF
-        return self.read8(ea) if bw else self.read16(ea)
+            return (0, 1, 2, 0xFF if byte else 0xFFFF)[mode], None, 0
+        if reg == 2 and mode > 1:
+            return 4 << mode - 2, None, 0
+        if mode == 0:
+            return r[reg] & (0xFF if byte else 0xFFFF), None, 0
+        if mode == 1:
+            base = 0 if reg == 2 else r[reg]                # &ABS uses SR as zero; PC-relative uses the address of X
+            addr = base + self._fetch() & 0xFFFF
+            return (self.read8(addr) if byte else self.read16(addr)), addr, 2
+        addr = r[reg]
+        value = self.read8(addr) if byte else self.read16(addr)
+        if mode == 3:
+            r[reg] = addr + (1 if byte and reg > 1 else 2) & 0xFFFF
+        return value, addr, 1
 
-    def _set_flags(self, res: int, bw: int, carry: int | None = None) -> int:
-        mask = 0xFF if bw else 0xFFFF
-        sign = 0x80 if bw else 0x8000
-        v = res & mask
-        sr = self.regs[2] & ~(SR_N | SR_Z)
-        if v == 0:
-            sr |= SR_Z
-        if v & sign:
-            sr |= SR_N
-        if carry is not None:
-            sr = (sr & ~SR_C) | (SR_C if carry else 0)
-        self.regs[2] = sr
-        return v
+    def _store(self, addr: int, value: int, byte: int) -> None:
+        if byte:
+            self.write8(addr, value)
+        else:
+            self.write16(addr, value)
+
+    def _flags(self, value: int, byte: int, carry, overflow) -> int:
+        value &= 0xFF if byte else 0xFFFF
+        self.regs[2] = self.regs[2] & ~0x107 | (SR_C if carry else 0) | (0 if value else SR_Z) | \
+            (SR_N if value & (0x80 if byte else 0x8000) else 0) | (SR_V if overflow else 0)
+        return value
 
     def step(self) -> int:
-        ins = self._fetch16()
-        top4 = (ins >> 12) & 0xF
-        if top4 in (0x2, 0x3):  # Format III: Jumps
-            cond = (ins >> 10) & 7
-            off10 = ins & 0x3FF
-            rel = (off10 - 1024 if off10 >= 512 else off10) * 2
-            sr = self.regs[2]
-            take = {
-                0: not (sr & SR_Z), 1: bool(sr & SR_Z), 2: not (sr & SR_C), 3: bool(sr & SR_C),
-                4: bool(sr & SR_N), 5: bool(sr & SR_N) == bool(sr & SR_V),
-                6: bool(sr & SR_N) != bool(sr & SR_V), 7: True,
-            }[cond]
-            if take:
-                self.regs[0] = (self.regs[0] + rel) & 0xFFFF
-            self.cycles += 2
+        """Execute one instruction; returns its cycles."""
+        r, start = self.regs, self.cycles
+        pc = r[0]
+        saved = r[:]
+        self._started = True
+        ins = self._fetch()
+        try:
+            self.cycles += self._instruction(ins, pc)
+        except _SyncNeeded:
+            r[:] = saved
+            raise
+        r[0] &= 0xFFFE
+        return self.cycles - start
+
+    def _instruction(self, ins: int, pc: int) -> int:
+        r, op = self.regs, ins >> 12
+        if op in (2, 3):
+            sr, cond = r[2], ins >> 10 & 7
+            n, z, c, v = sr >> 2 & 1, sr >> 1 & 1, sr & 1, sr >> 8 & 1
+            if (not z, z, not c, c, n, n == v, n != v, True)[cond]:
+                offset = ins & 0x3FF
+                r[0] = r[0] + 2 * (offset - 1024 if offset & 512 else offset) & 0xFFFF
+                if r[0] == pc and not self._dirty:          # JMP $: only an interrupt ends it
+                    return 2 * max(1, (self._limit - self.cycles + 1) // 2)
             return 2
-
-        if top4 == 0x1:  # Format II: Single-operand (PUSH / CALL / RETI)
-            op = (ins >> 7) & 0x7
-            bw = (ins >> 6) & 1
-            as_b = (ins >> 4) & 3
-            reg = ins & 0xF
-            if op == 0x4:  # PUSH
-                val = self._get_src(reg, as_b, bw)
-                self.regs[1] = (self.regs[1] - 2) & 0xFFFF
-                self.write16(self.regs[1], val)
-            elif op == 0x5:  # CALL
-                target = self._get_src(reg, as_b, 0)
-                self.regs[1] = (self.regs[1] - 2) & 0xFFFF
-                self.write16(self.regs[1], self.regs[0])
-                self.regs[0] = target
-            elif op == 0x6:  # RETI
-                self.regs[2] = self.read16(self.regs[1])
-                self.regs[1] = (self.regs[1] + 2) & 0xFFFF
-                self.regs[0] = self.read16(self.regs[1])
-                self.regs[1] = (self.regs[1] + 2) & 0xFFFF
-            self.cycles += 3
-            return 3
-
-        if top4 >= 0x4:  # Format I: Double-operand
-            sreg = (ins >> 8) & 0xF
-            ad = (ins >> 7) & 1
-            bw = (ins >> 6) & 1
-            as_b = (ins >> 4) & 3
-            dreg = ins & 0xF
-            src = self._get_src(sreg, as_b, bw)
-            ea = None
-            if ad == 0:
-                dst = self.regs[dreg] & (0xFF if bw else 0xFFFF)
+        if op == 1:
+            return self._single(ins, pc)
+        if op < 4:
+            raise MSP430Error(f"illegal instruction 0x{ins:04X} at 0x{pc:04X}")
+        byte, dreg = ins >> 6 & 1, ins & 15
+        src, _, cost = self._operand(ins >> 8 & 15, ins >> 4 & 3, byte)
+        addr = None
+        if ins >> 7 & 1:
+            addr = (0 if dreg == 2 else r[dreg]) + self._fetch() & 0xFFFF
+            dst = 0 if op == 4 else self.read8(addr) if byte else self.read16(addr)
+            cost += 4
+        else:
+            dst = r[dreg] & (0xFF if byte else 0xFFFF)
+            cost += 2 if dreg == 0 else 1
+        mask, sign = (0xFF, 0x80) if byte else (0xFFFF, 0x8000)
+        if op == 4:
+            value = src
+        elif op in (5, 6):
+            total = dst + src + (r[2] & 1 if op == 6 else 0)
+            value = self._flags(total, byte, total > mask, ~(dst ^ src) & (dst ^ total) & sign)
+        elif op in (7, 8, 9):
+            total = dst + (~src & mask) + (r[2] & 1 if op == 7 else 1)
+            value = self._flags(total, byte, total > mask, (dst ^ src) & (dst ^ total) & sign)
+        elif op == 10:                                      # DADD
+            value, carry = 0, r[2] & 1
+            for shift in range(0, 8 if byte else 16, 4):
+                digit = (dst >> shift & 15) + (src >> shift & 15) + carry
+                carry = int(digit > 9)
+                value |= (digit - 10 * carry & 15) << shift
+            value = self._flags(value, byte, carry, r[2] & SR_V)
+        elif op == 11 or op == 15:
+            value = dst & src
+            self._flags(value, byte, value, 0)
+        elif op == 12:
+            value = dst & ~src
+        elif op == 13:
+            value = dst | src
+        else:
+            value = dst ^ src
+            self._flags(value, byte, value, dst & src & sign)
+        if op not in (9, 11):
+            if addr is None:
+                if dreg != 3:
+                    r[dreg] = value & mask
+                    if dreg == 2:
+                        self._dirty = True
             else:
-                base = 0 if dreg == 2 else self.regs[dreg]
-                ea = (base + self._fetch16()) & 0xFFFF
-                dst = self.read8(ea) if bw else self.read16(ea)
-            mask = 0xFF if bw else 0xFFFF
-            write_back = True
-            if top4 == 0x4:  # MOV
-                res = src & mask
-            elif top4 == 0x5:  # ADD
-                full = dst + src
-                res = self._set_flags(full, bw, 1 if full > mask else 0)
-            elif top4 == 0x8:  # SUB
-                full = dst + ((~src) & mask) + 1
-                res = self._set_flags(full, bw, 1 if full > mask else 0)
-            elif top4 == 0x9:  # CMP
-                full = dst + ((~src) & mask) + 1
-                self._set_flags(full, bw, 1 if full > mask else 0)
-                write_back = False
-                res = dst
-            elif top4 == 0xB:  # BIT
-                self._set_flags(dst & src, bw)
-                write_back = False
-                res = dst
-            elif top4 == 0xC:  # BIC
-                res = dst & (~src & mask)
-            elif top4 == 0xD:  # BIS
-                res = dst | src
-            elif top4 == 0xE:  # XOR
-                res = self._set_flags(dst ^ src, bw)
-            elif top4 == 0xF:  # AND
-                res = self._set_flags(dst & src, bw)
-            else:
-                res = dst
-            if write_back:
-                if ad == 0:
-                    self.regs[dreg] = res
-                elif bw:
-                    self.write8(ea, res)
-                else:
-                    self.write16(ea, res)
-            self.cycles += 2
-            return 2
+                self._store(addr, value & mask, byte)
+        return cost
 
-        self.cycles += 1
-        return 1
+    def _single(self, ins: int, pc: int) -> int:
+        r, op, byte, mode, reg = self.regs, ins >> 7 & 7, ins >> 6 & 1, ins >> 4 & 3, ins & 15
+        if ins >> 10 & 3 or op == 7 or byte and op in (1, 3, 5, 6):
+            raise MSP430Error(f"illegal instruction 0x{ins:04X} at 0x{pc:04X}")
+        if op == 6:                                         # RETI
+            r[2] = self.read16(r[1])
+            r[0] = self.read16(r[1] + 2)
+            r[1] = r[1] + 4 & 0xFFFF
+            self._dirty = True
+            return 5
+        value, addr, cost = self._operand(reg, mode, byte)
+        if op == 4:
+            self._push(value)
+            return 3 + cost
+        if op == 5:
+            self._push(r[0])
+            r[0] = value
+            return 4 + (cost if mode != 2 else 0)
+        sign = 0x80 if byte else 0x8000
+        if op == 0:                                         # RRC
+            result = self._flags(value >> 1 | (sign if r[2] & 1 else 0), byte, value & 1, 0)
+        elif op == 1:                                       # SWPB
+            result = value >> 8 | value << 8 & 0xFF00
+        elif op == 2:                                       # RRA
+            result = self._flags(value >> 1 | value & sign, byte, value & 1, 0)
+        else:                                               # SXT
+            result = value & 0xFF | (0xFF00 if value & 0x80 else 0)
+            self._flags(result, 0, result, 0)
+        if addr is None:
+            r[reg] = result
+            return 1
+        self._store(addr, result, byte)
+        return 2 + cost
+
+    _limit = 0
+
+    def run_until(self, target: int) -> int:
+        """Run to MCLK cycle `target`; earlier only for lockstep. Returns the cycle reached."""
+        r = self.regs
+        while self.cycles < target:
+            self._refresh()
+            if r[2] & SR_GIE and self._interrupt():
+                continue
+            limit = self._limit = min(target, self._due)
+            if r[2] & SR_CPUOFF:
+                self.cycles = limit
+                continue
+            try:
+                while self.cycles < limit and not self._dirty:
+                    self.step()
+            except _SyncNeeded:
+                break
+        self._refresh()
+        return self.cycles
 
     def run_cycles(self, n: int) -> int:
         start = self.cycles
-        while self.cycles - start < n and not self.halted:
-            self.step()
+        self.run_until(start + n)
         return self.cycles - start
+
+    # --------------------------------------------------------------- inspection
+    def pin_drive(self, port: int, bit: int) -> tuple[int | None, int]:
+        """(level or None, pull: 1 up, -1 down, 0 none) of P1.bit or P2.bit."""
+        base, mask, m = P1IN if port == 1 else P2IN, 1 << bit, self.mem
+        select, select2 = m[base + 6] & mask, m[P1SEL2 if port == 1 else P2SEL2] & mask
+        if port == 1 and bit == 2 and select and select2:
+            return self.txd, 0
+        if m[base + 2] & mask:
+            if select and not select2:
+                channel = {(1, 1): (0, 0), (1, 2): (0, 1), (1, 5): (0, 0), (1, 6): (0, 1), (2, 0): (1, 0), (2, 3): (1, 0),
+                           (2, 1): (1, 1), (2, 2): (1, 1), (2, 4): (1, 2), (2, 5): (1, 2)}.get((port, bit))
+                if channel:
+                    return self.timer_out[channel[0]][channel[1]], 0
+            return m[base + 1] >> bit & 1, 0
+        return None, (1 if m[base + 1] & mask else -1) if m[base + 7] & mask else 0
 
     def registers(self) -> dict[str, int]:
         out = {"PC": self.regs[0], "SP": self.regs[1], "SR": self.regs[2]}
-        for i in range(4, 16):
-            out[f"R{i}"] = self.regs[i]
-        out.update({"P1OUT": self.mem[0x0021], "P1DIR": self.mem[0x0022], "P2OUT": self.mem[0x0029]})
+        out.update({f"R{i}": self.regs[i] for i in range(4, 16)})
+        out.update({"P1OUT": self.mem[P1OUT], "P1DIR": self.mem[P1DIR], "P2OUT": self.mem[P2OUT], "P2DIR": self.mem[P2DIR]})
         return out

@@ -8,11 +8,13 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QCheckBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
+from .flow import FlowLayout
 from .protocol_decoders import decode_uart
 
 
 class VirtualTerminalDock(QDockWidget):
     tx_submitted = Signal(bytes)
+    MAX_BYTES = 65536           # a running firmware can print for hours
 
     def __init__(self, parent=None) -> None:
         super().__init__("VIRTUAL TERMINAL", parent)
@@ -42,7 +44,7 @@ class VirtualTerminalDock(QDockWidget):
         self.save_btn = QPushButton("Save Log...")
         self.save_btn.clicked.connect(self._save_dialog)
 
-        top = QHBoxLayout()
+        top = FlowLayout()
         self.status_label = QLabel("UART ready (0 bytes)")
         self.status_label.setStyleSheet("color:#455761;")
         top.addWidget(self.status_label, 1)
@@ -79,6 +81,7 @@ class VirtualTerminalDock(QDockWidget):
         if not data:
             return
         self._buffer.extend(data)
+        del self._buffer[:-self.MAX_BYTES]
         self._render()
 
     def set_rx(self, data: bytes) -> None:

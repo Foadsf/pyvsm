@@ -122,7 +122,8 @@ class LibNgspiceEngine(SimulationEngine):
                 return 0
 
             cbs = [_SendChar(on_char), _SendStat(lambda m, i, u: 0), _Exit(lambda *a: 0),
-                   _SendData(lambda *a: 0), _SendInit(lambda *a: 0), _BgRunning(lambda *a: 0)]
+                   # No per-sample callback: it would enter Python at every time point and nobody reads it.
+                   _SendData(), _SendInit(lambda *a: 0), _BgRunning(lambda *a: 0)]
             if lib.ngSpice_Init(*cbs, None) != 0:
                 raise SimulationError("ngSpice_Init failed")
             LibNgspiceEngine._callbacks = cbs  # keep alive for the process lifetime

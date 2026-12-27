@@ -26,15 +26,10 @@ class SchematicRunWorker(QThread):
 
     def run(self):
         try:
-            from ..mcu.circuit_runner import CircuitFirmwareRunner
+            from ..live.capture import capture_runner
             circuit = CircuitGraph()
             circuit.load_dict(self.snapshot)
-            from ..model import MCU_KINDS
-            if any(c.kind in MCU_KINDS for c in circuit.components.values()):
-                runner = CircuitFirmwareRunner()
-            else:
-                from ..engine.capture import TransientRunner
-                runner = TransientRunner()
+            runner = capture_runner(circuit)
             result = runner.run(
                 circuit, duration_s=self.duration_s, max_step_s=self.max_step_s,
                 progress=lambda *message: self.progress_message.emit(" ".join(map(str, message))),

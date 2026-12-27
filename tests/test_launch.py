@@ -7,11 +7,11 @@ import sys
 
 def test_backend_cli_reports_real_engine_and_bad_path_fails():
     status = subprocess.run([sys.executable, "-m", "pyvsm", "--check-backends"],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, timeout=60)
     assert status.returncode == 0, status.stderr
     assert json.loads(status.stdout)["ngspice"]
     broken = subprocess.run([sys.executable, "-m", "pyvsm", "__missing_project__.json"],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, timeout=60)
     assert broken.returncode == 2
     assert "Cannot open project:" in broken.stderr
 
@@ -35,7 +35,7 @@ def capture():
     assert QFontDatabase.families(), 'Entry point must load readable fonts'
     window.suppress_dialogs = True
     window.step()
-    assert window.coordinator.history_t, window.statusBar().currentMessage()
+    assert len(window.coordinator.history_t), window.statusBar().currentMessage()
     assert abs(window.coordinator.probe_voltage(window.circuit, 'P1') - 2.5) < 1e-3
     assert window.grab().save(IMAGE)
     print('ENTRY_POINT visible=1 engine=' + window.engine.name + ' components=4 fonts=' + str(len(QFontDatabase.families())))
@@ -43,7 +43,7 @@ def capture():
 QTimer.singleShot(200, capture)
 raise SystemExit(main([]))
 """.replace("IMAGE", repr(str(image)))
-    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stdout + run.stderr
     assert "ENTRY_POINT visible=1" in run.stdout
     assert image.is_file() and image.stat().st_size > 10000

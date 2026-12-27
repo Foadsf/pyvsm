@@ -14,7 +14,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from ..model import format_si
 
@@ -94,6 +94,21 @@ def export_trace_wav(path: str | Path, t: np.ndarray, y: np.ndarray, sample_rate
     return out
 
 
+GRAPH_MENU_TEXT = {"Param Sweep...": "Parametric sweep...", "Temp...": "Temperature sweep...",
+                   "TF...": "Transfer function...", "Envelope...": "Check against limits...", "Math...": "Add math trace..."}
+
+
+def decimate(t: np.ndarray, y: np.ndarray, buckets: int = 800) -> tuple[np.ndarray, np.ndarray]:
+    """Smallest and largest sample of each bucket: the same picture with few enough points to draw."""
+    if len(t) <= 4 * buckets:
+        return t, y
+    size = len(t) // buckets
+    body = y[-size * buckets:].reshape(buckets, size)
+    first = len(t) - size * buckets + np.arange(buckets) * size
+    picks = np.sort(np.stack((first + body.argmin(1), first + body.argmax(1)), 1), 1).ravel()
+    return t[picks], y[picks]
+
+
 class GraphDock(QDockWidget):
     ac_sweep_requested = Signal()
     dc_sweep_requested = Signal()
@@ -106,7 +121,8 @@ class GraphDock(QDockWidget):
     def __init__(self, parent=None) -> None:
         super().__init__("ANALOGUE GRAPH - voltage probes", parent)
         self.setObjectName("GraphDock")
-        pg.setConfigOptions(antialias=True)
+        # Qt draws a wide polyline 16 times slower than the same line in segments.
+        pg.setConfigOptions(antialias=True, segmentedLineMode="on")
         self.plot = pg.PlotWidget(background="#11111b")
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("bottom", "time", units="s")
@@ -162,53 +178,60 @@ class GraphDock(QDockWidget):
         self.ac_button = QPushButton("AC Sweep...")
         self.ac_button.setObjectName("graphAcSweep")
         self.ac_button.clicked.connect(self.ac_sweep_requested.emit)
-        header.addWidget(self.ac_button)
         self.dc_button = QPushButton("DC Sweep...")
         self.dc_button.setObjectName("graphDcSweep")
         self.dc_button.clicked.connect(self.dc_sweep_requested.emit)
-        header.addWidget(self.dc_button)
         self.noise_button = QPushButton("Noise...")
         self.noise_button.setObjectName("graphNoise")
         self.noise_button.clicked.connect(self.noise_requested.emit)
-        header.addWidget(self.noise_button)
         self.param_button = QPushButton("Param Sweep...")
         self.param_button.setObjectName("graphParamSweep")
         self.param_button.clicked.connect(self.parametric_requested.emit)
-        header.addWidget(self.param_button)
         self.mc_button = QPushButton("Monte Carlo...")
         self.mc_button.setObjectName("graphMonteCarlo")
         self.mc_button.clicked.connect(self.monte_carlo_requested.emit)
-        header.addWidget(self.mc_button)
         self.temp_button = QPushButton("Temp...")
         self.temp_button.setObjectName("graphTempSweep")
         self.temp_button.clicked.connect(self.temp_sweep_requested.emit)
-        header.addWidget(self.temp_button)
         self.tf_button = QPushButton("TF...")
         self.tf_button.setObjectName("graphTransferFn")
         self.tf_button.clicked.connect(self.tf_requested.emit)
-        header.addWidget(self.tf_button)
         self.env_button = QPushButton("Envelope...")
         self.env_button.setObjectName("graphConformance")
         self.env_button.clicked.connect(self._conformance_dialog)
-        header.addWidget(self.env_button)
         self.math_button = QPushButton("Math...")
         self.math_button.setObjectName("graphMathTrace")
         self.math_button.clicked.connect(self._add_math_trace_dialog)
-        header.addWidget(self.math_button)
         self.export_csv_btn = QPushButton("CSV...")
         self.export_csv_btn.setObjectName("graphExportCsv")
         self.export_csv_btn.clicked.connect(self._export_csv_dialog)
-        header.addWidget(self.export_csv_btn)
         self.export_png_btn = QPushButton("PNG/SVG/PDF...")
         self.export_png_btn.setObjectName("graphExportPng")
         self.export_png_btn.clicked.connect(self._export_image_dialog)
-        header.addWidget(self.export_png_btn)
         self.export_wav_btn = QPushButton("WAV...")
         self.export_wav_btn.setObjectName("graphExportWav")
         self.export_wav_btn.clicked.connect(self._export_wav_dialog)
-        header.addWidget(self.export_wav_btn)
 
         box = QWidget()
+        # Twelve buttons in a row need 2800 pixels. They live in two menus; the buttons stay for scripts.
+        self.analyse_menu, self.export_menu = QMenu(self), QMenu(self)
+        for menu, buttons in (
+                (self.analyse_menu, (self.ac_button, self.dc_button, self.noise_button, self.param_button, self.mc_button,
+                                     self.temp_button, self.tf_button, self.env_button, self.math_button)),
+                (self.export_menu, (self.export_csv_btn, self.export_png_btn, self.export_wav_btn))):
+            for button in buttons:
+                button.setParent(box)
+                button.hide()
+                menu.addAction(GRAPH_MENU_TEXT.get(button.text(), button.text())).triggered.connect(button.clicked)
+        for text, menu in (("Analyse", self.analyse_menu), ("Export", self.export_menu)):
+            opener = QToolButton()
+            opener.setText(text)
+            opener.setPopupMode(QToolButton.InstantPopup)
+            opener.setMenu(menu)
+            opener.setAccessibleName(f"Graph {text.lower()} menu")
+            header.addWidget(opener)
+        self.capture_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.readout.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(header)
@@ -256,11 +279,11 @@ class GraphDock(QDockWidget):
                     pass
             self.legend.removeItem(name)
 
-    def set_data(self, t: list[float], series: dict[str, list[float]], currents=None) -> None:
+    def set_data(self, t, series: dict, currents=None) -> None:
         currents = currents or {}
         if series.keys() & currents.keys():
             raise ValueError("voltage and current traces need distinct labels")
-        self.capture_status.setText(f"{len(t)} samples | {len(series)} voltage probes" if t else
+        self.capture_status.setText(f"{len(t)} samples | {len(series)} voltage probes" if len(t) else
                                     "Ready - Run (F12) or Step (F10) to capture probe voltages")
         self._t = np.asarray(t, dtype=float)
         self._traces = {k: np.asarray(v, dtype=float) for k, v in {**series, **currents}.items() if len(v) == len(t)}
@@ -272,6 +295,21 @@ class GraphDock(QDockWidget):
             self.view_mode.setCurrentText("Transient")
             self.view_mode.blockSignals(False)
         self._render_mode()
+
+    def update_live(self, t: np.ndarray, series: dict[str, np.ndarray], currents: dict[str, np.ndarray]) -> None:
+        """Refresh a running simulation. The curves stay, so zoom, cursors and legend stay too."""
+        traces = {**series, **currents}
+        same = list(traces) == list(self._traces) and set(self._curves) == set(traces)
+        if self.view_mode.currentText() != "Transient" or not same:
+            if self.view_mode.currentText() in ("Transient", "FFT Spectrum (dB)"):
+                self.set_data(t, series, currents)
+            return
+        self._t, self._traces = t, traces
+        self._x_active, self._y_active = t, dict(traces)
+        for name, y in traces.items():
+            self._curves[name].setData(*decimate(t, y))
+        if self.primary.isVisible() or self.reference.isVisible():
+            self._update_readout()
 
     def set_ac_data(self, freq_hz: list[float], mag_db: dict[str, list[float]],
                     phase_deg: dict[str, list[float]]) -> None:
@@ -341,7 +379,7 @@ class GraphDock(QDockWidget):
                     self.legend.addItem(curve, name)
                 else:
                     self.plot.addItem(curve)
-                curve.setData(self._t, y)
+                curve.setData(*decimate(self._t, y))
             self.plot.showAxis("right", has_curr)
             self._x_active = self._t
             self._y_active = dict(self._traces)
@@ -354,15 +392,19 @@ class GraphDock(QDockWidget):
             self._y_active = {}
             self._active_units = {}
             if len(self._t) >= 4:
-                dt = float(np.median(np.diff(self._t)))
+                # The solver chooses its own time steps; a spectrum needs equal ones.
+                count = min(len(self._t), 65536)
+                grid = np.linspace(self._t[0], self._t[-1], count)
+                dt = float(grid[1] - grid[0])
                 if dt > 0:
-                    freqs = np.fft.rfftfreq(len(self._t), d=dt)
-                    win = np.hanning(len(self._t))
+                    freqs = np.fft.rfftfreq(count, d=dt)
+                    win = np.hanning(count)
                     norm = max(float(np.sum(win)) / 2.0, 1e-12)
                     self._x_active = freqs
                     self._last_thd = {}
                     thd_parts = []
                     for i, (name, y) in enumerate(self._traces.items()):
+                        y = np.interp(grid, self._t, y)
                         spec = np.abs(np.fft.rfft((y - np.mean(y)) * win)) / norm
                         mag_db = 20.0 * np.log10(np.maximum(spec, 1e-12))
                         f0, thd_pct = compute_thd(freqs, spec)

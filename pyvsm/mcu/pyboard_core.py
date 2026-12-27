@@ -28,7 +28,11 @@ _SAFE_BUILTINS = {
 
 @dataclass
 class PyBoardCore:
-    """Sandboxed Python-on-Chip controller driving real schematic GPIO/UART nets."""
+    """Python script as a controller on real schematic GPIO/UART nets.
+
+    The reduced set of builtins is a convenience, not a security boundary: a script can do anything
+    the program can. The window asks before it runs scripts of a project opened from a file.
+    """
 
     script: str = DEFAULT_PYBOARD_SCRIPT
     v_high: float = 3.3
@@ -38,6 +42,7 @@ class PyBoardCore:
     uart_rx: bytearray = field(default_factory=bytearray)
     step_count: int = 0
     last_error: str = ""
+    _compiled: tuple | None = None
 
     def reset(self) -> None:
         self.pins = {f"D{i}": 0 for i in range(8)}
@@ -76,7 +81,9 @@ class PyBoardCore:
             "uart_read": uart_read,
         }
         try:
-            exec(compile(self.script, "<pyboard>", "exec"), env, env)
+            if self._compiled is None or self._compiled[0] != self.script:
+                self._compiled = (self.script, compile(self.script, "<pyboard>", "exec"))
+            exec(self._compiled[1], env, env)
             self.last_error = ""
         except Exception as exc:
             self.last_error = str(exc)

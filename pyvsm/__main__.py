@@ -12,6 +12,9 @@ from . import __version__
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["--live-worker"]:              # started by the window, talks a binary protocol
+        from .live.worker import main as live_worker
+        return live_worker()
     parser = argparse.ArgumentParser(description="PyVSM circuit simulation MVP")
     parser.add_argument("project", nargs="?", help="JSON schematic to open")
     parser.add_argument("--version", action="version", version=f"PyVSM {__version__}")
@@ -97,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         engines = available_engines()
         print(json.dumps({"ngspice": [e.name for e in engines], "edit_only": not engines}, indent=2))
         return 0 if engines else 1
+    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
     from .ui.main_window import MainWindow
@@ -122,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Cannot open project: {exc}", file=sys.stderr)
             return 2
     window.show()
+    if window.engine is not None:
+        QTimer.singleShot(500, window.live.keep_warm)
     return app.exec()
 
 

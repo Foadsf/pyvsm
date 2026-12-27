@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 import time
 
-from PySide6.QtWidgets import (QCheckBox, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QDockWidget, QFileDialog, QHeaderView, QLabel,
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
+
+from .flow import FlowLayout
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ class CanAnalyzerDock(QDockWidget):
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.clicked.connect(self.clear)
 
-        top = QHBoxLayout()
+        top = FlowLayout()
         top.addWidget(QLabel("ID:"))
         top.addWidget(self.id_edit)
         top.addWidget(QLabel("Data (hex):"))

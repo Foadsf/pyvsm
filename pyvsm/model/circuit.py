@@ -42,6 +42,7 @@ class CircuitGraph:
             "size": "A4",
         }
         self.simulation: dict[str, Any] = {}
+        self.reserved_refs: set[str] = set()        # parts on the other sheets of the project
         self._undo: list[tuple[str, dict[str, Any]]] = []
         self._redo: list[tuple[str, dict[str, Any]]] = []
         self._listeners: list[Callable[[], None]] = []
@@ -163,7 +164,7 @@ class CircuitGraph:
     def next_ref(self, kind: ComponentKind) -> str:
         prefix = SPECS[kind].prefix
         n = 1
-        while f"{prefix}{n}" in self.components:
+        while f"{prefix}{n}" in self.components or f"{prefix}{n}" in self.reserved_refs:
             n += 1
         return f"{prefix}{n}"
 
@@ -171,7 +172,7 @@ class CircuitGraph:
                       params: dict[str, Any] | None = None, ref: str | None = None,
                       auto_split_wire: bool = False) -> str:
         ref = ref or self.next_ref(kind)
-        if ref in self.components:
+        if ref in self.components or ref in self.reserved_refs:
             raise ValueError(f"duplicate reference {ref}")
         comp = create_component(kind, ref, grid_pos, rotation_deg, params)
         self._push(f"place {ref}")
