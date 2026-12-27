@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from ..model import MCU_KINDS, ComponentKind as K, load_project, save_project
+from ..model import ComponentKind as K, load_complete_circuit, save_project
 from ..model.mcu_demos import mcu_led_circuit
 from .circuit_runner import CircuitFirmwareRunner
 from .firmware_examples import build_feedback
@@ -26,13 +26,12 @@ def create_examples(directory):
 
 
 def simulate(project, duration, step, output=None):
-    circuit = load_project(project)
-    if any(c.kind in MCU_KINDS for c in circuit.components.values()):
-        result = CircuitFirmwareRunner().run(circuit, duration_s=duration if duration is not None else .01,
-                                             max_step_s=step if step is not None else .001)
-    else:
-        from ..engine.capture import TransientRunner
-        result = TransientRunner().run(circuit, duration_s=duration, max_step_s=step)
+    circuit = load_complete_circuit(project)
+    from ..live.capture import capture_runner
+    runner = capture_runner(circuit)
+    if isinstance(runner, CircuitFirmwareRunner):
+        duration, step = duration if duration is not None else .01, step if step is not None else .001
+    result = runner.run(circuit, duration_s=duration, max_step_s=step)
     from ..engine.coordinator import SimulationCoordinator
     coordinator = SimulationCoordinator(None)
     coordinator.publish_capture(circuit, result.simulation, result.extracted)

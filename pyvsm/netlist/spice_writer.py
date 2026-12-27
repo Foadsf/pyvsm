@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from ..model import (GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
 from .extractor import ExtractedNetlist, extract_netlist
@@ -67,6 +69,27 @@ def sense_name(ref: str) -> str:
 
 
 class NetlistCompiler:
+    """`mechanics` couples motors to an inertia (speed as a node voltage); chains of short analyses,
+    which cannot carry that state, switch it off. `live` is accepted for the continuous session."""
+
+    def __init__(self, mechanics: bool = True, live: bool = False) -> None:
+        self.mechanics, self.live = mechanics, live
+
+    @staticmethod
+    def live_nodes(circuit: CircuitGraph) -> list[str]:
+        """Internal nodes the animation needs: motor speeds in rad/s."""
+        return [f"{c.ref.lower()}_w" for c in circuit.components.values() if c.kind == K.DC_MOTOR]
+
+    @staticmethod
+    def live_currents(circuit: CircuitGraph) -> list[str]:
+        """Branch currents the animation, the meters and the current probes need."""
+        prefix = {K.LED: "vsense_", K.AMMETER: "vsense_am_", K.WATTMETER: "vsense_wm_", K.OPTOCOUPLER: "vsense_ok_",
+                  K.DC_MOTOR: "vsense_mot_"}
+        names = [prefix[c.kind] + c.ref.lower() for c in circuit.components.values() if c.kind in prefix]
+        names += [element_name(c.kind, c.ref).lower() for c in circuit.components.values()
+                  if c.kind in (K.V_SOURCE, K.INDUCTOR)]
+        return list(dict.fromkeys(names))
+
     def extract(self, circuit: CircuitGraph) -> ExtractedNetlist:
         return extract_netlist(circuit)
 
@@ -121,11 +144,12 @@ class NetlistCompiler:
                 return n[f"{ref}.{pin}"]
 
             name = element_name(kind, ref)
+            if mcu_lines is not None and ref in mcu_lines:
+                lines.extend(mcu_lines[ref])
+                continue
             if kind in MCU_KINDS:
                 if mcu_lines is None or ref not in mcu_lines:
                     raise ValueError(f"{ref}: firmware MCU requires the circuit firmware runner; a static SPICE export cannot execute it")
-                lines.extend(mcu_lines[ref])
-                continue
             if kind in (K.GND, K.NET_LABEL):
                 continue
             if kind == K.POWER_RAIL:
@@ -212,7 +236,9 @@ class NetlistCompiler:
                             pts.append(f"{t0:.9g} {lvl:g}")
                         if t1 > t0:
                             pts.append(f"{t1:.9g} {lvl:g}")
-                    lines.append(f"{name}_D{bit} {node(f'D{bit}')} 0 PWL({' '.join(pts)})")
+                    # Back to the first step at the end, then repeat from the beginning.
+                    pts.append(f"{len(steps) * period:.9g} {v_hi if (steps[0] >> bit) & 1 else 0.0:g}")
+                    lines.append(f"{name}_D{bit} {node(f'D{bit}')} 0 PWL({' '.join(pts)}) r=0")
             elif kind in LOGIC_KINDS:
                 sub = ("PYVSM_4518" if kind == K.CD4518 else
                        ("PYVSM_7448" if kind == K.SN7448 else f"PYVSM_{kind.value}"))
@@ -247,12 +273,16 @@ class NetlistCompiler:
                     rise = max(edge, period - edge)
                     tail = f" PULSE({off - amp:.9g} {off + amp:.9g} 0 {rise:.9g} {edge:.9g} 1n {period:.9g})"
                 elif wf == "EXP":
-                    tau = max(1e-9, period / 5.0)
-                    tail = f" EXP({off:.9g} {off + amp:.9g} 0 {tau:.9g} {period / 2.0:.9g} {tau:.9g})"
+                    # Exponential charge and discharge with tau = T / 10, repeated every period.
+                    half = 32
+                    rise = [(1 - math.exp(-5 * k / half)) / (1 - math.exp(-5)) for k in range(half + 1)]
+                    shape = rise + [1 - y for y in rise[1:]]
+                    points = " ".join(f"{k * period / (2 * half):.9g} {off + amp * y:.9g}" for k, y in enumerate(shape))
+                    tail = f" PWL({points}) r=0"
                 else:  # SFFM
                     mf = parse_spice_value(p["mod_freq"])
                     mi = parse_spice_value(p["mod_index"])
-                    tail = f" SFFM({off:.9g} {amp:.9g} {freq:.9g} {mi:.9g} {mf:.9g})"
+                    tail = f" SFFM({off:.9g} {amp:.9g} {freq:.9g} {mi:.9g} {mf:.9g} 0)"
                 lines.append(f"{name} {node('+')} {node('-')} DC {off:.9g}{ac_tail}{tail}")
             elif kind == K.RELAY_SPDT:
                 vt = parse_spice_value(p["v_pull"])
@@ -265,7 +295,17 @@ class NetlistCompiler:
             elif kind == K.DC_MOTOR:
                 lines.append(f"R{ref}_arm {node('+')} {ref}_mid {p['r_arm']}")
                 lines.append(f"L{ref}_arm {ref}_mid {ref}_s {p['l_arm']}")
-                lines.append(f"Vsense_mot_{ref} {ref}_s {node('-')} 0")
+                if not self.mechanics:
+                    lines.append(f"Vsense_mot_{ref} {ref}_s {node('-')} 0")
+                    continue
+                # Torque constant = back-EMF constant; the inertia follows from the mechanical time
+                # constant J = tau k^2 / R. Friction makes the no-load current 2 % of the stall current.
+                k = 60 / (2 * math.pi * parse_spice_value(p["kv"]))
+                g = k * k / parse_spice_value(p["r_arm"])
+                lines += [f"Vsense_mot_{ref} {ref}_s {ref}_e 0", f"E{ref}_emf {ref}_e {node('-')} {ref}_w 0 {k:.9g}",
+                          f"F{ref}_torque 0 {ref}_w Vsense_mot_{ref} {k:.9g}",
+                          f"C{ref}_inertia {ref}_w 0 {g * parse_spice_value(p['tau_mech']):.9g}",
+                          f"R{ref}_friction {ref}_w 0 {1 / (0.02 * g):.9g}"]
             elif kind == K.BUZZER:
                 lines.append(f"R{ref}_bz {node('+')} {node('-')} {p['r_load']}")
             elif kind == K.OPTOCOUPLER:
@@ -301,7 +341,8 @@ class NetlistCompiler:
                 temp_c = parse_spice_value(p["temp_c"])
                 v_out = max(0.0, 0.5 + 0.01 * temp_c)
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 100k")
-                lines.append(f"B{ref}_out {ref}_int {node('GND')} V = min(max(V({node('VCC')},{node('GND')}), 0), {v_out:.9g})")
+                lines.append(f"V{ref}_temp {ref}_temp 0 DC {v_out:.9g}")
+                lines.append(f"B{ref}_out {ref}_int {node('GND')} V = min(max(V({node('VCC')},{node('GND')}), 0), V({ref}_temp))")
                 lines.append(f"R{ref}_o {ref}_int {node('OUT')} 100")
             elif kind == K.LDR:
                 lux = max(0.1, parse_spice_value(p["lux"]))
@@ -326,9 +367,9 @@ class NetlistCompiler:
                 for r in range(4):
                     lines.append(f"R{ref}_r{r} {node(f'R{r}')} 0 1G")
                     lines.append(f"R{ref}_c{r} {node(f'C{r}')} 0 1G")
-                if active_rc is not None:
-                    rr, cc = active_rc
-                    lines.append(f"R{ref}_key {node(f'R{rr}')} {node(f'C{cc}')} 10")
+                for rr in range(4):         # all keys exist, so that a key press changes a value and not the topology
+                    for cc in range(4):
+                        lines.append(f"R{ref}_key{rr}{cc} {node(f'R{rr}')} {node(f'C{cc}')} {'10' if (rr, cc) == active_rc else R_OPEN}")
             elif kind == K.DIP_SWITCH_4:
                 for i in range(4):
                     res = R_CLOSED if p.get(f"s{i}") else R_OPEN
