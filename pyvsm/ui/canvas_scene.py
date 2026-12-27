@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import math
 
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QMenu)
 
 from ..model import CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
@@ -37,11 +41,135 @@ class CircuitScene(QGraphicsScene):
         self._wires: dict[str, WireItem] = {}
         self._probes: dict[str, ProbeItem] = {}
         self._current_markers = {}
+        self._op_badges: list = []
+        self._flow_arrows: list = []
+        self._note_items: dict[str, object] = {}
+        self._title_block_items: list = []
+        self._highlighted_node: str | None = None
         self._last_ext = None
+        self._clipboard: dict | None = None
+        self.show_grid = True
+        self.show_op_annotations = False
+        self.show_current_arrows = True
+        self.show_title_block = False
+        self._grid_color = QColor("#c8c9b6")
         self.setBackgroundBrush(QBrush(QColor("#ffffef")))
         circuit.add_listener(self.refresh)
         self.selectionChanged.connect(lambda: self.selection_refs_changed.emit(self.selected_refs()))
         self.refresh()
+
+    def set_show_current_arrows(self, on: bool) -> None:
+        self.show_current_arrows = bool(on)
+        self._rebuild_flow_arrows()
+
+    def set_show_title_block(self, on: bool) -> None:
+        self.show_title_block = bool(on)
+        self._rebuild_title_block()
+
+    def highlight_net_for_wire(self, wire_id: str | None) -> str:
+        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary."""
+        from ..netlist import extract_netlist
+        ext = self._results["ext"] if self._results else extract_netlist(self.circuit)
+        node = ext.wire_to_node.get(wire_id) if wire_id else None
+        self._highlighted_node = node
+        highlight_col = QColor("#ffbe0b")
+        for wid, item in self._wires.items():
+            if node and ext.wire_to_node.get(wid) == node:
+                item.set_color(highlight_col)
+            elif self._results:
+                volts = self._results["v"]
+                vmax = max([abs(v) for v in volts.values() if math.isfinite(v)] + [1.0])
+                wn = ext.wire_to_node.get(wid)
+                item.set_color(voltage_color(volts[wn], vmax) if wn in volts else None)
+            else:
+                item.set_color(None)
+        if not node:
+            return ""
+        pins = sorted(k for k, n in ext.pin_to_node.items() if n == node)
+        v_txt = ""
+        if self._results and node in self._results["v"]:
+            v_txt = f" | {format_si(self._results['v'][node], 'V')}"
+        return f"Net {node} ({len(pins)} pins: {', '.join(pins[:6])}){v_txt}"
+
+    def set_theme_colors(self, canvas_bg: str, grid_color: str) -> None:
+        self._grid_color = QColor(grid_color)
+        self.setBackgroundBrush(QBrush(QColor(canvas_bg)))
+        for w in self._wires.values():
+            if not self._results:
+                w.set_color(None)
+        for it in self._items.values():
+            it.update()
+        self.invalidate(self.sceneRect(), QGraphicsScene.BackgroundLayer)
+
+    def set_show_op_annotations(self, on: bool) -> None:
+        self.show_op_annotations = bool(on)
+        self._rebuild_op_badges()
+        self._rebuild_flow_arrows()
+
+    def hover_net_text(self, pt: Point) -> str:
+        """Return live net name and simulated voltage at grid point `pt`, or empty string."""
+        if not self._results:
+            return ""
+        ext = self._results["ext"]
+        volts = self._results["v"]
+        node = ext.point_to_node.get(pt)
+        if node is None:
+            for wid, w in self.circuit.wires.items():
+                if self._on_interior(pt, w):
+                    node = ext.wire_to_node.get(wid)
+                    break
+        if node is None:
+            return ""
+        v = 0.0 if node == "0" else volts.get(node)
+        if v is None or not math.isfinite(v):
+            return f"Net {node}"
+        return f"Net {node}: {format_si(v, 'V')}"
+
+    def export_schematic(self, path: str | Path) -> Path:
+        """Export the schematic sheet as crisp vector SVG, PDF, or high-DPI PNG."""
+        out = Path(path)
+        rect = self.itemsBoundingRect().adjusted(-40, -40, 40, 40)
+        if rect.isEmpty():
+            rect = QRectF(-200, -150, 400, 300)
+        ext = out.suffix.lower()
+        if ext == ".svg":
+            gen = QSvgGenerator()
+            gen.setFileName(str(out))
+            gen.setSize(rect.size().toSize())
+            gen.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
+            p = QPainter(gen)
+            try:
+                p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+                self.render(p, QRectF(0, 0, rect.width(), rect.height()), rect)
+            finally:
+                p.end()
+        elif ext == ".pdf":
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setOutputFormat(QPrinter.PdfFormat)
+            printer.setOutputFileName(str(out))
+            p = QPainter(printer)
+            try:
+                p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+                target = QRectF(printer.pageRect(QPrinter.DevicePixel))
+                self.render(p, target, rect)
+            finally:
+                p.end()
+        else:
+            scale = 2.0
+            img = QImage(int(rect.width() * scale), int(rect.height() * scale), QImage.Format_ARGB32)
+            img.fill(self.backgroundBrush().color())
+            p = QPainter(img)
+            try:
+                p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+                self.render(p, QRectF(0, 0, img.width(), img.height()), rect)
+            finally:
+                p.end()
+            img.save(str(out))
+        return out
+
+    def set_show_grid(self, on: bool) -> None:
+        self.show_grid = bool(on)
+        self.invalidate(self.sceneRect(), QGraphicsScene.BackgroundLayer)
 
     # --------------------------------------------------------------- helpers
     @staticmethod
@@ -85,6 +213,10 @@ class CircuitScene(QGraphicsScene):
         self._ghost = self._snap_marker = None
         self._items.clear(); self._wires.clear(); self._probes.clear()
         self._current_markers.clear()
+        self._op_badges.clear()
+        self._flow_arrows.clear()
+        self._note_items.clear()
+        self._title_block_items.clear()
         for w in self.circuit.wires.values():
             item = WireItem(w.wire_id, w.start, w.end)
             self.addItem(item)
@@ -112,11 +244,55 @@ class CircuitScene(QGraphicsScene):
             marker.setZValue(4)
             self._current_markers[probe.probe_id] = marker
         self._add_junctions()
+        for nid, note in self.circuit.notes.items():
+            item = self.addSimpleText(note.text, QFont("Segoe UI", note.font_size, QFont.Bold))
+            item.setBrush(QBrush(QColor(note.color)))
+            item.setPos(to_px(note.grid_pos))
+            item.setZValue(6)
+            self._note_items[nid] = item
+        self._rebuild_title_block()
         for rid, it in {**self._items, **self._wires, **self._probes}.items():
             if rid in keep:
                 it.setSelected(True)
         if self._results:
             self._paint_results()
+
+    def _rebuild_title_block(self) -> None:
+        for item in self._title_block_items:
+            if item.scene() is self:
+                self.removeItem(item)
+        self._title_block_items.clear()
+        if not self.show_title_block:
+            return
+        bounds = self.itemsBoundingRect()
+        if bounds.isEmpty():
+            bounds = QRectF(0, 0, 960, 600)
+        frame = bounds.adjusted(-80, -80, 120, 120)
+        if frame.width() < 900:
+            frame.setWidth(900)
+        if frame.height() < 600:
+            frame.setHeight(600)
+        pen = QPen(QColor("#5b6e82"), 2)
+        outer = self.addRect(frame, pen)
+        outer.setZValue(-2)
+        self._title_block_items.append(outer)
+        box = QRectF(frame.right() - 280, frame.bottom() - 78, 280, 78)
+        tb = self.addRect(box, pen, QBrush(QColor(245, 248, 250, 210) if self.backgroundBrush().color().lightness() > 128 else QColor(24, 34, 46, 220)))
+        tb.setZValue(-1)
+        self._title_block_items.append(tb)
+        info = self.circuit.sheet_info
+        text_col = QColor("#123a63") if self.backgroundBrush().color().lightness() > 128 else QColor("#dce4ee")
+        lines = [
+            f"TITLE: {info.get('title', 'Untitled')}",
+            f"REV: {info.get('revision', 'Rev 1.0')}  |  SIZE: {info.get('size', 'A4')}",
+            f"AUTHOR: {info.get('author') or '--'}  |  DATE: {info.get('date') or '--'}",
+        ]
+        for idx, ln in enumerate(lines):
+            ti = self.addSimpleText(ln, QFont("Consolas", 8, QFont.Bold if idx == 0 else QFont.Normal))
+            ti.setBrush(QBrush(text_col))
+            ti.setPos(box.left() + 8, box.top() + 8 + idx * 22)
+            ti.setZValue(0)
+            self._title_block_items.append(ti)
 
     def _add_junctions(self) -> None:
         counts: dict[Point, int] = {}
@@ -155,12 +331,83 @@ class CircuitScene(QGraphicsScene):
             it.led_level = 0.0
             it.pin_colors = {}
             it.segments = {}
+            it.meter_text = ""
+            it.logic_level = None
+            it.relay_energized = False
+            it.motor_rpm = 0.0
+            it.motor_angle = 0.0
+            it.buzzer_active = False
+            it.bar_levels = [False, False, False, False]
+            it.lcd_lines = ("", "")
             it.update()
         for pr in self._probes.values():
             pr.set_reading(None)
         for pid, marker in self._current_markers.items():
             probe = self.circuit.current_probes[pid]
             marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}")
+        self._clear_op_badges()
+        self._clear_flow_arrows()
+
+    def _clear_flow_arrows(self) -> None:
+        for item in self._flow_arrows:
+            if item.scene() is self:
+                self.removeItem(item)
+        self._flow_arrows.clear()
+
+    def _rebuild_flow_arrows(self) -> None:
+        self._clear_flow_arrows()
+        if not self.show_current_arrows or not self._results:
+            return
+        ext = self._results["ext"]
+        volts = self._results["v"]
+        for ref, item in self._items.items():
+            comp = item.comp
+            if comp.kind == K.RESISTOR:
+                na = ext.pin_to_node.get(f"{ref}.A")
+                nb = ext.pin_to_node.get(f"{ref}.B")
+                if na in volts and nb in volts:
+                    r_val = parse_spice_value(comp.params["value"])
+                    amps = (volts[na] - volts[nb]) / max(r_val, 1e-12)
+                    if abs(amps) > 1e-6:
+                        pa = to_px(comp.pin_world("A"))
+                        pb = to_px(comp.pin_world("B"))
+                        mid = QPointF((pa.x() + pb.x()) / 2.0, (pa.y() + pb.y()) / 2.0)
+                        dx, dy = (pb.x() - pa.x(), pb.y() - pa.y()) if amps > 0 else (pa.x() - pb.x(), pa.y() - pb.y())
+                        ang = math.atan2(dy, dx)
+                        p_tip = QPointF(mid.x() + 18 * math.cos(ang), mid.y() + 18 * math.sin(ang))
+                        p_l = QPointF(p_tip.x() - 7 * math.cos(ang - 0.55), p_tip.y() - 7 * math.sin(ang - 0.55))
+                        p_r = QPointF(p_tip.x() - 7 * math.cos(ang + 0.55), p_tip.y() - 7 * math.sin(ang + 0.55))
+                        path = QPainterPath(p_l)
+                        path.lineTo(p_tip)
+                        path.lineTo(p_r)
+                        arr = self.addPath(path, QPen(QColor("#e0532c"), 2.2))
+                        arr.setZValue(7)
+                        self._flow_arrows.append(arr)
+
+    def _clear_op_badges(self) -> None:
+        for item in self._op_badges:
+            if item.scene() is self:
+                self.removeItem(item)
+        self._op_badges.clear()
+
+    def _rebuild_op_badges(self) -> None:
+        self._clear_op_badges()
+        if not self.show_op_annotations or not self._results:
+            return
+        ext = self._results["ext"]
+        volts = self._results["v"]
+        placed_nodes: set[str] = {"0"}
+        font = QFont("Consolas", 7, QFont.Bold)
+        for pt, node in sorted(ext.point_to_node.items()):
+            if node in placed_nodes or node not in volts or not math.isfinite(volts[node]):
+                continue
+            placed_nodes.add(node)
+            label = self.addSimpleText(f"{node}:{format_si(volts[node], 'V')}", font)
+            dark = self.backgroundBrush().color().lightness() < 128
+            label.setBrush(QBrush(QColor("#73f0a8") if dark else QColor("#0f5132")))
+            label.setPos(to_px(pt) + QPointF(6, -16))
+            label.setZValue(8)
+            self._op_badges.append(label)
 
     def _paint_results(self) -> None:
         r = self._results
@@ -182,6 +429,63 @@ class CircuitScene(QGraphicsScene):
                 item.led_level = led_level_from_current(r["i"].get(f"i(vsense_{ref.lower()})", 0.0))
             elif item.comp.kind == K.SEVEN_SEG:
                 item.segments = lit_segments(item.comp, ext.pin_to_node, volts)
+            elif item.comp.kind == K.VOLTMETER:
+                np_node = ext.pin_to_node.get(f"{ref}.+")
+                nm_node = ext.pin_to_node.get(f"{ref}.-")
+                if np_node in volts and nm_node in volts:
+                    dv = volts[np_node] - volts[nm_node]
+                    item.meter_text = format_si(dv, "V")
+                else:
+                    item.meter_text = "-- V"
+            elif item.comp.kind == K.AMMETER:
+                amps = r["i"].get(f"i(vsense_am_{ref.lower()})", math.nan)
+                item.meter_text = format_si(amps, "A") if math.isfinite(amps) else "-- A"
+            elif item.comp.kind == K.WATTMETER:
+                vp_node = ext.pin_to_node.get(f"{ref}.V+")
+                vm_node = ext.pin_to_node.get(f"{ref}.V-")
+                amps = r["i"].get(f"i(vsense_wm_{ref.lower()})", math.nan)
+                if vp_node in volts and vm_node in volts and math.isfinite(amps):
+                    watts = (volts[vp_node] - volts[vm_node]) * amps
+                    item.meter_text = format_si(watts, "W")
+                else:
+                    item.meter_text = "-- W"
+            elif item.comp.kind == K.LOGIC_PROBE:
+                in_node = ext.pin_to_node.get(f"{ref}.IN")
+                thr = parse_spice_value(item.comp.params.get("threshold", "2.5"))
+                item.logic_level = (1 if volts[in_node] >= thr else 0) if in_node in volts else None
+            elif item.comp.kind == K.RELAY_SPDT:
+                cp = ext.pin_to_node.get(f"{ref}.COIL+")
+                cm = ext.pin_to_node.get(f"{ref}.COIL-")
+                v_pull = parse_spice_value(item.comp.params.get("v_pull", "3.5"))
+                if cp in volts and cm in volts:
+                    item.relay_energized = abs(volts[cp] - volts[cm]) >= v_pull
+            elif item.comp.kind == K.DC_MOTOR:
+                mp = ext.pin_to_node.get(f"{ref}.+")
+                mm = ext.pin_to_node.get(f"{ref}.-")
+                kv = parse_spice_value(item.comp.params.get("kv", "300"))
+                if mp in volts and mm in volts:
+                    dv = volts[mp] - volts[mm]
+                    item.motor_rpm = dv * kv
+                    item.motor_angle = (item.motor_angle + item.motor_rpm * 0.04) % 360.0
+            elif item.comp.kind == K.BUZZER:
+                bp = ext.pin_to_node.get(f"{ref}.+")
+                bm = ext.pin_to_node.get(f"{ref}.-")
+                vth = parse_spice_value(item.comp.params.get("v_thresh", "1.5"))
+                item.buzzer_active = (bp in volts and bm in volts and abs(volts[bp] - volts[bm]) >= vth)
+            elif item.comp.kind == K.OPTOCOUPLER:
+                item.led_level = led_level_from_current(r["i"].get(f"i(vsense_ok_{ref.lower()})", 0.0))
+            elif item.comp.kind == K.LED_BARGRAPH:
+                com = ext.pin_to_node.get(f"{ref}.COM")
+                v_com = volts.get(com, 0.0)
+                item.bar_levels = [
+                    (volts.get(ext.pin_to_node.get(f"{ref}.IN{i}"), 0.0) - v_com) > 1.0
+                    for i in range(4)
+                ]
+            elif item.comp.kind == K.STEPPER_MOTOR:
+                va = volts.get(ext.pin_to_node.get(f"{ref}.A+"), 0.0) - volts.get(ext.pin_to_node.get(f"{ref}.A-"), 0.0)
+                vb = volts.get(ext.pin_to_node.get(f"{ref}.B+"), 0.0) - volts.get(ext.pin_to_node.get(f"{ref}.B-"), 0.0)
+                if abs(va) > 0.2 or abs(vb) > 0.2:
+                    item.stepper_angle = math.degrees(math.atan2(vb, va)) % 360.0
             item.update()
         for pid, item in self._probes.items():
             probe = self.circuit.probes[pid]
@@ -201,6 +505,8 @@ class CircuitScene(QGraphicsScene):
                 name = f"vsense_{comp.ref}" if comp.kind == K.LED else comp.ref
                 value = r["i"].get(f"i({name.lower()})", math.nan)
             marker.setText(f"{'→' if probe.direction == 1 else '←'} {probe.label}: {format_si(probe.direction * value, 'A')}")
+        self._rebuild_op_badges()
+        self._rebuild_flow_arrows()
 
     # ---------------------------------------------------------------- tools
     def begin_placement(self, what: ComponentKind | str | None) -> None:
@@ -336,7 +642,7 @@ class CircuitScene(QGraphicsScene):
         if self.placing == PROBE:
             self.circuit.add_probe(pt)
         else:
-            self.circuit.add_component(self.placing, pt, self.place_rotation)
+            self.circuit.add_component(self.placing, pt, self.place_rotation, auto_split_wire=True)
         self._update_ghost(pt)
 
     def _extend_wire(self, pt: Point) -> None:
@@ -379,6 +685,38 @@ class CircuitScene(QGraphicsScene):
         for r in refs:
             self.circuit.rotate_component(r)
 
+    def mirror_selection(self, axis: str = "x") -> None:
+        refs = [r for r in self.selected_refs() if r in self.circuit.components]
+        for r in refs:
+            self.circuit.mirror_component(r, axis)
+
+    def copy_selection(self) -> int:
+        comps = [r for r in self.selected_refs() if r in self.circuit.components]
+        wires = [r for r in self.selected_refs() if r in self.circuit.wires]
+        if not comps and not wires:
+            return 0
+        self._clipboard = self.circuit.copy_selection(comps, wires)
+        self.status_message.emit(f"Copied {len(comps)} component(s) and {len(wires)} wire(s)")
+        return len(comps) + len(wires)
+
+    def paste_selection(self, offset: Point = (4, 4)) -> list[str]:
+        if not self._clipboard:
+            return []
+        new_refs, new_wids = self.circuit.paste_clipboard(self._clipboard, offset=offset)
+        self.clearSelection()
+        for ref in new_refs:
+            if ref in self._items:
+                self._items[ref].setSelected(True)
+        for wid in new_wids:
+            if wid in self._wires:
+                self._wires[wid].setSelected(True)
+        return new_refs
+
+    def duplicate_selection(self, offset: Point = (4, 4)) -> list[str]:
+        if self.copy_selection():
+            return self.paste_selection(offset=offset)
+        return []
+
     def delete_selection(self) -> None:
         for r in self.selected_refs():
             if r in self.circuit.components:
@@ -395,19 +733,31 @@ class CircuitScene(QGraphicsScene):
         menu = QMenu()
         act_prop = menu.addAction("Edit Properties...")
         act_rot = menu.addAction("Rotate 90\u00b0")
+        act_mx = menu.addAction("Mirror Horizontal")
+        act_my = menu.addAction("Mirror Vertical")
+        act_dup = menu.addAction("Duplicate")
+        menu.addSeparator()
         act_del = menu.addAction("Delete")
         chosen = menu.exec(ev.screenPos())
         if chosen is act_prop:
             self.edit_properties_requested.emit(item.ref)
         elif chosen is act_rot:
             self.circuit.rotate_component(item.ref)
+        elif chosen is act_mx:
+            self.circuit.mirror_component(item.ref, "x")
+        elif chosen is act_my:
+            self.circuit.mirror_component(item.ref, "y")
+        elif chosen is act_dup:
+            self.circuit.duplicate_selection([item.ref], [])
         elif chosen is act_del:
             self.circuit.remove_component(item.ref)
 
     # ------------------------------------------------------------ background
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawBackground(painter, rect)
-        painter.setPen(QPen(QColor("#c8c9b6"), 1.1))
+        if not self.show_grid:
+            return
+        painter.setPen(QPen(self._grid_color, 1.1))
         x0, y0 = int(rect.left() // GRID) * GRID, int(rect.top() // GRID) * GRID
         pts = [QPointF(x, y) for x in range(x0, int(rect.right()) + GRID, GRID)
                for y in range(y0, int(rect.bottom()) + GRID, GRID)]

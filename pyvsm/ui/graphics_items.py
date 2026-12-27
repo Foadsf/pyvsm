@@ -8,7 +8,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject, QGraphicsPathItem,
-                               QGraphicsSimpleTextItem, QStyleOptionGraphicsItem, QWidget)
+                               QStyleOptionGraphicsItem, QWidget)
 
 from ..model import MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si
 
@@ -120,6 +120,9 @@ class ComponentItem(QGraphicsObject):
         self.pin_colors: dict[str, QColor] = {}
         self.setPos(to_px(comp.grid_pos))
         self.setRotation(comp.rotation_deg)
+        if comp.mirror_x or comp.mirror_y:
+            self.setTransform(QTransform.fromScale(-1.0 if comp.mirror_x else 1.0,
+                                                   -1.0 if comp.mirror_y else 1.0))
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable |
                       QGraphicsItem.ItemSendsGeometryChanges)
         self.setZValue(3)
@@ -127,10 +130,91 @@ class ComponentItem(QGraphicsObject):
         ys = [p.rel[1] * GRID for p in comp.pins]
         self._rect = QRectF(min(xs) - 14, min(ys) - 22, max(xs) - min(xs) + 28, max(ys) - min(ys) + 44)
         self.segments: dict[str, bool] = {}  # SEVEN_SEG: lit state per segment at the shown instant
+        self.meter_text: str = ""            # VOLTMETER / AMMETER / WATTMETER / COUNTER_TIMER / DBG
+        self.logic_level: int | None = None  # LOGIC_PROBE: 0, 1, or None
+        self.relay_energized: bool = False   # RELAY_SPDT live contact state
+        self.motor_rpm: float = 0.0          # DC_MOTOR live speed
+        self.motor_angle: float = 0.0        # DC_MOTOR live rotor angle (deg)
+        self.buzzer_active: bool = False     # BUZZER live acoustic state
+        self.bar_levels: list[bool] = [False, False, False, False]  # LED_BARGRAPH
+        self.lcd_lines: tuple[str, str] = ("", "")                  # LCD_16X2 live 2-line display
+        self.servo_angle: float = float(comp.params.get("angle_deg", 90)) if comp.kind == K.SERVO_MOTOR else 90.0
+        self.stepper_angle: float = 0.0                             # STEPPER_MOTOR live rotor angle
+        self.branch_current: float = 0.0                            # directional branch current (A) for flow arrows
         if comp.kind in MCU_KINDS:
             self._rect.setTop(min(ys) - 56)
         elif comp.kind == K.OSCILLOSCOPE:
             self._rect = QRectF(-94, -92, 198, 184)  # the panel extends right of its input pins
+        elif comp.kind == K.LOGIC_ANALYSER:
+            self._rect = QRectF(-94, -170, 210, 340)
+        elif comp.kind == K.VIRTUAL_TERMINAL:
+            self._rect = QRectF(-90, -56, 170, 112)
+        elif comp.kind == K.PATTERN_GEN:
+            self._rect = QRectF(-86, -86, 172, 172)
+        elif comp.kind == K.SIGNAL_GEN:
+            self._rect = QRectF(-90, -56, 176, 112)
+        elif comp.kind == K.COUNTER_TIMER:
+            self._rect = QRectF(-88, -42, 176, 84)
+        elif comp.kind == K.I2C_DEBUGGER:
+            self._rect = QRectF(-88, -50, 176, 100)
+        elif comp.kind == K.SPI_DEBUGGER:
+            self._rect = QRectF(-88, -74, 176, 148)
+        elif comp.kind == K.RELAY_SPDT:
+            self._rect = QRectF(-84, -56, 168, 112)
+        elif comp.kind == K.DC_MOTOR:
+            self._rect = QRectF(-46, -42, 92, 84)
+        elif comp.kind == K.BUZZER:
+            self._rect = QRectF(-46, -38, 92, 76)
+        elif comp.kind in (K.OPTOCOUPLER, K.TRANSFORMER):
+            self._rect = QRectF(-84, -56, 168, 112)
+        elif comp.kind == K.REGULATOR_7805:
+            self._rect = QRectF(-84, -36, 168, 100)
+        elif comp.kind == K.LED_BARGRAPH:
+            self._rect = QRectF(-88, -78, 152, 184)
+        elif comp.kind == K.LCD_16X2:
+            self._rect = QRectF(-126, -64, 290, 128)
+        elif comp.kind == K.TMP36:
+            self._rect = QRectF(-66, -48, 132, 96)
+        elif comp.kind == K.LDR:
+            self._rect = QRectF(-46, -32, 92, 64)
+        elif comp.kind == K.SERVO_MOTOR:
+            self._rect = QRectF(-86, -54, 184, 108)
+        elif comp.kind == K.STEPPER_MOTOR:
+            self._rect = QRectF(-86, -74, 176, 178)
+        elif comp.kind == K.KEYPAD_4X4:
+            self._rect = QRectF(-124, -84, 212, 208)
+        elif comp.kind == K.DIP_SWITCH_4:
+            self._rect = QRectF(-86, -74, 172, 148)
+        elif comp.kind == K.H_BRIDGE_L293D:
+            self._rect = QRectF(-86, -74, 172, 148)
+        elif comp.kind == K.SPICE_SUBCKT:
+            self._rect = QRectF(-86, -56, 172, 112)
+        elif comp.kind == K.AT89C51:
+            self._rect = QRectF(-86, -158, 172, 316)
+        elif comp.kind == K.PYBOARD:
+            self._rect = QRectF(-86, -118, 172, 236)
+        elif comp.kind in (K.STM32F407, K.MSP430G2553):
+            self._rect = QRectF(-86, -158, 172, 316)
+        elif comp.kind == K.OLED_128X64:
+            self._rect = QRectF(-134, -74, 300, 148)
+        elif comp.kind == K.CAN_TRANSCEIVER:
+            self._rect = QRectF(-86, -56, 172, 112)
+        elif comp.kind == K.VOLTMETER:
+            self._rect = QRectF(-44, -44, 88, 88)
+        elif comp.kind == K.AMMETER:
+            self._rect = QRectF(-44, -34, 88, 68)
+        elif comp.kind == K.WATTMETER:
+            self._rect = QRectF(-48, -48, 96, 96)
+        elif comp.kind in (K.NET_LABEL, K.POWER_RAIL):
+            self._rect = QRectF(-36, -34, 90, 44)
+        elif comp.kind == K.LOGIC_STATE:
+            self._rect = QRectF(-34, -22, 80, 44)
+        elif comp.kind == K.LOGIC_PROBE:
+            self._rect = QRectF(-46, -22, 80, 44)
+        elif comp.kind in (K.AND2, K.OR2, K.NAND2, K.NOR2, K.XOR2, K.NOT1):
+            self._rect = QRectF(-64, -34, 128, 68)
+        elif comp.kind == K.DFF:
+            self._rect = QRectF(-84, -56, 168, 112)
         elif comp.kind == K.SEVEN_SEG:
             self._rect = QRectF(-94, -164, 168, 358)  # the digit body lies right of the segment pins
         elif comp.kind == K.DCLOCK:
@@ -146,12 +230,12 @@ class ComponentItem(QGraphicsObject):
         return area.adjusted(-6, -6, 6, 6)
 
     def _is_vertical(self) -> bool:
-        return (self.comp.kind in (K.V_SOURCE, K.POTENTIOMETER)) == (self.comp.rotation_deg % 180 == 0)
+        return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
 
     def _label_area(self) -> QRectF:
         """Screen-aligned rectangle (component origin) that _draw_labels may paint."""
         center = self._rect.center()
-        if self.comp.kind in MCU_KINDS or self.comp.kind == K.OSCILLOSCOPE:
+        if self.comp.kind in MCU_KINDS or self.comp.kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER):
             return QRectF(-40, self._rect.top() - 30, 240, 30)
         if self.comp.kind == K.NE555:
             return QRectF(center.x() - 34, self._rect.top() - 28, 240, 18).united(
@@ -196,9 +280,11 @@ class ComponentItem(QGraphicsObject):
             p.drawRect(QRectF(pin.rel[0] * GRID - 3, pin.rel[1] * GRID - 3, 6, 6))
 
     def _draw_labels(self, p: QPainter, col: QColor) -> None:
-        if self.comp.kind == K.GND:
+        if self.comp.kind in (K.GND, K.NET_LABEL, K.POWER_RAIL):
             return
         p.save()
+        if self.comp.mirror_x or self.comp.mirror_y:
+            p.scale(-1.0 if self.comp.mirror_x else 1.0, -1.0 if self.comp.mirror_y else 1.0)
         p.rotate(-self.comp.rotation_deg)  # keep text upright
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.setPen(QPen(LABEL))
@@ -206,12 +292,15 @@ class ComponentItem(QGraphicsObject):
         # Parts whose leads run vertically on screen get their labels beside the body
         # (as Proteus does), so the text never sits on the wires above and below.
         vertical = self._is_vertical()
-        spot = QPointF(center.x() + 20, center.y() - 6) if vertical \
+        dx_vert = 42 if self.comp.kind == K.VOLTMETER else 20
+        spot = QPointF(center.x() + dx_vert, center.y() - 6) if vertical \
             else QPointF(center.x() - 30, self._rect.top() - 14)
         if self.comp.kind in MCU_KINDS:
             spot = QPointF(-30, min(pin.rel[1] * GRID for pin in self.comp.pins) - 48)
         elif self.comp.kind == K.OSCILLOSCOPE:
             spot = QPointF(-34, -82)
+        elif self.comp.kind == K.LOGIC_ANALYSER:
+            spot = QPointF(-34, -162)
         elif self.comp.kind == K.NE555 and self.comp.rotation_deg % 180 == 0:
             spot = QPointF(62, -64)  # the RESET and VCC leads leave the top edge
         p.drawText(spot, self.ref)
@@ -229,6 +318,16 @@ class ComponentItem(QGraphicsObject):
             if prm.get("waveform") == "PULSE":
                 return f"PULSE {prm['low']}..{prm['high']} V, T={prm['period']} s"
             return f"{prm['dc']} V"
+        if c.kind == K.I_SOURCE:
+            if prm.get("waveform") == "SIN":
+                return f"SIN {prm['amplitude']} A, {prm['frequency']} Hz"
+            if prm.get("waveform") == "PULSE":
+                return f"PULSE {prm['low']}..{prm['high']} A"
+            return f"{prm['dc']} A"
+        if c.kind == K.ZENER:
+            return f"Vz={prm['bv']} V"
+        if c.kind == K.PUSHBUTTON:
+            return "pressed" if prm["pressed"] else "open"
         if c.kind in (K.RESISTOR, K.CAPACITOR, K.INDUCTOR):
             return str(prm["value"])
         if c.kind == K.POTENTIOMETER:
@@ -237,8 +336,31 @@ class ComponentItem(QGraphicsObject):
             return "TLC555 CMOS (TI)" if prm.get("model_variant", "TLC555ng") == "TLC555ng" else "NE555 bipolar: RESET unqualified"
         if c.kind == K.SWITCH:
             return "closed" if prm["closed"] else "open"
+        if c.kind == K.LOGIC_STATE:
+            return "HIGH" if prm["high"] else "LOW"
         if c.kind == K.DCLOCK:
             return f"DCLOCK {prm['frequency']} Hz"
+        if c.kind == K.SIGNAL_GEN:
+            return f"{prm['waveform']} {prm['amplitude']}V {prm['frequency']}Hz"
+        if c.kind == K.REGULATOR_7805:
+            return f"{prm['v_out']} V reg"
+        if c.kind == K.TRANSFORMER:
+            return f"1:{prm['ratio']}"
+        if c.kind == K.RELAY_SPDT:
+            return f"Vpull={prm['v_pull']}V"
+        if c.kind == K.DC_MOTOR:
+            return f"{self.motor_rpm:.0f} RPM" if abs(self.motor_rpm) > 1.0 else f"Kv={prm['kv']}"
+        if c.kind == K.TMP36:
+            return f"{prm['temp_c']} C"
+        if c.kind == K.LDR:
+            return f"{prm['lux']} lux"
+        if c.kind == K.SERVO_MOTOR:
+            return f"{self.servo_angle:.0f} deg"
+        if c.kind == K.SPICE_SUBCKT:
+            return str(prm.get("subckt_name", "SUBCKT"))
+        if c.kind == K.KEYPAD_4X4:
+            k = prm.get("pressed_key", "NONE")
+            return f"Key: {k}" if k != "NONE" else "4x4 Keypad"
         if c.kind in (K.CD4518, K.SN7448):
             return c.kind.value[-4:]
         return ""
@@ -294,6 +416,172 @@ class ComponentItem(QGraphicsObject):
         p.drawEllipse(QPointF(14, 0), 2.5, 2.5)
         p.setBrush(Qt.NoBrush)
         _lead(p, (-14, 0), (14, 0) if self.comp.params["closed"] else (11, -13))
+
+    def _draw_pushbutton(self, p, col):
+        self._two_pin_body(p, 14)
+        p.setBrush(QBrush(col))
+        p.drawEllipse(QPointF(-14, 0), 2.5, 2.5)
+        p.drawEllipse(QPointF(14, 0), 2.5, 2.5)
+        p.setBrush(Qt.NoBrush)
+        y_bar = -2 if self.comp.params["pressed"] else -11
+        _lead(p, (-15, y_bar), (15, y_bar))
+        _lead(p, (0, y_bar), (0, y_bar - 10))
+        _lead(p, (-8, y_bar - 10), (8, y_bar - 10))
+
+    def _draw_zener(self, p, col):
+        self._draw_diode(p, col)
+        _lead(p, (8, -10), (13, -13))
+        _lead(p, (8, 10), (3, 13))
+
+    def _draw_schottky(self, p, col):
+        self._draw_diode(p, col)
+        _lead(p, (8, -10), (13, -10))
+        _lead(p, (13, -10), (13, -6))
+        _lead(p, (8, 10), (3, 10))
+        _lead(p, (3, 10), (3, 6))
+
+    def _draw_i_source(self, p, col):
+        _lead(p, (0, -40), (0, -14))
+        _lead(p, (0, 14), (0, 40))
+        p.drawEllipse(QPointF(0, 0), 14, 14)
+        _lead(p, (0, -9), (0, 9))
+        p.setBrush(QBrush(col))
+        p.drawPolygon(QPolygonF([QPointF(0, 9), QPointF(-4, 2), QPointF(4, 2)]))
+        p.setBrush(Qt.NoBrush)
+
+    def _draw_net_label(self, p, col):
+        _lead(p, (0, 0), (10, -10))
+        p.setBrush(QBrush(QColor("#eef6fb")))
+        p.drawRoundedRect(QRectF(10, -20, 44, 18), 3, 3)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QPen(QColor("#176f75")))
+        p.drawText(QRectF(12, -20, 40, 18), Qt.AlignCenter, str(self.comp.params.get("label", "NET")))
+
+    def _draw_power_rail(self, p, col):
+        _lead(p, (0, 0), (0, -12))
+        _lead(p, (-12, -12), (12, -12))
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QPen(QColor("#a01818")))
+        rail = str(self.comp.params.get("rail", "VCC"))
+        volt = str(self.comp.params.get("voltage", "5"))
+        text = f"{rail} ({volt}V)" if self.comp.params.get("drive_dc") else rail
+        p.drawText(QRectF(-34, -30, 68, 16), Qt.AlignCenter, text)
+
+    def _draw_pnp(self, p, col):
+        _lead(p, (-40, 0), (-8, 0))
+        _lead(p, (-8, -14), (-8, 14))
+        _lead(p, (-8, -7), (40, -40))
+        _lead(p, (-8, 7), (40, 40))
+        p.setBrush(QBrush(col))
+        p.drawPolygon(QPolygonF([QPointF(-6, -8), QPointF(6, -12), QPointF(1, -20)]))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(8, 0), 26, 26)
+
+    def _draw_nmos(self, p, col):
+        _lead(p, (-40, 0), (-12, 0))
+        _lead(p, (-12, -14), (-12, 14))
+        for y0 in (-12, -2, 8):
+            _lead(p, (-6, y0), (-6, y0 + 6))
+        _lead(p, (-6, -10), (40, -10))
+        _lead(p, (40, -10), (40, -40))
+        _lead(p, (-6, 10), (40, 10))
+        _lead(p, (40, 10), (40, 40))
+        _lead(p, (-6, 0), (40, 0))
+        _lead(p, (40, 0), (40, 10))
+        p.setBrush(QBrush(col))
+        p.drawPolygon(QPolygonF([QPointF(-5, 0), QPointF(5, -4), QPointF(5, 4)]))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(8, 0), 26, 26)
+
+    def _draw_pmos(self, p, col):
+        _lead(p, (-40, 0), (-12, 0))
+        _lead(p, (-12, -14), (-12, 14))
+        for y0 in (-12, -2, 8):
+            _lead(p, (-6, y0), (-6, y0 + 6))
+        _lead(p, (-6, -10), (40, -10))
+        _lead(p, (40, -10), (40, -40))
+        _lead(p, (-6, 10), (40, 10))
+        _lead(p, (40, 10), (40, 40))
+        _lead(p, (-6, 0), (40, 0))
+        _lead(p, (40, 0), (40, -10))
+        p.setBrush(QBrush(col))
+        p.drawPolygon(QPolygonF([QPointF(10, 0), QPointF(0, -4), QPointF(0, 4)]))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(8, 0), 26, 26)
+
+    def _draw_gate_box(self, p, col, label: str, inverted: bool = False):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-34, -26, 62, 52), 6, 6)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            if x < 0:
+                _lead(p, (x, y), (-34, y))
+            else:
+                if inverted:
+                    p.drawEllipse(QPointF(33, y), 5, 5)
+                    _lead(p, (38, y), (x, y))
+                else:
+                    _lead(p, (28, y), (x, y))
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-32, -24, 58, 48), Qt.AlignCenter, label)
+
+    def _draw_and2(self, p, col):
+        self._draw_gate_box(p, col, "&", False)
+
+    def _draw_or2(self, p, col):
+        self._draw_gate_box(p, col, ">=1", False)
+
+    def _draw_nand2(self, p, col):
+        self._draw_gate_box(p, col, "&", True)
+
+    def _draw_nor2(self, p, col):
+        self._draw_gate_box(p, col, ">=1", True)
+
+    def _draw_xor2(self, p, col):
+        self._draw_gate_box(p, col, "=1", False)
+
+    def _draw_not1(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawPolygon(QPolygonF([QPointF(-24, -20), QPointF(-24, 20), QPointF(22, 0)]))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(27, 0), 5, 5)
+        _lead(p, (-60, 0), (-24, 0))
+        _lead(p, (32, 0), (60, 0))
+
+    def _draw_dff(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-30, -10, 60, 20), Qt.AlignCenter, "D-FF")
+
+    def _draw_ammeter(self, p, col):
+        _lead(p, (-40, 0), (-34, 0))
+        _lead(p, (34, 0), (40, 0))
+        p.setBrush(QBrush(QColor("#e8f4fb")))
+        p.drawRoundedRect(QRectF(-34, -24, 68, 48), 4, 4)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QPen(QColor("#111")))
+        p.drawText(QRectF(-32, -22, 64, 16), Qt.AlignCenter, "DC AMPS")
+        p.setBrush(QBrush(QColor("#11191d")))
+        p.setPen(QPen(QColor("#526068"), 1))
+        p.drawRect(QRectF(-30, -4, 60, 22))
+        p.setPen(QPen(QColor("#89dceb")))
+        p.drawText(QRectF(-30, -4, 60, 22), Qt.AlignCenter, self.meter_text or "-- A")
+
+    def _draw_wattmeter(self, p, col):
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-34 if x < 0 else 34, y))
+        p.setBrush(QBrush(QColor("#f5ebfc")))
+        p.drawRoundedRect(QRectF(-34, -36, 68, 72), 4, 4)
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.setPen(QPen(QColor("#111")))
+        p.drawText(QRectF(-32, -32, 64, 16), Qt.AlignCenter, "WATTS")
+        p.setBrush(QBrush(QColor("#11191d")))
+        p.setPen(QPen(QColor("#526068"), 1))
+        p.drawRect(QRectF(-30, -12, 60, 26))
+        p.setPen(QPen(QColor("#f9e2af")))
+        p.drawText(QRectF(-30, -12, 60, 26), Qt.AlignCenter, self.meter_text or "-- W")
 
     def _draw_v_source(self, p, col):
         _lead(p, (0, -40), (0, -14))
@@ -407,6 +695,529 @@ class ComponentItem(QGraphicsObject):
         p.setFont(QFont("Consolas", 7))
         p.drawText(QRectF(-34, 30, 112, 40), Qt.AlignCenter, "OSCILLOSCOPE\nA B C D vs GND")
 
+    def _draw_logic_analyser(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-60, -156, 162, 312))
+        p.setBrush(QBrush(QColor("#0c1118")))
+        p.drawRect(QRectF(-32, -142, 122, 244))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        lane_colors = ("#f5e400", "#3aa0ff", "#ff4d6d", "#3ddc84", "#c792ea", "#ff9e64", "#73daca", "#f7768e")
+        for idx, pin in enumerate(self.comp.pins):
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-60, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(-58, y - 9, 24, 18), Qt.AlignCenter, pin.name)
+            yy = -126 + idx * 30
+            path = QPainterPath(QPointF(-26, yy + 6))
+            for k in range(8):
+                hi = ((k + idx) % 2) == 0
+                xx0, xx1 = -26 + k * 14, -26 + (k + 1) * 14
+                path.lineTo(xx0, yy - 5 if hi else yy + 6)
+                path.lineTo(xx1, yy - 5 if hi else yy + 6)
+            p.setPen(QPen(QColor(lane_colors[idx % len(lane_colors)]), 1.4))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        p.setPen(QPen(col))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-32, 108, 122, 40), Qt.AlignCenter, "LOGIC ANALYSER\nD0..D7 + BUS")
+
+    def _draw_virtual_terminal(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-56, -44, 124, 88))
+        p.setBrush(QBrush(QColor("#08120c")))
+        p.drawRect(QRectF(-28, -32, 86, 52))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-56, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(-54, y - 9, 24, 18), Qt.AlignCenter, pin.name)
+        p.setPen(QPen(QColor("#3ddc84")))
+        p.drawText(QRectF(-24, -26, 78, 40), Qt.AlignLeft | Qt.AlignVCenter, ">_ UART\n  8N1")
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-28, 22, 86, 18), Qt.AlignCenter, "TERMINAL")
+
+    def _draw_pattern_gen(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-64, -74, 124, 148))
+        p.setBrush(QBrush(QColor("#11191d")))
+        p.drawRect(QRectF(-52, -56, 74, 86))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        for idx, pin in enumerate(self.comp.pins):
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (60, y), (x, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(28, y - 9, 28, 18), Qt.AlignCenter, pin.name)
+            p.setPen(QPen(QColor("#a6e3a1")))
+            p.drawText(QRectF(-48, -50 + idx * 20, 66, 18), Qt.AlignLeft | Qt.AlignVCenter, f"{pin.name}: 0101")
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-56, 36, 108, 30), Qt.AlignCenter, "PATTERN GEN")
+
+    def _draw_signal_gen(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-76, -44, 136, 88))
+        p.setBrush(QBrush(QColor("#0a1914")))
+        p.drawRect(QRectF(-64, -32, 96, 46))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (60, y), (x, y))
+            p.setFont(QFont("Consolas", 8, QFont.Bold))
+            p.drawText(QRectF(36, y - 9, 20, 18), Qt.AlignCenter, pin.name)
+        wf = str(self.comp.params.get("waveform", "SINE"))
+        path = QPainterPath(QPointF(-56, -9))
+        for i in range(1, 33):
+            xx = -56 + 80 * i / 32.0
+            ph = 2 * math.pi * i / 16.0
+            if wf == "SQUARE":
+                yy = -21 if math.sin(ph) >= 0 else 3
+            elif wf == "TRIANGLE":
+                yy = -9 - 12 * (2 / math.pi) * math.asin(math.sin(ph))
+            elif wf == "SAWTOOTH":
+                yy = 3 - 24 * ((i % 16) / 16.0)
+            else:
+                yy = -9 - 12 * math.sin(ph)
+            path.lineTo(xx, yy)
+        p.setPen(QPen(QColor("#f5e400"), 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        p.setPen(QPen(col))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-72, 18, 128, 22), Qt.AlignCenter, f"SIG GEN ({wf})")
+
+    def _draw_counter_timer(self, p, col):
+        _lead(p, (-80, 0), (-60, 0))
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-60, -32, 136, 64), 4, 4)
+        p.setBrush(QBrush(QColor("#0c1412")))
+        p.drawRect(QRectF(-50, -10, 116, 32))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-54, -29, 124, 18), Qt.AlignCenter, "COUNTER / TIMER")
+        p.setPen(QPen(QColor("#3ddc84")))
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-48, -8, 112, 28), Qt.AlignCenter, self.meter_text or "-- Hz")
+
+    def _draw_i2c_debugger(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-58, -40, 134, 80))
+        p.setBrush(QBrush(QColor("#0b1320")))
+        p.drawRect(QRectF(-26, -28, 92, 46))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-58, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(-56, y - 9, 28, 18), Qt.AlignCenter, pin.name)
+        p.setPen(QPen(QColor("#89b4fa")))
+        p.drawText(QRectF(-22, -24, 84, 38), Qt.AlignCenter, self.meter_text or "I2C\nBUS DBG")
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-54, 20, 126, 18), Qt.AlignCenter, "I2C DEBUGGER")
+
+    def _draw_spi_debugger(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-58, -66, 134, 132))
+        p.setBrush(QBrush(QColor("#130d20")))
+        p.drawRect(QRectF(-20, -52, 86, 86))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-58, y))
+            p.setPen(QPen(QColor("#1d38c4")))
+            p.drawText(QRectF(-56, y - 9, 34, 18), Qt.AlignCenter, pin.name)
+        p.setPen(QPen(QColor("#cba6f7")))
+        p.drawText(QRectF(-16, -46, 78, 74), Qt.AlignCenter, self.meter_text or "SPI\nBUS DBG")
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-54, 38, 126, 22), Qt.AlignCenter, "SPI DEBUGGER")
+
+    def _draw_relay_spdt(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-62, -48, 124, 96), 5, 5)
+        p.setBrush(Qt.NoBrush)
+        # Coil on left
+        _lead(p, (-80, -40), (-36, -40))
+        _lead(p, (-36, -40), (-36, -24))
+        _lead(p, (-80, 40), (-36, 40))
+        _lead(p, (-36, 40), (-36, 24))
+        p.setBrush(QBrush(QColor("#fce6b4") if self.relay_energized else QColor("#eef2f6")))
+        p.drawRect(QRectF(-48, -24, 24, 48))
+        p.setBrush(Qt.NoBrush)
+        _lead(p, (-48, 16), (-24, -16))
+        # Coupling dashed line
+        p.setPen(QPen(col, 1.3, Qt.DashLine))
+        _lead(p, (-22, 0), (14, 0))
+        # Contacts on right (COM, NO top, NC bottom)
+        p.setPen(QPen(col, 2))
+        _lead(p, (80, -40), (42, -40))
+        _lead(p, (80, 40), (42, 40))
+        _lead(p, (80, 0), (16, 0))
+        p.setBrush(QBrush(col))
+        for cx, cy in ((42, -40), (42, 40), (16, 0)):
+            p.drawEllipse(QPointF(cx, cy), 3, 3)
+        # Live animated contact blade
+        p.setPen(QPen(QColor("#d93829") if self.relay_energized else col, 2.6))
+        target = (42, -36) if self.relay_energized else (42, 36)
+        _lead(p, (16, 0), target)
+        p.setFont(QFont("Consolas", 6, QFont.Bold))
+        p.setPen(QPen(col))
+        p.drawText(QPointF(44, -26), "NO")
+        p.drawText(QPointF(44, 34), "NC")
+
+    def _draw_dc_motor(self, p, col):
+        self._two_pin_body(p, 22)
+        p.setBrush(QBrush(BODY))
+        p.drawEllipse(QPointF(0, 0), 22, 22)
+        p.setBrush(Qt.NoBrush)
+        p.setFont(QFont("Consolas", 11, QFont.Bold))
+        p.drawText(QRectF(-12, -16, 24, 18), Qt.AlignCenter, "M")
+        # Live rotating rotor indicator
+        rad = math.radians(self.motor_angle)
+        rx, ry = 14 * math.cos(rad), 14 * math.sin(rad)
+        p.setPen(QPen(QColor("#d93829") if abs(self.motor_rpm) > 1.0 else col, 2.2))
+        _lead(p, (-rx * 0.4, 6 - ry * 0.4), (rx, 6 + ry))
+        p.setBrush(QBrush(QColor("#d93829") if abs(self.motor_rpm) > 1.0 else col))
+        p.drawEllipse(QPointF(rx, 6 + ry), 2.5, 2.5)
+
+    def _draw_buzzer(self, p, col):
+        self._two_pin_body(p, 16)
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-16, -12, 16, 24))
+        p.drawPolygon(QPolygonF([QPointF(0, -12), QPointF(16, -24), QPointF(16, 24), QPointF(0, 12)]))
+        p.setBrush(Qt.NoBrush)
+        if self.buzzer_active:
+            p.setPen(QPen(QColor("#d93829"), 2))
+            for r in (22, 28, 34):
+                p.drawArc(QRectF(12 - r, -r, 2 * r, 2 * r), -40 * 16, 80 * 16)
+
+    def _draw_optocoupler(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-60, -48, 120, 96))
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-60 if x < 0 else 60, y))
+        # Input LED
+        _lead(p, (-60, -40), (-34, -40))
+        _lead(p, (-34, -40), (-34, -10))
+        _lead(p, (-34, 10), (-34, 40))
+        _lead(p, (-34, 40), (-60, 40))
+        if self.led_level > 0.02:
+            p.setBrush(QBrush(QColor("#f9e2af")))
+        p.drawPolygon(QPolygonF([QPointF(-44, -10), QPointF(-24, -10), QPointF(-34, 10)]))
+        p.setBrush(Qt.NoBrush)
+        _lead(p, (-44, 10), (-24, 10))
+        # Optical arrows
+        p.setPen(QPen(ACCENT, 1.5))
+        for yy in (-6, 6):
+            _lead(p, (-16, yy), (4, yy))
+            _lead(p, (4, yy), (-1, yy - 3))
+            _lead(p, (4, yy), (-1, yy + 3))
+        # Output phototransistor
+        p.setPen(QPen(col, 2))
+        _lead(p, (16, -16), (16, 16))
+        _lead(p, (16, -8), (40, -40))
+        _lead(p, (40, -40), (60, -40))
+        _lead(p, (16, 8), (40, 40))
+        _lead(p, (40, 40), (60, 40))
+
+    def _draw_transformer(self, p, col):
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-24 if x < 0 else 24, y))
+        # Primary coils
+        p1 = QPainterPath(QPointF(-24, -40))
+        for k in range(4):
+            p1.arcTo(QRectF(-34, -40 + k * 20, 20, 20), 90, -180)
+        p.drawPath(p1)
+        # Secondary coils
+        p2 = QPainterPath(QPointF(24, -40))
+        for k in range(4):
+            p2.arcTo(QRectF(14, -40 + k * 20, 20, 20), 90, 180)
+        p.drawPath(p2)
+        # Iron core bars
+        _lead(p, (-4, -42), (-4, 42))
+        _lead(p, (4, -42), (4, 42))
+
+    def _draw_regulator_7805(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-56, -28, 112, 56))
+        p.setBrush(Qt.NoBrush)
+        _lead(p, (-80, 0), (-56, 0))
+        _lead(p, (56, 0), (80, 0))
+        _lead(p, (0, 28), (0, 60))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-52, -10, 28, 20), Qt.AlignLeft | Qt.AlignVCenter, "IN")
+        p.drawText(QRectF(20, -10, 32, 20), Qt.AlignRight | Qt.AlignVCenter, "OUT")
+        p.drawText(QRectF(-20, 8, 40, 18), Qt.AlignCenter, "GND")
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-34, -22, 68, 22), Qt.AlignCenter, "78xx")
+
+    def _draw_led_bargraph(self, p, col):
+        p.setBrush(QBrush(QColor("#1d2328")))
+        p.drawRect(QRectF(-56, -72, 108, 152))
+        p.setBrush(Qt.NoBrush)
+        _lead(p, (0, 80), (0, 100))
+        bar_colors = ("#3ddc84", "#3ddc84", "#f9e2af", "#ff4d6d")
+        for i in range(4):
+            y = (-3 + 2 * i) * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (-80, y), (-56, y))
+            lit = i < len(self.bar_levels) and self.bar_levels[i]
+            p.setBrush(QBrush(QColor(bar_colors[i]) if lit else QColor("#364149")))
+            p.setPen(QPen(QColor("#62727b"), 1))
+            p.drawRoundedRect(QRectF(-42, y - 10, 80, 20), 3, 3)
+
+    def _draw_lcd_16x2(self, p, col):
+        p.setBrush(QBrush(QColor("#2c3c2f")))
+        p.drawRoundedRect(QRectF(-92, -56, 248, 112), 6, 6)
+        p.setBrush(QBrush(QColor("#92c44d")))
+        p.setPen(QPen(QColor("#1e2b20"), 2))
+        p.drawRect(QRectF(-78, -36, 220, 72))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-92, y))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.setPen(QPen(QColor("#dce8d5")))
+            p.drawText(QRectF(-118, y - 8, 24, 16), Qt.AlignRight | Qt.AlignVCenter, pin.name)
+        line1, line2 = self.lcd_lines
+        if not line1 and not line2:
+            raw = str(self.comp.params.get("text", "PyVSM 16x2 LCD  |Ready"))
+            parts = raw.split("|", 1)
+            line1 = parts[0][:16]
+            line2 = (parts[1] if len(parts) > 1 else "")[:16]
+        p.setPen(QPen(QColor("#10240c")))
+        p.setFont(QFont("Consolas", 11, QFont.Bold))
+        p.drawText(QRectF(-70, -30, 204, 28), Qt.AlignLeft | Qt.AlignVCenter, line1[:16])
+        p.drawText(QRectF(-70, 2, 204, 28), Qt.AlignLeft | Qt.AlignVCenter, line2[:16])
+
+    def _draw_tmp36(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-44, -42, 88, 84), 6, 6)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-44 if x < 0 else 44, y))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.drawText(QRectF(-40, -36, 80, 18), Qt.AlignCenter, "TMP36")
+        p.setPen(QPen(QColor("#d93829")))
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-40, -10, 80, 24), Qt.AlignCenter, f"{self.comp.params.get('temp_c', '25')} C")
+
+    def _draw_ldr(self, p, col):
+        self._draw_resistor(p, col)
+        p.drawEllipse(QPointF(0, 0), 18, 18)
+        p.setPen(QPen(ACCENT, 1.5))
+        for dx in (-14, -6):
+            _lead(p, (dx, -26), (dx + 8, -16))
+            _lead(p, (dx + 8, -16), (dx + 3, -17))
+
+    def _draw_servo_motor(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-56, -44, 146, 88), 5, 5)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-56, y))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.drawText(QRectF(-52, y - 8, 28, 16), Qt.AlignLeft | Qt.AlignVCenter, pin.name)
+        # Servo dial & live horn
+        cx, cy = 34.0, 0.0
+        p.drawEllipse(QPointF(cx, cy), 30, 30)
+        rad = math.radians(self.servo_angle - 180.0)
+        hx, hy = cx + 24 * math.cos(rad), cy + 24 * math.sin(rad)
+        p.setPen(QPen(QColor("#d93829"), 3.2))
+        _lead(p, (cx, cy), (hx, hy))
+        p.setBrush(QBrush(QColor("#d93829")))
+        p.drawEllipse(QPointF(cx, cy), 4, 4)
+
+    def _draw_stepper_motor(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRoundedRect(QRectF(-58, -68, 144, 148), 6, 6)
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            if pin.name == "COM":
+                _lead(p, (x, y), (x, 80))
+            else:
+                _lead(p, (x, y), (-58, y))
+                p.setFont(QFont("Consolas", 6, QFont.Bold))
+                p.drawText(QRectF(-54, y - 8, 24, 16), Qt.AlignLeft | Qt.AlignVCenter, pin.name)
+        cx, cy = 22.0, 0.0
+        p.drawEllipse(QPointF(cx, cy), 38, 38)
+        rad = math.radians(self.stepper_angle)
+        rx, ry = cx + 30 * math.cos(rad), cy + 30 * math.sin(rad)
+        p.setPen(QPen(QColor("#2a62b6"), 3))
+        _lead(p, (cx, cy), (rx, ry))
+        p.setFont(QFont("Consolas", 7, QFont.Bold))
+        p.setPen(QPen(col))
+        p.drawText(QRectF(-12, 42, 68, 20), Qt.AlignCenter, "STEPPER")
+
+    _KEYPAD_KEYS = (
+        ("1", "2", "3", "A"),
+        ("4", "5", "6", "B"),
+        ("7", "8", "9", "C"),
+        ("*", "0", "#", "D"),
+    )
+
+    def _draw_keypad_4x4(self, p, col):
+        p.setBrush(QBrush(QColor("#2b333b")))
+        p.drawRoundedRect(QRectF(-92, -78, 174, 174), 6, 6)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            if pin.name.startswith("R"):
+                _lead(p, (x, y), (-92, y))
+            else:
+                _lead(p, (x, y), (x, 96))
+        active = str(self.comp.params.get("pressed_key", "NONE"))
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        for r in range(4):
+            for c in range(4):
+                k = self._KEYPAD_KEYS[r][c]
+                rect = QRectF(-80 + c * 39, -66 + r * 39, 32, 32)
+                p.setBrush(QBrush(QColor("#d93829") if k == active else QColor("#eef2f6")))
+                p.setPen(QPen(QColor("#111"), 1.2))
+                p.drawRoundedRect(rect, 4, 4)
+                p.setPen(QPen(Qt.white if k == active else QColor("#111")))
+                p.drawText(rect, Qt.AlignCenter, k)
+
+    def _draw_dip_switch_4(self, p, col):
+        p.setBrush(QBrush(QColor("#a81d1d")))
+        p.drawRoundedRect(QRectF(-56, -68, 112, 136), 4, 4)
+        for i in range(4):
+            y = (-3 + 2 * i) * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (-80, y), (-56, y))
+            _lead(p, (56, y), (80, y))
+            on = bool(self.comp.params.get(f"s{i}", False))
+            p.setBrush(QBrush(QColor("#20262b")))
+            p.setPen(QPen(Qt.white, 1))
+            p.drawRect(QRectF(-34, y - 10, 68, 20))
+            knob = QRectF(4 if on else -30, y - 8, 26, 16)
+            p.setBrush(QBrush(QColor("#3ddc84") if on else QColor("#dce4ee")))
+            p.drawRect(knob)
+            p.setPen(QPen(Qt.white))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.drawText(QRectF(-54, y - 8, 18, 16), Qt.AlignCenter, str(i + 1))
+
+    def _draw_h_bridge_l293d(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-40, -14, 80, 28), Qt.AlignCenter, "L293D\nH-BRIDGE")
+
+    def _draw_spice_subckt(self, p, col):
+        p.setBrush(QBrush(BODY))
+        p.drawRect(QRectF(-56, -48, 112, 96))
+        p.setBrush(Qt.NoBrush)
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            _lead(p, (x, y), (-56 if x < 0 else 56, y))
+            p.setFont(QFont("Consolas", 7))
+            p.drawText(QRectF(-52 if x < 0 else 18, y - 8, 34, 16),
+                       (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter, pin.name)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -16, 96, 32), Qt.AlignCenter, f".SUBCKT\n{self.comp.params.get('subckt_name', 'X')}")
+
+    def _draw_at89c51(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.drawText(QRectF(-48, -20, 96, 40), Qt.AlignCenter, "AT89C51\n8051 MCU")
+
+    def _draw_pyboard(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -20, 96, 40), Qt.AlignCenter, "PYBOARD\nMicroPython")
+
+    def _draw_stm32f407(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "STM32F407\nCortex-M4")
+
+    def _draw_msp430g2553(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "MSP430\n16-bit RISC")
+
+    def _draw_oled_128x64(self, p, col):
+        p.setBrush(QBrush(QColor("#141923")))
+        p.drawRoundedRect(QRectF(-92, -64, 248, 128), 6, 6)
+        p.setBrush(QBrush(QColor("#040914")))
+        p.setPen(QPen(QColor("#2c4a73"), 2))
+        p.drawRect(QRectF(-76, -48, 216, 96))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-92, y))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.setPen(QPen(QColor("#8ec5fc")))
+            p.drawText(QRectF(-120, y - 13, 26, 12), Qt.AlignCenter, pin.name)
+        raw = str(self.comp.params.get("banner", "PyVSM OLED|128x64 Ready"))
+        parts = raw.split("|", 1)
+        l1 = parts[0][:18]
+        l2 = (parts[1] if len(parts) > 1 else "")[:18]
+        p.setPen(QPen(QColor("#38d9ff")))
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        p.drawText(QRectF(-68, -42, 200, 26), Qt.AlignLeft | Qt.AlignVCenter, l1)
+        p.setPen(QPen(QColor("#f5e400")))
+        p.drawText(QRectF(-68, -14, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, l2)
+        # Mini waveform bar on OLED graphic strip
+        path = QPainterPath(QPointF(-64, 28))
+        for k in range(1, 32):
+            path.lineTo(-64 + k * 6, 28 - 10 * math.sin(k * 0.55))
+        p.setPen(QPen(QColor("#38d9ff"), 1.5))
+        p.drawPath(path)
+
+    def _draw_can_transceiver(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-44, -18, 88, 36), Qt.AlignCenter, "CAN 2.0/FD\nBUS XCVR")
+
+    def _draw_voltmeter(self, p, col):
+        _lead(p, (0, -40), (0, -24))
+        _lead(p, (0, 24), (0, 40))
+        p.setBrush(QBrush(QColor("#fbf6c8")))
+        p.drawRoundedRect(QRectF(-36, -24, 72, 48), 4, 4)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QPen(QColor("#111")))
+        p.drawText(QRectF(-34, -22, 68, 16), Qt.AlignCenter, "DC VOLTS")
+        p.setBrush(QBrush(QColor("#11191d")))
+        p.setPen(QPen(QColor("#526068"), 1))
+        p.drawRect(QRectF(-32, -4, 64, 22))
+        p.setPen(QPen(QColor("#3ddc84")))
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-32, -4, 64, 22), Qt.AlignCenter, self.meter_text or "-- V")
+        p.setPen(QPen(QColor("#a01818")))
+        p.drawText(QPointF(5, -26), "+")
+        p.setPen(QPen(col))
+        p.drawText(QPointF(5, 36), "-")
+
+    def _draw_logic_state(self, p, col):
+        _lead(p, (14, 0), (40, 0))
+        hi = bool(self.comp.params.get("high", False))
+        p.setBrush(QBrush(QColor("#d93829") if hi else QColor("#2a62b6")))
+        p.setPen(QPen(col, 2))
+        p.drawRoundedRect(QRectF(-26, -15, 40, 30), 4, 4)
+        p.setPen(QPen(Qt.white))
+        p.setFont(QFont("Consolas", 12, QFont.Bold))
+        p.drawText(QRectF(-26, -15, 40, 30), Qt.AlignCenter, "1" if hi else "0")
+
+    def _draw_logic_probe(self, p, col):
+        _lead(p, (-40, 0), (-14, 0))
+        lvl = self.logic_level
+        bg = QColor("#d93829") if lvl == 1 else (QColor("#2a62b6") if lvl == 0 else QColor("#7c878e"))
+        p.setBrush(QBrush(bg))
+        p.setPen(QPen(col, 2))
+        p.drawRoundedRect(QRectF(-14, -15, 40, 30), 4, 4)
+        p.setPen(QPen(Qt.white))
+        p.setFont(QFont("Consolas", 12, QFont.Bold))
+        p.drawText(QRectF(-14, -15, 40, 30), Qt.AlignCenter, "?" if lvl is None else str(lvl))
+
     def _draw_dclock(self, p, col):
         # Proteus generator terminal: a flag pointing at the net, with a square-wave mark.
         _lead(p, (14, 0), (40, 0))
@@ -514,11 +1325,37 @@ class ComponentItem(QGraphicsObject):
                 sc.circuit.set_param(self.ref, "closed", not self.comp.params["closed"], record=False)
                 ev.accept()
                 return
+            if self.comp.kind == K.PUSHBUTTON:
+                sc.circuit.set_param(self.ref, "pressed", True, record=False)
+                ev.accept()
+                return
+            if self.comp.kind == K.LOGIC_STATE:
+                sc.circuit.set_param(self.ref, "high", not self.comp.params["high"], record=False)
+                ev.accept()
+                return
             if self.comp.kind == K.POTENTIOMETER:
                 self._drag_pot = True
                 self._set_alpha_from(ev.pos())
                 ev.accept()
                 return
+            if self.comp.kind == K.KEYPAD_4X4:
+                lx, ly = ev.pos().x(), ev.pos().y()
+                col_i = int((lx + 80) // 39)
+                row_i = int((ly + 66) // 39)
+                if 0 <= row_i < 4 and 0 <= col_i < 4:
+                    k = self._KEYPAD_KEYS[row_i][col_i]
+                    cur = str(self.comp.params.get("pressed_key", "NONE"))
+                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if cur == k else k, record=False)
+                    ev.accept()
+                    return
+            if self.comp.kind == K.DIP_SWITCH_4:
+                ly = ev.pos().y()
+                idx = int(round((ly / GRID + 3) / 2))
+                if 0 <= idx < 4:
+                    key = f"s{idx}"
+                    sc.circuit.set_param(self.ref, key, not bool(self.comp.params.get(key, False)), record=False)
+                    ev.accept()
+                    return
         super().mousePressEvent(ev)
 
     def mouseMoveEvent(self, ev):
@@ -530,13 +1367,34 @@ class ComponentItem(QGraphicsObject):
 
     def mouseReleaseEvent(self, ev):
         self._drag_pot = False
+        if self._scene_ref.interactive and self.comp.kind == K.PUSHBUTTON and self.comp.params.get("pressed"):
+            self._scene_ref.circuit.set_param(self.ref, "pressed", False, record=False)
         super().mouseReleaseEvent(ev)
 
     def wheelEvent(self, ev):
+        delta = 1 if ev.delta() > 0 else -1
         if self.comp.kind == K.POTENTIOMETER:
-            step = 0.05 if ev.delta() > 0 else -0.05
-            a = min(1.0, max(0.0, round(float(self.comp.params["alpha"]) + step, 4)))
+            a = min(1.0, max(0.0, round(float(self.comp.params["alpha"]) + delta * 0.05, 4)))
             self._scene_ref.circuit.set_param(self.ref, "alpha", a, record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.TMP36:
+            cur = float(self.comp.params.get("temp_c", 25))
+            nxt = min(125.0, max(-40.0, round(cur + delta * 5.0, 1)))
+            self._scene_ref.circuit.set_param(self.ref, "temp_c", f"{nxt:g}", record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.LDR:
+            cur = float(self.comp.params.get("lux", 100))
+            nxt = min(100000.0, max(1.0, round(cur * (1.5 if delta > 0 else 1.0 / 1.5), 1)))
+            self._scene_ref.circuit.set_param(self.ref, "lux", f"{nxt:g}", record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.SERVO_MOTOR:
+            cur = float(self.comp.params.get("angle_deg", 90))
+            nxt = min(180.0, max(0.0, round(cur + delta * 10.0, 1)))
+            self.servo_angle = nxt
+            self._scene_ref.circuit.set_param(self.ref, "angle_deg", f"{nxt:g}", record=False)
             ev.accept()
             return
         super().wheelEvent(ev)

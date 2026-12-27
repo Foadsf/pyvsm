@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from ..model import LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K, parse_spice_value
+from ..model import (GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
+                     parse_spice_value)
 from .extractor import ExtractedNetlist, extract_netlist
 
 R_CLOSED, R_OPEN, R_MIN = "1m", "1G", 1e-3
 
 MODELS: dict[K, str] = {
     K.DIODE: ".model D1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p M=0.4 TT=20n BV=100 IBV=100u)",
+    K.SCHOTTKY: ".model D1N5819 D(IS=20u RS=0.1 N=1.05 CJO=110p BV=40 IBV=1m)",
     K.LED: ".model DLED D(IS=1e-18 N=1.9 RS=5 CJO=20p)",
     K.NPN: ".model Q2N2222 NPN(IS=1e-14 BF=200 VAF=100 RB=10 RC=1 CJC=8p CJE=25p TF=0.4n TR=50n)",
+    K.PNP: ".model Q2N2907 PNP(IS=1e-14 BF=200 VAF=100 RB=10 RC=1 CJC=8p CJE=25p TF=0.4n TR=50n)",
+    K.NMOS: ".model M2N7000 NMOS(LEVEL=1 VTO=2.0 KP=0.15 LAMBDA=0.01)",
+    K.PMOS: ".model MBS250 PMOS(LEVEL=1 VTO=-2.0 KP=0.10 LAMBDA=0.01)",
     K.OPAMP: (
         ".subckt OPAMP_741 inp inn out vp vn\n"
         "Rin inp inn 2Meg\n"
@@ -21,11 +26,26 @@ MODELS: dict[K, str] = {
     ),
 }
 
-_ELEMENT_PREFIX = {K.LED: "D", K.SWITCH: "R", K.POTENTIOMETER: "R", K.MCU_PLACEHOLDER: "R", K.OPAMP: "X", K.NE555: "X",
-                   K.LM741: "X", K.OSCILLOSCOPE: "R", K.DCLOCK: "V", K.CD4518: "X", K.SN7448: "X",
-                   K.SEVEN_SEG: "D"}
+_ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.PUSHBUTTON: "R",
+                   K.POTENTIOMETER: "R", K.MCU_PLACEHOLDER: "R", K.OPAMP: "X", K.NE555: "X",
+                   K.LM741: "X", K.OSCILLOSCOPE: "R", K.LOGIC_ANALYSER: "R", K.VIRTUAL_TERMINAL: "R",
+                   K.PATTERN_GEN: "V", K.SIGNAL_GEN: "V", K.COUNTER_TIMER: "R",
+                   K.I2C_DEBUGGER: "R", K.SPI_DEBUGGER: "R", K.VOLTMETER: "R", K.AMMETER: "V",
+                   K.WATTMETER: "V", K.LOGIC_STATE: "V", K.LOGIC_PROBE: "R", K.DCLOCK: "V",
+                   K.RELAY_SPDT: "S", K.DC_MOTOR: "R", K.BUZZER: "R", K.OPTOCOUPLER: "X",
+                   K.TRANSFORMER: "L", K.REGULATOR_7805: "B", K.LED_BARGRAPH: "D", K.LCD_16X2: "R",
+                   K.TMP36: "B", K.LDR: "R", K.SERVO_MOTOR: "R", K.STEPPER_MOTOR: "R",
+                   K.KEYPAD_4X4: "R", K.DIP_SWITCH_4: "R", K.H_BRIDGE_L293D: "B",
+                   K.SPICE_SUBCKT: "X", K.AT89C51: "V", K.PYBOARD: "V",
+                   K.STM32F407: "V", K.MSP430G2553: "V", K.OLED_128X64: "R", K.CAN_TRANSCEIVER: "R",
+                   K.CD4518: "X", K.SN7448: "X", K.SEVEN_SEG: "D", K.PNP: "Q", K.NMOS: "M",
+                   K.PMOS: "M", K.I_SOURCE: "I", K.NET_LABEL: "N", K.POWER_RAIL: "V", K.AND2: "X",
+                   K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X"}
 _LOGIC_PINS = {K.CD4518: ("CLK", "E", "MR", "Q0", "Q1", "Q2", "Q3"),
-               K.SN7448: ("A", "B", "C", "D", "BI/RBO", "RBI", "LT", *(f"Q{s}" for s in SEGMENTS))}
+               K.SN7448: ("A", "B", "C", "D", "BI/RBO", "RBI", "LT", *(f"Q{s}" for s in SEGMENTS)),
+               K.AND2: ("A", "B", "Y"), K.OR2: ("A", "B", "Y"), K.NAND2: ("A", "B", "Y"),
+               K.NOR2: ("A", "B", "Y"), K.XOR2: ("A", "B", "Y"), K.NOT1: ("A", "Y"),
+               K.DFF: ("D", "CLK", "RST", "Q", "QN")}
 # Oscilloscope channel input resistance: high enough to be negligible in these circuits,
 # finite so an unused channel still has a DC path to ground.
 R_SCOPE_INPUT = "1G"
@@ -53,21 +73,30 @@ class NetlistCompiler:
     def to_spice(self, circuit: CircuitGraph, extracted: ExtractedNetlist | None = None,
                  analysis_cmd: str | None = None,
                  initial_conditions: dict[str, float] | None = None,
-                 mcu_lines: dict[str, list[str]] | None = None) -> str:
+                 mcu_lines: dict[str, list[str]] | None = None,
+                 ac_source: str | None = None) -> str:
         """Build a deck. `initial_conditions` maps C/L refs to start voltage/current (IC=...).
         `analysis_cmd` (e.g. '.tran 1u 1m uic') is optional; engines add their own when it is omitted."""
         ext = extracted or self.extract(circuit)
         ic = initial_conditions or {}
         n = ext.pin_to_node
         lines = ["* PyVSM generated netlist"]
+        ac_target = ac_source
+        if ac_target == "auto":
+            ac_target = next((c.ref for c in circuit.components.values()
+                              if c.kind in (K.V_SOURCE, K.SIGNAL_GEN)), None)
         used = {c.kind for c in circuit.components.values()}
         lines += [MODELS[k] for k in MODELS if k in used]
-        if K.SEVEN_SEG in used and K.LED not in used:
-            lines.append(MODELS[K.LED])  # each segment is an LED
+        if (used & {K.SEVEN_SEG, K.LED_BARGRAPH, K.OPTOCOUPLER}) and K.LED not in used:
+            lines.append(MODELS[K.LED])  # segment / bargraph / optocoupler input LED
         if used & LOGIC_KINDS:
-            from .logic_models import CD4518_SECTION, COMMON_MODELS, SN7448
+            from .logic_models import CD4518_SECTION, COMMON_MODELS, GATE_SUBCKTS, SN7448
             lines.append(COMMON_MODELS)
             lines += [model for kind, model in ((K.CD4518, CD4518_SECTION), (K.SN7448, SN7448)) if kind in used]
+            for gk in GATE_KINDS:
+                if gk in used:
+                    lines.append(GATE_SUBCKTS[gk.value])
+        driven_rails: set[str] = set()
         from .native_models import ne555_model, lm741_model, tlc555_model
         def timer_resolver(comp):
             resolver = tlc555_model if comp.params.get("model_variant", "TLC555ng") == "TLC555ng" else ne555_model
@@ -97,9 +126,15 @@ class NetlistCompiler:
                     raise ValueError(f"{ref}: firmware MCU requires the circuit firmware runner; a static SPICE export cannot execute it")
                 lines.extend(mcu_lines[ref])
                 continue
-            if kind == K.GND:
+            if kind in (K.GND, K.NET_LABEL):
                 continue
-            if kind == K.V_SOURCE:
+            if kind == K.POWER_RAIL:
+                rail_node = node("P")
+                if p.get("drive_dc") and rail_node != "0" and rail_node not in driven_rails:
+                    driven_rails.add(rail_node)
+                    lines.append(f"Vpwr_{ref} {rail_node} 0 DC {p['voltage']}")
+                continue
+            if kind in (K.V_SOURCE, K.I_SOURCE):
                 waveform = p["waveform"]
                 tail = ""
                 if waveform == "SIN":
@@ -107,7 +142,8 @@ class NetlistCompiler:
                 elif waveform == "PULSE":
                     tail = " PULSE(" + " ".join(str(p[key]) for key in
                                                ("low", "high", "delay", "rise", "fall", "width", "period")) + ")"
-                lines.append(f"{name} {node('+')} {node('-')} DC {p['dc']}{tail}")
+                ac_tail = " AC 1" if kind == K.V_SOURCE and ac_target == ref else ""
+                lines.append(f"{name} {node('+')} {node('-')} DC {p['dc']}{ac_tail}{tail}")
             elif kind == K.RESISTOR:
                 lines.append(f"{name} {node('A')} {node('B')} {p['value']}")
             elif kind == K.CAPACITOR:
@@ -118,11 +154,19 @@ class NetlistCompiler:
                 lines.append(f"{name} {node('A')} {node('B')} {p['value']}{tail}")
             elif kind == K.DIODE:
                 lines.append(f"{name} {node('A')} {node('K')} D1N4148")
+            elif kind == K.SCHOTTKY:
+                lines.append(f"{name} {node('A')} {node('K')} D1N5819")
+            elif kind == K.ZENER:
+                mname = f"DZ_{ref}"
+                lines.append(f".model {mname} D(IS=1e-14 RS=1 N=1.0 BV={p['bv']} IBV=5m)")
+                lines.append(f"{name} {node('A')} {node('K')} {mname}")
             elif kind == K.LED:
                 lines.append(f"{name} {node('A')} {ref}_mid DLED")
                 lines.append(f"{sense_name(ref)} {ref}_mid {node('K')} 0")
             elif kind == K.SWITCH:
                 lines.append(f"{name} {node('A')} {node('B')} {R_CLOSED if p['closed'] else R_OPEN}")
+            elif kind == K.PUSHBUTTON:
+                lines.append(f"{name} {node('A')} {node('B')} {R_CLOSED if p['pressed'] else R_OPEN}")
             elif kind == K.POTENTIOMETER:
                 total = parse_spice_value(p["value"])
                 alpha = min(1.0, max(0.0, float(p["alpha"])))
@@ -130,6 +174,12 @@ class NetlistCompiler:
                 lines.append(f"R{ref}_bot {node('W')} {node('B')} {max(total * alpha, R_MIN):.9g}")
             elif kind == K.NPN:
                 lines.append(f"{name} {node('C')} {node('B')} {node('E')} Q2N2222")
+            elif kind == K.PNP:
+                lines.append(f"{name} {node('C')} {node('B')} {node('E')} Q2N2907")
+            elif kind == K.NMOS:
+                lines.append(f"{name} {node('D')} {node('G')} {node('S')} {node('S')} M2N7000")
+            elif kind == K.PMOS:
+                lines.append(f"{name} {node('D')} {node('G')} {node('S')} {node('S')} MBS250")
             elif kind == K.OPAMP:
                 lines.append(f"{name} {node('IN+')} {node('IN-')} {node('OUT')} {node('V+')} {node('V-')} OPAMP_741")
             elif kind == K.LM741:
@@ -144,15 +194,242 @@ class NetlistCompiler:
                 edge = min(1e-6, period / 1000)
                 lines.append(f"{name} {node('OUT')} 0 PULSE(0 {p['high']} {period / 2:.9g} {edge:.9g} {edge:.9g} "
                              f"{period / 2 - edge:.9g} {period:.9g})")
+            elif kind == K.PATTERN_GEN:
+                period = 1.0 / parse_spice_value(p["frequency"])
+                edge = min(1e-6, period / 50.0)
+                v_hi = parse_spice_value(p["high"])
+                raw_steps = [tok.strip() for tok in str(p["pattern"]).split(",") if tok.strip()]
+                steps = [int(tok, 16) for tok in raw_steps] if raw_steps else [0]
+                for bit in range(4):
+                    pts: list[str] = []
+                    for idx, val in enumerate(steps):
+                        lvl = v_hi if ((val >> bit) & 1) else 0.0
+                        t0 = idx * period
+                        t1 = (idx + 1) * period - edge
+                        if idx == 0:
+                            pts.append(f"0 {lvl:g}")
+                        else:
+                            pts.append(f"{t0:.9g} {lvl:g}")
+                        if t1 > t0:
+                            pts.append(f"{t1:.9g} {lvl:g}")
+                    lines.append(f"{name}_D{bit} {node(f'D{bit}')} 0 PWL({' '.join(pts)})")
             elif kind in LOGIC_KINDS:
-                lines.append(f"{name} " + " ".join(node(pin) for pin in _LOGIC_PINS[kind])
-                             + (" PYVSM_4518" if kind == K.CD4518 else " PYVSM_7448"))
+                sub = ("PYVSM_4518" if kind == K.CD4518 else
+                       ("PYVSM_7448" if kind == K.SN7448 else f"PYVSM_{kind.value}"))
+                lines.append(f"{name} " + " ".join(node(pin) for pin in _LOGIC_PINS[kind]) + f" {sub}")
             elif kind == K.SEVEN_SEG:
                 for segment in SEGMENTS:
                     lines.append(f"{name}_{segment} {node(segment)} {node('COM')} DLED")
-            elif kind == K.OSCILLOSCOPE:
+            elif kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER, K.VIRTUAL_TERMINAL,
+                          K.COUNTER_TIMER, K.I2C_DEBUGGER, K.SPI_DEBUGGER):
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 {R_SCOPE_INPUT}")
+            elif kind == K.SIGNAL_GEN:
+                wf = str(p["waveform"]).upper()
+                amp = parse_spice_value(p["amplitude"])
+                off = parse_spice_value(p["offset"])
+                freq = parse_spice_value(p["frequency"])
+                period = 1.0 / freq
+                duty = min(99.0, max(1.0, parse_spice_value(p["duty"]))) / 100.0
+                damp = parse_spice_value(p["damping"])
+                ac_tail = " AC 1" if ac_target == ref else ""
+                if wf == "SINE":
+                    tail = f" SIN({off:.9g} {amp:.9g} {freq:.9g} 0 {damp:.9g} 0)"
+                elif wf == "SQUARE":
+                    edge = min(1e-7, period / 200.0)
+                    pw = max(edge, period * duty - edge)
+                    tail = f" PULSE({off - amp:.9g} {off + amp:.9g} 0 {edge:.9g} {edge:.9g} {pw:.9g} {period:.9g})"
+                elif wf == "TRIANGLE":
+                    half = period / 2.0
+                    tail = f" PULSE({off - amp:.9g} {off + amp:.9g} 0 {half:.9g} {half:.9g} 1n {period:.9g})"
+                elif wf == "SAWTOOTH":
+                    edge = min(1e-7, period / 200.0)
+                    rise = max(edge, period - edge)
+                    tail = f" PULSE({off - amp:.9g} {off + amp:.9g} 0 {rise:.9g} {edge:.9g} 1n {period:.9g})"
+                elif wf == "EXP":
+                    tau = max(1e-9, period / 5.0)
+                    tail = f" EXP({off:.9g} {off + amp:.9g} 0 {tau:.9g} {period / 2.0:.9g} {tau:.9g})"
+                else:  # SFFM
+                    mf = parse_spice_value(p["mod_freq"])
+                    mi = parse_spice_value(p["mod_index"])
+                    tail = f" SFFM({off:.9g} {amp:.9g} {freq:.9g} {mi:.9g} {mf:.9g})"
+                lines.append(f"{name} {node('+')} {node('-')} DC {off:.9g}{ac_tail}{tail}")
+            elif kind == K.RELAY_SPDT:
+                vt = parse_spice_value(p["v_pull"])
+                vh = max(0.05, vt * 0.1)
+                lines.append(f"R{ref}_coil {node('COIL+')} {node('COIL-')} {p['r_coil']}")
+                lines.append(f".model SWNO_{ref} SW(VT={vt:.9g} VH={vh:.9g} RON=10m ROFF=1G)")
+                lines.append(f".model SWNC_{ref} SW(VT={vt:.9g} VH={vh:.9g} RON=1G ROFF=10m)")
+                lines.append(f"S{ref}_no {node('COM')} {node('NO')} {node('COIL+')} {node('COIL-')} SWNO_{ref}")
+                lines.append(f"S{ref}_nc {node('COM')} {node('NC')} {node('COIL+')} {node('COIL-')} SWNC_{ref}")
+            elif kind == K.DC_MOTOR:
+                lines.append(f"R{ref}_arm {node('+')} {ref}_mid {p['r_arm']}")
+                lines.append(f"L{ref}_arm {ref}_mid {ref}_s {p['l_arm']}")
+                lines.append(f"Vsense_mot_{ref} {ref}_s {node('-')} 0")
+            elif kind == K.BUZZER:
+                lines.append(f"R{ref}_bz {node('+')} {node('-')} {p['r_load']}")
+            elif kind == K.OPTOCOUPLER:
+                ctr = parse_spice_value(p["ctr"])
+                lines.append(f"D{ref}_led {node('A')} {ref}_k DLED")
+                lines.append(f"Vsense_ok_{ref} {ref}_k {node('K')} 0")
+                lines.append(f"B{ref}_pt {node('C')} {node('E')} I = {ctr:.9g} * max(I(Vsense_ok_{ref}), 0) * tanh(max(V({node('C')},{node('E')}), 0) / 0.2)")
+                lines.append(f"R{ref}_ce {node('C')} {node('E')} 10Meg")
+            elif kind == K.TRANSFORMER:
+                lp = parse_spice_value(p["l_pri"])
+                ratio = parse_spice_value(p["ratio"])
+                ls = lp * ratio * ratio
+                k_val = min(0.9999, max(0.01, float(p["coupling"])))
+                lines.append(f"L{ref}_p {node('P1')} {node('P2')} {lp:.9g}")
+                lines.append(f"L{ref}_s {node('S1')} {node('S2')} {ls:.9g}")
+                lines.append(f"K{ref} L{ref}_p L{ref}_s {k_val:.6g}")
+                lines.append(f"R{ref}_gnd {node('S2')} 0 1G")
+            elif kind == K.REGULATOR_7805:
+                vout = parse_spice_value(p["v_out"])
+                vdrop = parse_spice_value(p["v_drop"])
+                lines.append(f"R{ref}_q {node('IN')} {node('GND')} 2k")
+                lines.append(
+                    f"B{ref}_reg {ref}_reg_int {node('GND')} V = min({vout:.9g}, max(V({node('IN')},{node('GND')}) - {vdrop:.9g}, 0))"
+                )
+                lines.append(f"R{ref}_out {ref}_reg_int {node('OUT')} 0.05")
+            elif kind == K.LED_BARGRAPH:
+                for i in range(4):
+                    lines.append(f"{name}_{i} {node(f'IN{i}')} {node('COM')} DLED")
+            elif kind == K.LCD_16X2:
+                lines.append(f"R{ref}_rx {node('RX')} 0 {R_SCOPE_INPUT}")
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+            elif kind == K.TMP36:
+                temp_c = parse_spice_value(p["temp_c"])
+                v_out = max(0.0, 0.5 + 0.01 * temp_c)
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 100k")
+                lines.append(f"B{ref}_out {ref}_int {node('GND')} V = min(max(V({node('VCC')},{node('GND')}), 0), {v_out:.9g})")
+                lines.append(f"R{ref}_o {ref}_int {node('OUT')} 100")
+            elif kind == K.LDR:
+                lux = max(0.1, parse_spice_value(p["lux"]))
+                r_ldr = max(100.0, 100e3 / ((lux / 10.0) ** 0.7))
+                lines.append(f"{name} {node('A')} {node('B')} {r_ldr:.9g}")
+            elif kind == K.SERVO_MOTOR:
+                lines.append(f"R{ref}_pwm {node('PWM')} 0 100k")
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 50")
+            elif kind == K.STEPPER_MOTOR:
+                for coil in ("A+", "A-", "B+", "B-"):
+                    tag = coil.replace("+", "p").replace("-", "m")
+                    lines.append(f"R{ref}_{tag} {node(coil)} {ref}_{tag}_m {p['r_coil']}")
+                    lines.append(f"L{ref}_{tag} {ref}_{tag}_m {node('COM')} {p['l_coil']}")
+            elif kind == K.KEYPAD_4X4:
+                key_map = {
+                    "1": (0, 0), "2": (0, 1), "3": (0, 2), "A": (0, 3),
+                    "4": (1, 0), "5": (1, 1), "6": (1, 2), "B": (1, 3),
+                    "7": (2, 0), "8": (2, 1), "9": (2, 2), "C": (2, 3),
+                    "*": (3, 0), "0": (3, 1), "#": (3, 2), "D": (3, 3),
+                }
+                active_rc = key_map.get(str(p.get("pressed_key", "NONE")))
+                for r in range(4):
+                    lines.append(f"R{ref}_r{r} {node(f'R{r}')} 0 1G")
+                    lines.append(f"R{ref}_c{r} {node(f'C{r}')} 0 1G")
+                if active_rc is not None:
+                    rr, cc = active_rc
+                    lines.append(f"R{ref}_key {node(f'R{rr}')} {node(f'C{cc}')} 10")
+            elif kind == K.DIP_SWITCH_4:
+                for i in range(4):
+                    res = R_CLOSED if p.get(f"s{i}") else R_OPEN
+                    lines.append(f"R{ref}_{i} {node(f'A{i}')} {node(f'B{i}')} {res}")
+            elif kind == K.H_BRIDGE_L293D:
+                vt = parse_spice_value(p["v_thresh"])
+                gnd_n, vs_n, en_n = node("GND"), node("VS"), node("EN")
+                lines.append(f"R{ref}_en {en_n} {gnd_n} 100k")
+                lines.append(f"R{ref}_in1 {node('IN1')} {gnd_n} 100k")
+                lines.append(f"R{ref}_in2 {node('IN2')} {gnd_n} 100k")
+                for idx, (inp, outp) in enumerate((("IN1", "OUT1"), ("IN2", "OUT2")), 1):
+                    lines.append(
+                        f"B{ref}_o{idx} {ref}_i{idx} {gnd_n} V = 0.5*(1+tanh(20*(V({en_n},{gnd_n})-{vt:.6g})))"
+                        f"*0.5*(1+tanh(20*(V({node(inp)},{gnd_n})-{vt:.6g})))*max(V({vs_n},{gnd_n})-1.2, 0)"
+                    )
+                    lines.append(f"R{ref}_ro{idx} {ref}_i{idx} {node(outp)} 2")
+            elif kind == K.SPICE_SUBCKT:
+                from pathlib import Path
+                sub_name = str(p["subckt_name"]).strip()
+                lib_file = str(p.get("lib_file", "")).strip()
+                if lib_file and Path(lib_file).is_file():
+                    lines.append(Path(lib_file).read_text(encoding="utf-8"))
+                else:
+                    lines.append(str(p["definition"]).replace("\\n", "\n"))
+                lines.append(f"X{ref} {node('P1')} {node('P2')} {node('P3')} {node('P4')} {sub_name}")
+            elif kind == K.AT89C51:
+                from ..mcu.mcs51_core import MCS51Core
+                core = MCS51Core(clock_hz=parse_spice_value(p["clock_hz"]))
+                fw = str(p.get("firmware", "")).strip()
+                if fw:
+                    from pathlib import Path
+                    if Path(fw).is_file():
+                        core.load_hex_file(fw)
+                        core.run_cycles(200)
+                else:
+                    core.write_direct(0x90, int(parse_spice_value(p.get("p1_latch", "255"))) & 0xFF)
+                ports = core.port_outputs()
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                for pin in comp.world_pins():
+                    if pin in ("VCC", "GND"):
+                        continue
+                    lvl = "5" if ports.get(pin, 1) else "0"
+                    lines.append(f"V{ref}_{pin} {ref}_{pin}_d 0 DC {lvl}")
+                    lines.append(f"R{ref}_{pin} {node(pin)} {ref}_{pin}_d 100")
+            elif kind == K.PYBOARD:
+                v_hi = parse_spice_value(p.get("v_high", "3.3"))
+                pmask = str(p.get("pins_mask", "auto")).strip().lower()
+                if pmask and pmask != "auto":
+                    mask_val = int(parse_spice_value(pmask)) & 0x3F
+                    pin_v = {f"D{i}": (v_hi if (mask_val >> i) & 1 else 0.0) for i in range(6)}
+                else:
+                    from ..mcu.pyboard_core import PyBoardCore
+                    pb = PyBoardCore(script=str(p.get("script", "")), v_high=v_hi)
+                    pin_v = pb.step(0.0)
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                for pin in ("ADC0", "ADC1", "RX", "TX"):
+                    lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+                for i in range(6):
+                    pname = f"D{i}"
+                    lines.append(f"V{ref}_{pname} {ref}_{pname}_d 0 DC {pin_v.get(pname, 0.0):.6g}")
+                    lines.append(f"R{ref}_{pname} {node(pname)} {ref}_{pname}_d 100")
+            elif kind == K.STM32F407:
+                odr = int(parse_spice_value(p.get("pa_odr", "0"))) & 0xFFFF
+                lines.append(f"R{ref}_pwr {node('VDD')} {node('VSS')} 200")
+                for i in range(6):
+                    lvl = "3.3" if ((odr >> i) & 1) else "0"
+                    lines.append(f"V{ref}_PA{i} {ref}_PA{i}_d 0 DC {lvl}")
+                    lines.append(f"R{ref}_PA{i} {node(f'PA{i}')} {ref}_PA{i}_d 100")
+                for pin in (*(f"PB{i}" for i in range(6)), "TX", "RX"):
+                    lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind == K.MSP430G2553:
+                p1 = int(parse_spice_value(p.get("p1_out", "0"))) & 0xFF
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                for i in range(6):
+                    lvl = "3.3" if ((p1 >> i) & 1) else "0"
+                    lines.append(f"V{ref}_P1_{i} {ref}_P1_{i}_d 0 DC {lvl}")
+                    lines.append(f"R{ref}_P1_{i} {node(f'P1_{i}')} {ref}_P1_{i}_d 100")
+                for pin in (*(f"P2_{i}" for i in range(6)), "TXD", "RXD"):
+                    lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind == K.OLED_128X64:
+                lines.append(f"R{ref}_scl {node('SCL')} 0 10Meg")
+                lines.append(f"R{ref}_sda {node('SDA')} 0 10Meg")
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 250")
+            elif kind == K.CAN_TRANSCEIVER:
+                lines.append(f"R{ref}_tx {node('TXD')} 0 100k")
+                lines.append(f"R{ref}_rx {node('RXD')} 0 100k")
+                lines.append(f"R{ref}_term {node('CANH')} {node('CANL')} 120")
+                lines.append(f"R{ref}_cm {node('CANL')} 0 100k")
+            elif kind == K.VOLTMETER:
+                lines.append(f"R{ref} {node('+')} {node('-')} {R_SCOPE_INPUT}")
+            elif kind == K.AMMETER:
+                lines.append(f"Vsense_am_{ref} {node('+')} {node('-')} 0")
+            elif kind == K.WATTMETER:
+                lines.append(f"R{ref}_v {node('V+')} {node('V-')} {R_SCOPE_INPUT}")
+                lines.append(f"Vsense_wm_{ref} {node('I+')} {node('I-')} 0")
+            elif kind == K.LOGIC_STATE:
+                level = p["v_high"] if p["high"] else "0"
+                lines.append(f"V{ref}_drv {ref}_drv 0 DC {level}")
+                lines.append(f"R{ref}_out {node('OUT')} {ref}_drv 100")
+            elif kind == K.LOGIC_PROBE:
+                lines.append(f"R{ref} {node('IN')} 0 10Meg")
             elif kind == K.MCU_PLACEHOLDER:
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")  # high-Z sense load

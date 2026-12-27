@@ -11,15 +11,24 @@ Point = tuple[int, int]
 
 class ComponentKind(str, Enum):
     V_SOURCE = "V_SOURCE"
+    I_SOURCE = "I_SOURCE"
     GND = "GND"
+    NET_LABEL = "NET_LABEL"
+    POWER_RAIL = "POWER_RAIL"
     RESISTOR = "RESISTOR"
     CAPACITOR = "CAPACITOR"
     INDUCTOR = "INDUCTOR"
     DIODE = "DIODE"
+    ZENER = "ZENER"
+    SCHOTTKY = "SCHOTTKY"
     LED = "LED"
     SWITCH = "SWITCH"
+    PUSHBUTTON = "PUSHBUTTON"
     POTENTIOMETER = "POTENTIOMETER"
     NPN = "NPN"
+    PNP = "PNP"
+    NMOS = "NMOS"
+    PMOS = "PMOS"
     OPAMP = "OPAMP"
     NE555 = "NE555"
     LM741 = "LM741"
@@ -29,15 +38,60 @@ class ComponentKind(str, Enum):
     PIC18F452 = "PIC18F452"
     PIC16F84A = "PIC16F84A"
     OSCILLOSCOPE = "OSCILLOSCOPE"
+    LOGIC_ANALYSER = "LOGIC_ANALYSER"
+    VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
+    PATTERN_GEN = "PATTERN_GEN"
+    SIGNAL_GEN = "SIGNAL_GEN"
+    COUNTER_TIMER = "COUNTER_TIMER"
+    I2C_DEBUGGER = "I2C_DEBUGGER"
+    SPI_DEBUGGER = "SPI_DEBUGGER"
+    VOLTMETER = "VOLTMETER"
+    AMMETER = "AMMETER"
+    WATTMETER = "WATTMETER"
+    LOGIC_STATE = "LOGIC_STATE"
+    LOGIC_PROBE = "LOGIC_PROBE"
     DCLOCK = "DCLOCK"
+    RELAY_SPDT = "RELAY_SPDT"
+    DC_MOTOR = "DC_MOTOR"
+    BUZZER = "BUZZER"
+    OPTOCOUPLER = "OPTOCOUPLER"
+    TRANSFORMER = "TRANSFORMER"
+    REGULATOR_7805 = "REGULATOR_7805"
+    LED_BARGRAPH = "LED_BARGRAPH"
+    LCD_16X2 = "LCD_16X2"
+    TMP36 = "TMP36"
+    LDR = "LDR"
+    SERVO_MOTOR = "SERVO_MOTOR"
+    STEPPER_MOTOR = "STEPPER_MOTOR"
+    KEYPAD_4X4 = "KEYPAD_4X4"
+    DIP_SWITCH_4 = "DIP_SWITCH_4"
+    H_BRIDGE_L293D = "H_BRIDGE_L293D"
+    SPICE_SUBCKT = "SPICE_SUBCKT"
+    AT89C51 = "AT89C51"
+    PYBOARD = "PYBOARD"
+    STM32F407 = "STM32F407"
+    MSP430G2553 = "MSP430G2553"
+    OLED_128X64 = "OLED_128X64"
+    CAN_TRANSCEIVER = "CAN_TRANSCEIVER"
+    AND2 = "AND2"
+    OR2 = "OR2"
+    NAND2 = "NAND2"
+    NOR2 = "NOR2"
+    XOR2 = "XOR2"
+    NOT1 = "NOT1"
+    DFF = "DFF"
     CD4518 = "CD4518"
     SN7448 = "SN7448"
     SEVEN_SEG = "SEVEN_SEG"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
-LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448))
+GATE_KINDS = frozenset((ComponentKind.AND2, ComponentKind.OR2, ComponentKind.NAND2,
+                        ComponentKind.NOR2, ComponentKind.XOR2, ComponentKind.NOT1,
+                        ComponentKind.DFF))
+LOGIC_KINDS = frozenset((ComponentKind.CD4518, ComponentKind.SN7448)) | GATE_KINDS
 SEGMENTS = "ABCDEFG"
+LOGIC_ANALYSER_CHANNELS = tuple(f"D{i}" for i in range(8))
 
 
 MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
@@ -70,6 +124,8 @@ class ComponentInstance:
     grid_pos: Point
     rotation_deg: int = 0
     params: dict[str, Any] = field(default_factory=dict)
+    mirror_x: bool = False
+    mirror_y: bool = False
 
     @property
     def pins(self) -> tuple[Pin, ...]:
@@ -80,7 +136,9 @@ class ComponentInstance:
     def pin_world(self, pin_name: str) -> Point:
         for pin in self.pins:
             if pin.name == pin_name:
-                dx, dy = rotate_point(pin.rel, self.rotation_deg)
+                rx = -pin.rel[0] if self.mirror_x else pin.rel[0]
+                ry = -pin.rel[1] if self.mirror_y else pin.rel[1]
+                dx, dy = rotate_point((rx, ry), self.rotation_deg)
                 return (self.grid_pos[0] + dx, self.grid_pos[1] + dy)
         raise KeyError(f"{self.ref} has no pin {pin_name!r}")
 
@@ -88,13 +146,18 @@ class ComponentInstance:
         return {p.name: self.pin_world(p.name) for p in self.pins}
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ref": self.ref,
             "kind": self.kind.value,
             "grid_pos": list(self.grid_pos),
             "rotation_deg": self.rotation_deg,
             "params": dict(self.params),
         }
+        if self.mirror_x:
+            out["mirror_x"] = True
+        if self.mirror_y:
+            out["mirror_y"] = True
+        return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "ComponentInstance":
@@ -105,6 +168,8 @@ class ComponentInstance:
             grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
             rotation_deg=int(d.get("rotation_deg", 0)),
             params=dict(d.get("params", {})),
+            mirror_x=bool(d.get("mirror_x", False)),
+            mirror_y=bool(d.get("mirror_y", False)),
         )
 
 
@@ -140,3 +205,31 @@ class VoltageProbe:
     def from_dict(d: dict[str, Any]) -> "VoltageProbe":
         reference = tuple(map(int, d["reference"])) if d.get("reference") is not None else None
         return VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference)
+
+
+@dataclass
+class TextNote:
+    note_id: str
+    text: str
+    grid_pos: Point
+    font_size: int = 10
+    color: str = "#243b9b"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "note_id": self.note_id,
+            "text": self.text,
+            "grid_pos": list(self.grid_pos),
+            "font_size": self.font_size,
+            "color": self.color,
+        }
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "TextNote":
+        return TextNote(
+            d["note_id"],
+            str(d.get("text", "")),
+            (int(d["grid_pos"][0]), int(d["grid_pos"][1])),
+            int(d.get("font_size", 10)),
+            str(d.get("color", "#243b9b")),
+        )

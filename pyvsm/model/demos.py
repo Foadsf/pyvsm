@@ -91,11 +91,117 @@ def opamp_amplifier() -> CircuitGraph:
     return _finish(c)
 
 
+def siggen_filter_bench() -> CircuitGraph:
+    """Signal Generator (1 kHz) -> RC low-pass filter -> Oscilloscope + Counter/Timer."""
+    c = CircuitGraph()
+    c.add_component(K.SIGNAL_GEN, (6, 8), params={"waveform": "SINE", "amplitude": "5", "frequency": "1k"})
+    c.add_component(K.RESISTOR, (16, 7), params={"value": "1k"})
+    c.add_component(K.CAPACITOR, (22, 11), 90, {"value": "100n"})
+    c.add_component(K.OSCILLOSCOPE, (32, 10))
+    c.add_component(K.COUNTER_TIMER, (32, 20), params={"threshold": "0"})
+    c.add_component(K.GND, (10, 15))
+    c.add_component(K.GND, (22, 15))
+    # SG1.+ at (10, 7), SG1.- at (10, 9); R1.A at (14, 7), R1.B at (18, 7)
+    # C1.A at (22, 9), C1.B at (22, 13); OSC1.A at (28, 7), OSC1.B at (28, 9); CT1.IN at (28, 20)
+    c.add_wire_path([(10, 7), (14, 7)])
+    c.add_wire_path([(10, 9), (10, 15)])
+    c.add_wire_path([(12, 7), (12, 4), (26, 4), (26, 7), (28, 7)])  # Scope A = input
+    c.add_wire_path([(18, 7), (22, 7), (22, 9)])
+    c.add_wire_path([(22, 9), (28, 9)])                             # Scope B = filtered output
+    c.add_wire_path([(24, 9), (24, 20), (28, 20)])                  # Counter/Timer = output
+    c.add_wire_path([(22, 13), (22, 15)])
+    c.add_probe((12, 7), "VIN")
+    c.add_probe((24, 9), "VOUT")
+    c.set_simulation(duration_s=0.005, max_step_s=2e-5)
+    return _finish(c)
+
+
+def electromechanical_bench() -> CircuitGraph:
+    """12 V -> 7805 Regulator -> Switch -> SPDT Relay -> DC Motor + Buzzer + Voltmeter."""
+    c = CircuitGraph()
+    c.add_component(K.V_SOURCE, (4, 10), params={"dc": "12"})
+    c.add_component(K.REGULATOR_7805, (14, 8), params={"v_out": "5.0"})
+    c.add_component(K.SWITCH, (24, 8), params={"closed": True})
+    c.add_component(K.RELAY_SPDT, (34, 10), params={"r_coil": "100", "v_pull": "3.5"})
+    c.add_component(K.DC_MOTOR, (46, 8), params={"r_arm": "10", "kv": "300"})
+    c.add_component(K.BUZZER, (46, 12), params={"r_load": "32", "v_thresh": "1.5"})
+    c.add_component(K.VOLTMETER, (20, 14))
+    c.add_component(K.GND, (4, 16))
+    c.add_component(K.GND, (14, 16))
+    c.add_component(K.GND, (30, 16))
+    c.add_component(K.GND, (48, 16))
+    # V1.+ (4,8), V1.- (4,12); VR1.IN (10,8), VR1.GND (14,11), VR1.OUT (18,8)
+    # SW1.A (22,8), SW1.B (26,8); RL1.COIL+ (30,8), RL1.COIL- (30,12), RL1.COM (38,10), RL1.NO (38,8), RL1.NC (38,12)
+    # MOT1.+ (44,8), MOT1.- (48,8); BZ1.+ (44,12), BZ1.- (48,12); VM1.+ (20,12), VM1.- (20,16)
+    c.add_wire_path([(4, 8), (10, 8)])
+    c.add_wire_path([(4, 12), (4, 16)])
+    c.add_wire_path([(14, 11), (14, 16)])
+    c.add_wire_path([(18, 8), (22, 8)])
+    c.add_wire_path([(20, 8), (20, 12)])
+    c.add_wire_path([(20, 16), (14, 16)])
+    c.add_wire_path([(26, 8), (30, 8)])
+    c.add_wire_path([(30, 12), (30, 16)])
+    c.add_wire_path([(18, 8), (18, 4), (40, 4), (40, 10), (38, 10)])  # 5 V to relay COM
+    c.add_wire_path([(38, 8), (44, 8)])                               # relay NO to motor+
+    c.add_wire_path([(38, 12), (44, 12)])                             # relay NC to buzzer+
+    c.add_wire_path([(48, 8), (48, 16)])                              # motor- & buzzer- to GND
+    c.add_probe((20, 8), "V5")
+    c.add_probe((42, 8), "VMOT")
+    return _finish(c)
+
+
+def mechatronics_bench() -> CircuitGraph:
+    """Interactive Mechatronics Bench: L293D H-Bridge + DC Motor + TMP36 Sensor + DIP Switch + Title Block."""
+    c = CircuitGraph()
+    c.set_sheet_info(title="Mechatronics H-Bridge & Sensor Bench", author="PyVSM", revision="Rev 1.0", size="A4")
+    c.add_component(K.V_SOURCE, (4, 10), params={"dc": "12"})
+    c.add_component(K.POWER_RAIL, (12, 4), params={"rail": "VCC5", "voltage": "5", "drive_dc": True})
+    c.add_component(K.LOGIC_STATE, (10, 7), params={"high": True, "v_high": "5"})
+    c.add_component(K.LOGIC_STATE, (10, 9), params={"high": False, "v_high": "5"})
+    c.add_component(K.LOGIC_STATE, (10, 11), params={"high": True, "v_high": "5"})
+    c.add_component(K.H_BRIDGE_L293D, (20, 10))
+    c.add_component(K.DC_MOTOR, (30, 10), params={"r_arm": "10", "kv": "300"})
+    c.add_component(K.TMP36, (16, 20), params={"temp_c": "35"})
+    c.add_component(K.VOLTMETER, (26, 20))
+    c.add_component(K.GND, (4, 16))
+    c.add_component(K.GND, (16, 16))
+    c.add_component(K.GND, (13, 24))
+    c.add_component(K.GND, (26, 24))
+    # HB1 pins: IN1(16,7), IN2(16,9), EN(16,11), GND(16,13), VS(24,7), OUT1(24,9), OUT2(24,11)
+    # MOT1: +(28,10), -(32,10) -> rotate 90? No, keep horizontal: (28,10) and (32,10)
+    # Actually let's place MOT1 at (30,10) rotated 90 so + is (30,8), - is (30,12)
+    c.rotate_component("MOT1", 90)
+    c.add_wire_path([(4, 8), (4, 3), (24, 3), (24, 7)])     # 12 V to VS
+    c.add_wire_path([(4, 12), (4, 16)])
+    c.add_wire_path([(12, 7), (16, 7)])                      # IN1
+    c.add_wire_path([(12, 9), (16, 9)])                      # IN2
+    c.add_wire_path([(12, 11), (16, 11)])                    # EN
+    c.add_wire_path([(16, 13), (16, 16)])                    # HB GND
+    c.add_wire_path([(24, 9), (28, 9), (28, 8), (30, 8)])    # OUT1 -> MOT+
+    c.add_wire_path([(24, 11), (28, 11), (28, 12), (30, 12)])  # OUT2 -> MOT-
+    # TMP36 at (16,20): VCC(13,18), OUT(19,20), GND(13,22); VM1 at (26,20): +(26,18), -(26,22)
+    c.add_wire_path([(12, 4), (12, 5), (7, 5), (7, 18), (13, 18)])
+    c.add_wire_path([(13, 22), (13, 24)])
+    c.add_wire_path([(19, 20), (22, 20), (22, 18), (26, 18)])
+    c.add_wire_path([(26, 22), (26, 24)])
+    c.add_probe((26, 9), "VOUT1")
+    c.add_probe((22, 20), "VTEMP")
+    c.add_note("L293D H-Bridge Motor Driver + TMP36 Sensor (click Logic States live!)", (4, 1))
+    return _finish(c)
+
+
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "Voltage Divider": voltage_divider,
     "RC Filter + Switch": rc_switch,
     "Potentiometer + LED Dimmer": pot_led,
     "Op-Amp Amplifier": opamp_amplifier,
+    "Electromechanical Bench (7805 + Relay + Motor)": electromechanical_bench,
+    "Mechatronics Bench (L293D H-Bridge + Motor + TMP36)": mechatronics_bench,
 }
 
-__all__ = ["DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier", "Point"]
+INSTRUMENT_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
+    "Signal Gen + RC Filter + Scope & Counter": siggen_filter_bench,
+}
+
+__all__ = ["DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+           "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "Point"]

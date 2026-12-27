@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QGraphicsView
+from PySide6.QtWidgets import QGraphicsView, QRubberBand
 
 from .graphics_items import ComponentItem
 from ..model.types import ComponentKind
@@ -25,6 +25,9 @@ class CircuitView(QGraphicsView):
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self._panning = False
         self._pan_last = QPoint()
+        self._zoom_area_mode = False
+        self._zoom_origin = QPoint()
+        self._zoom_band = QRubberBand(QRubberBand.Rectangle, self.viewport())
         self.centerOn(240, 160)
         self.horizontalScrollBar().valueChanged.connect(self.viewport_changed)
         self.verticalScrollBar().valueChanged.connect(self.viewport_changed)
@@ -59,6 +62,10 @@ class CircuitView(QGraphicsView):
     def center_on_cursor(self) -> None:
         self.centerOn(self.mapToScene(self.mapFromGlobal(self.cursor().pos())))
 
+    def begin_zoom_area(self) -> None:
+        self._zoom_area_mode = True
+        self.setCursor(Qt.CrossCursor)
+
     def wheelEvent(self, ev) -> None:
         item = self.itemAt(ev.position().toPoint())
         if isinstance(item, ComponentItem) and item.comp.kind == ComponentKind.POTENTIOMETER:
@@ -67,6 +74,12 @@ class CircuitView(QGraphicsView):
         self.zoom(self.ZOOM_STEP if ev.angleDelta().y() > 0 else 1 / self.ZOOM_STEP)
 
     def mousePressEvent(self, ev) -> None:
+        if self._zoom_area_mode and ev.button() == Qt.LeftButton:
+            self._zoom_origin = ev.position().toPoint()
+            self._zoom_band.setGeometry(QRect(self._zoom_origin, QSize()))
+            self._zoom_band.show()
+            ev.accept()
+            return
         if ev.button() == Qt.MiddleButton:
             self._panning = True
             self._pan_last = ev.position().toPoint()
@@ -77,6 +90,10 @@ class CircuitView(QGraphicsView):
 
     def mouseMoveEvent(self, ev) -> None:
         self.cursor_moved.emit(self.mapToScene(ev.position().toPoint()))
+        if self._zoom_area_mode and self._zoom_band.isVisible():
+            self._zoom_band.setGeometry(QRect(self._zoom_origin, ev.position().toPoint()).normalized())
+            ev.accept()
+            return
         if self._panning:
             pos = ev.position().toPoint()
             delta = pos - self._pan_last
@@ -88,6 +105,17 @@ class CircuitView(QGraphicsView):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev) -> None:
+        if self._zoom_area_mode and ev.button() == Qt.LeftButton and self._zoom_band.isVisible():
+            rect = self._zoom_band.geometry()
+            self._zoom_band.hide()
+            self._zoom_area_mode = False
+            self.setCursor(Qt.ArrowCursor)
+            if rect.width() > 8 and rect.height() > 8:
+                scene_rect = self.mapToScene(rect).boundingRect()
+                self.fitInView(scene_rect, Qt.KeepAspectRatio)
+                self.viewport_changed.emit()
+            ev.accept()
+            return
         if ev.button() == Qt.MiddleButton and self._panning:
             self._panning = False
             self.setCursor(Qt.ArrowCursor)

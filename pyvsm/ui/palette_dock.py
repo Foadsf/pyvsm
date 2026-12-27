@@ -43,7 +43,7 @@ class PaletteDock(QDockWidget):
         self.list.itemClicked.connect(lambda it: self.kind_selected.emit(it.data(Qt.UserRole)))
         hint = QLabel("Select a device, then click to place.\nClick a pin to wire. Esc returns to select.\nR: rotate   Del: delete   Middle-drag: pan")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#4c5961; padding:6px; font-size:9pt;")
+        hint.setStyleSheet("padding:6px; font-size:9pt;")
         self.count = QLabel("")
         box = QWidget()
         lay = QVBoxLayout(box)
