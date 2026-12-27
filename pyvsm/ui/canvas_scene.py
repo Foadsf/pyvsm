@@ -45,6 +45,7 @@ class CircuitScene(QGraphicsScene):
         self._flow_arrows: list = []
         self._note_items: dict[str, object] = {}
         self._title_block_items: list = []
+        self._highlighted_node: str | None = None
         self._last_ext = None
         self._clipboard: dict | None = None
         self.show_grid = True
@@ -64,6 +65,31 @@ class CircuitScene(QGraphicsScene):
     def set_show_title_block(self, on: bool) -> None:
         self.show_title_block = bool(on)
         self._rebuild_title_block()
+
+    def highlight_net_for_wire(self, wire_id: str | None) -> str:
+        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary."""
+        from ..netlist import extract_netlist
+        ext = self._results["ext"] if self._results else extract_netlist(self.circuit)
+        node = ext.wire_to_node.get(wire_id) if wire_id else None
+        self._highlighted_node = node
+        highlight_col = QColor("#ffbe0b")
+        for wid, item in self._wires.items():
+            if node and ext.wire_to_node.get(wid) == node:
+                item.set_color(highlight_col)
+            elif self._results:
+                volts = self._results["v"]
+                vmax = max([abs(v) for v in volts.values() if math.isfinite(v)] + [1.0])
+                wn = ext.wire_to_node.get(wid)
+                item.set_color(voltage_color(volts[wn], vmax) if wn in volts else None)
+            else:
+                item.set_color(None)
+        if not node:
+            return ""
+        pins = sorted(k for k, n in ext.pin_to_node.items() if n == node)
+        v_txt = ""
+        if self._results and node in self._results["v"]:
+            v_txt = f" | {format_si(self._results['v'][node], 'V')}"
+        return f"Net {node} ({len(pins)} pins: {', '.join(pins[:6])}){v_txt}"
 
     def set_theme_colors(self, canvas_bg: str, grid_color: str) -> None:
         self._grid_color = QColor(grid_color)

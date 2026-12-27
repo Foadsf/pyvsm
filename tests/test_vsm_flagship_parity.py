@@ -242,7 +242,8 @@ def test_mainwindow_wave3_console_library_shortcuts_notes_math(qapp, tmp_path):
 
         # 5. Library Manager & Keyboard Shortcuts dialogs populate cleanly
         lib_dlg = LibraryManagerDialog(win)
-        assert lib_dlg.table.rowCount() == len(SPECS) == 69
+        assert lib_dlg.table.rowCount() == len(SPECS) == 73
+        assert lib_dlg.tabs.count() == 3
         sc_dlg = KeyboardShortcutsDialog(win.actions(), win)
         assert sc_dlg.table.rowCount() >= 25
 
@@ -250,5 +251,32 @@ def test_mainwindow_wave3_console_library_shortcuts_notes_math(qapp, tmp_path):
         proj = tmp_path / "recent_demo.json"
         win.save_project(proj)
         assert str(proj.resolve()) in win._recent_files
+
+        # 7. Multi-sheet tabs: add second sheet, place STM32 + OLED + CAN, switch back and forth
+        idx2 = win.add_sheet("SUBSHEET_MCU")
+        assert win.sheet_tabs.count() == 2 and idx2 == 1
+        assert len(win.circuit.components) == 0
+        win.circuit.add_component(K.STM32F407, (10, 10), params={"pa_odr": "5"})
+        win.circuit.add_component(K.OLED_128X64, (28, 10))
+        win.circuit.add_component(K.CAN_TRANSCEIVER, (10, 26))
+        win.circuit.add_component(K.MSP430G2553, (28, 26))
+        win.circuit.add_component(K.GND, (4, 10))
+        assert len(win.circuit.components) == 5
+        win.sheet_tabs.setCurrentIndex(0)
+        assert len(win.circuit.components) >= 3
+
+        # 8. Click-to-highlight whole electrical net
+        first_wire = next(iter(win.circuit.wires))
+        net_info = win.scene.highlight_net_for_wire(first_wire)
+        assert net_info.startswith("Net ")
+
+        # 9. CAN / LIN Bus Analyzer dock TX, fault injection, and Vector ASC export
+        win.can_analyzer.id_edit.setText("0x245")
+        win.can_analyzer.data_edit.setText("11 22 33 44")
+        row = win.can_analyzer.send_from_inputs()
+        assert row is not None and row.arb_id == 0x245 and row.data == b"\x11\x22\x33\x44"
+        win.can_analyzer.inject_error()
+        asc = win.can_analyzer.export_asc(tmp_path / "bus.asc")
+        assert asc.exists() and "245" in asc.read_text(encoding="utf-8")
     finally:
         win.close()

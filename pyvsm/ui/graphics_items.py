@@ -193,6 +193,12 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-86, -158, 172, 316)
         elif comp.kind == K.PYBOARD:
             self._rect = QRectF(-86, -118, 172, 236)
+        elif comp.kind in (K.STM32F407, K.MSP430G2553):
+            self._rect = QRectF(-86, -158, 172, 316)
+        elif comp.kind == K.OLED_128X64:
+            self._rect = QRectF(-126, -74, 290, 148)
+        elif comp.kind == K.CAN_TRANSCEIVER:
+            self._rect = QRectF(-86, -56, 172, 112)
         elif comp.kind == K.VOLTMETER:
             self._rect = QRectF(-44, -44, 88, 88)
         elif comp.kind == K.AMMETER:
@@ -1127,6 +1133,50 @@ class ComponentItem(QGraphicsObject):
         self._draw_logic_box(p, col)
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.drawText(QRectF(-48, -20, 96, 40), Qt.AlignCenter, "PYBOARD\nMicroPython")
+
+    def _draw_stm32f407(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "STM32F407\nCortex-M4")
+
+    def _draw_msp430g2553(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "MSP430\n16-bit RISC")
+
+    def _draw_oled_128x64(self, p, col):
+        p.setBrush(QBrush(QColor("#141923")))
+        p.drawRoundedRect(QRectF(-92, -64, 248, 128), 6, 6)
+        p.setBrush(QBrush(QColor("#040914")))
+        p.setPen(QPen(QColor("#2c4a73"), 2))
+        p.drawRect(QRectF(-76, -48, 216, 96))
+        for pin in self.comp.pins:
+            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
+            p.setPen(QPen(col, 2))
+            _lead(p, (x, y), (-92, y))
+            p.setFont(QFont("Consolas", 6, QFont.Bold))
+            p.setPen(QPen(QColor("#8ec5fc")))
+            p.drawText(QRectF(-118, y - 8, 24, 16), Qt.AlignRight | Qt.AlignVCenter, pin.name)
+        raw = str(self.comp.params.get("banner", "PyVSM OLED|128x64 Ready"))
+        parts = raw.split("|", 1)
+        l1 = parts[0][:18]
+        l2 = (parts[1] if len(parts) > 1 else "")[:18]
+        p.setPen(QPen(QColor("#38d9ff")))
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        p.drawText(QRectF(-68, -42, 200, 26), Qt.AlignLeft | Qt.AlignVCenter, l1)
+        p.setPen(QPen(QColor("#f5e400")))
+        p.drawText(QRectF(-68, -14, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, l2)
+        # Mini waveform bar on OLED graphic strip
+        path = QPainterPath(QPointF(-64, 28))
+        for k in range(1, 32):
+            path.lineTo(-64 + k * 6, 28 - 10 * math.sin(k * 0.55))
+        p.setPen(QPen(QColor("#38d9ff"), 1.5))
+        p.drawPath(path)
+
+    def _draw_can_transceiver(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-44, -18, 88, 36), Qt.AlignCenter, "CAN 2.0/FD\nBUS XCVR")
 
     def _draw_voltmeter(self, p, col):
         _lead(p, (0, -40), (0, -24))

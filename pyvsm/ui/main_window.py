@@ -9,8 +9,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, QTimer, Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox, QSlider,
-                               QToolBar, QStyle, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+                               QMainWindow, QMessageBox, QPushButton, QSlider, QStyle, QTabBar,
+                               QToolBar, QVBoxLayout, QWidget)
 
 from .. import __version__
 from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
@@ -20,13 +21,14 @@ from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, Component
 from ..model.demos import DEMOS, INSTRUMENT_DEMOS
 from ..model.kicad_import import load_kicad_schematic
 from ..netlist import NetlistCompiler
+from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
 from .canvas_view import CircuitView
 from .counter_dock import CounterTimerDock
 from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, KeyboardShortcutsDialog,
                       LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
-                      ParametricSweepDialog, PickDeviceDialog, SheetInfoDialog, SimulationLogDialog,
-                      TemperatureSweepDialog)
+                      ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog, SheetInfoDialog,
+                      SimulationLogDialog, TemperatureSweepDialog)
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
 from .inspector_dock import PropertyInspectorDock
@@ -82,9 +84,24 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(sheet)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self._sheets: list[tuple[str, dict]] = [("ROOT SHEET 1", self.circuit.to_dict())]
+        self._active_sheet_idx = 0
+        sheet_bar = QHBoxLayout()
+        sheet_bar.setContentsMargins(2, 2, 4, 2)
+        sheet_bar.setSpacing(4)
+        self.sheet_tabs = QTabBar()
+        self.sheet_tabs.setObjectName("sheetTabs")
+        self.sheet_tabs.addTab("ROOT SHEET 1")
+        self.sheet_tabs.currentChanged.connect(self._switch_sheet)
+        self.add_sheet_btn = QPushButton("+ Sheet")
+        self.add_sheet_btn.setObjectName("addSheetBtn")
+        self.add_sheet_btn.clicked.connect(lambda: self.add_sheet())
         self.sheet_header = QLabel("ROOT SHEET 1    /    Voltage Divider")
         self.sheet_header.setObjectName("SheetHeader")
-        layout.addWidget(self.sheet_header)
+        sheet_bar.addWidget(self.sheet_tabs)
+        sheet_bar.addWidget(self.add_sheet_btn)
+        sheet_bar.addWidget(self.sheet_header, 1)
+        layout.addLayout(sheet_bar)
         layout.addWidget(self.view)
         self.setCentralWidget(sheet)
         self.palette = PaletteDock(self, self.view)
@@ -97,6 +114,7 @@ class MainWindow(QMainWindow):
         self.siggen = SignalGeneratorDock(self)
         self.counter = CounterTimerDock(self)
         self.protocol_debugger = ProtocolDebuggerDock(self)
+        self.can_analyzer = CanAnalyzerDock(self)
         self.script_console = ScriptingConsoleDock(self)
         self.script_console.set_namespace_provider(self._script_namespace)
         self.current_theme = "Modern Light"
@@ -111,11 +129,13 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.terminal)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.counter)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.protocol_debugger)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.can_analyzer)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.script_console)
         self.tabifyDockWidget(self.graph, self.logic_analyser)
         self.tabifyDockWidget(self.graph, self.terminal)
         self.tabifyDockWidget(self.graph, self.counter)
         self.tabifyDockWidget(self.graph, self.protocol_debugger)
+        self.tabifyDockWidget(self.graph, self.can_analyzer)
         self.tabifyDockWidget(self.graph, self.script_console)
         self.tabifyDockWidget(self.scope, self.inspector)
         self.tabifyDockWidget(self.scope, self.siggen)
@@ -129,6 +149,7 @@ class MainWindow(QMainWindow):
         self.terminal.hide()
         self.counter.hide()
         self.protocol_debugger.hide()
+        self.can_analyzer.hide()
         self.script_console.hide()
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.graph.ac_sweep_requested.connect(self.run_ac_sweep_dialog)
@@ -200,6 +221,7 @@ class MainWindow(QMainWindow):
         self.act_duplicate = self._act("Duplicate", self.scene.duplicate_selection, "Ctrl+D")
         self.act_pick_device = self._act("Pick Devices...", self.open_pick_device_dialog, "Ctrl+P")
         self.act_lib_manager = self._act("Device Library Manager...", self.show_library_manager, "Ctrl+Shift+L")
+        self.act_plugin_manager = self._act("Plugin Manager (SDK)...", self.show_plugin_manager)
         self.act_add_note = self._act("Add Text Note...", self.add_text_note_dialog)
         self.act_sheet_info = self._act("Sheet Title Block Properties...", self.edit_sheet_info_dialog)
         self.act_shortcuts = self._act("Keyboard Shortcuts...", self.show_shortcuts_dialog)
@@ -259,7 +281,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         for a in (self.act_undo, self.act_redo, None, self.act_copy, self.act_paste, self.act_duplicate, None,
                   self.act_rotate, self.act_mirror_x, self.act_mirror_y, self.act_delete, None,
-                  self.act_pick_device, self.act_lib_manager, self.act_bom, None,
+                  self.act_pick_device, self.act_lib_manager, self.act_plugin_manager, self.act_bom, None,
                   self.act_add_note, self.act_sheet_info, self.act_shortcuts):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
@@ -284,6 +306,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.counter.toggleViewAction())
         m.addAction(self.logic_analyser.toggleViewAction())
         m.addAction(self.protocol_debugger.toggleViewAction())
+        m.addAction(self.can_analyzer.toggleViewAction())
         m.addAction(self.terminal.toggleViewAction())
         m.addAction(self.debugger.toggleViewAction())
         m.addAction(self.script_console.toggleViewAction())
@@ -552,8 +575,45 @@ class MainWindow(QMainWindow):
 
     def show_library_manager(self) -> None:
         dlg = LibraryManagerDialog(self)
+        dlg.insert_spice_model.connect(self._insert_spice_subckt_from_library)
         if not self.suppress_dialogs:
             dlg.exec()
+
+    def _insert_spice_subckt_from_library(self, model_name: str, spice_text: str) -> None:
+        pos = getattr(self, "_cursor_pos", (10, 10))
+        self.circuit.add_component(
+            ComponentKind.SPICE_SUBCKT,
+            pos,
+            params={"subckt_name": model_name, "definition": spice_text},
+        )
+        self._set_hint(f"Inserted SPICE model {model_name} on sheet")
+
+    def show_plugin_manager(self) -> None:
+        dlg = PluginManagerDialog(self)
+        if not self.suppress_dialogs:
+            dlg.exec()
+
+    def add_sheet(self, name: str | None = None) -> int:
+        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
+        title = name or f"SHEET {len(self._sheets) + 1}"
+        self._sheets.append((title, CircuitGraph().to_dict()))
+        idx = self.sheet_tabs.addTab(title)
+        self.sheet_tabs.setCurrentIndex(idx)
+        return idx
+
+    def _switch_sheet(self, index: int) -> None:
+        if not 0 <= index < len(self._sheets) or index == self._active_sheet_idx:
+            return
+        self._sheets[self._active_sheet_idx] = (self._sheets[self._active_sheet_idx][0], self.circuit.to_dict())
+        self._active_sheet_idx = index
+        sname, snap = self._sheets[index]
+        self.stop()
+        self.circuit.load_dict(snap)
+        self.circuit.clear_history()
+        self.circuit._notify()
+        self._update_title()
+        self.view.fit_all()
+        self._set_hint(f"Switched to {sname}")
 
     def show_shortcuts_dialog(self) -> None:
         dlg = KeyboardShortcutsDialog(self.actions(), self)
@@ -576,10 +636,14 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self, refs: list[str]) -> None:
         self.selection_label.setText(f"{len(refs)} selected")
         comp_refs = [r for r in refs if r in self.circuit.components]
+        wire_refs = [r for r in refs if r in self.circuit.wires]
         co = self.coordinator
         ext = co.extracted if co and co.extracted else self.compiler.extract(self.circuit)
         volts = co.latest_node_voltages if co else None
         self.inspector.inspect(self.circuit, comp_refs[0] if comp_refs else None, ext, volts)
+        net_msg = self.scene.highlight_net_for_wire(wire_refs[0] if wire_refs else None)
+        if net_msg:
+            self._set_hint(net_msg)
 
     @property
     def is_dirty(self) -> bool:
@@ -648,7 +712,19 @@ class MainWindow(QMainWindow):
     def open_project(self, path: str | Path) -> None:
         if self._capture_worker is not None:
             return
-        loaded = load_project(path)
+        p = Path(path)
+        ext = p.suffix.lower()
+        if ext == ".kicad_sch":
+            self.import_kicad_schematic(p)
+            return
+        if ext == ".pdsprj":
+            try:
+                from ..pdsprj.importer import load_pdsprj_to_circuit
+            except ImportError as exc:
+                raise ValueError("pyvsm.pdsprj importer is not installed") from exc
+            loaded = load_pdsprj_to_circuit(p)
+        else:
+            loaded = load_project(p)
         if not self._confirm_discard():
             return
         self.stop()
@@ -656,9 +732,9 @@ class MainWindow(QMainWindow):
         self.circuit.load_dict(loaded.to_dict())
         self.circuit.clear_history()
         self.circuit._notify()
-        self.project_path = Path(path)
-        self.project_name = Path(path).name
-        self._record_recent_project(path)
+        self.project_path = p if ext == ".json" else None
+        self.project_name = p.name
+        self._record_recent_project(p)
         self._saved_snapshot = self.circuit.to_dict()
         self._update_title()
         self.view.fit_all()
@@ -792,7 +868,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Exported {path}", 4000)
 
     def open_dialog(self) -> None:
-        p, _ = QFileDialog.getOpenFileName(self, "Open project", "", "PyVSM projects (*.json)")
+        p, _ = QFileDialog.getOpenFileName(
+            self, "Open project", "",
+            "All Supported Schematics (*.json *.kicad_sch *.pdsprj);;PyVSM projects (*.json);;KiCad (*.kicad_sch);;Proteus (*.pdsprj)"
+        )
         if p:
             try:
                 self.open_project(p)

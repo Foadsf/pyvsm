@@ -37,6 +37,7 @@ _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.P
                    K.TMP36: "B", K.LDR: "R", K.SERVO_MOTOR: "R", K.STEPPER_MOTOR: "R",
                    K.KEYPAD_4X4: "R", K.DIP_SWITCH_4: "R", K.H_BRIDGE_L293D: "B",
                    K.SPICE_SUBCKT: "X", K.AT89C51: "V", K.PYBOARD: "V",
+                   K.STM32F407: "V", K.MSP430G2553: "V", K.OLED_128X64: "R", K.CAN_TRANSCEIVER: "R",
                    K.CD4518: "X", K.SN7448: "X", K.SEVEN_SEG: "D", K.PNP: "Q", K.NMOS: "M",
                    K.PMOS: "M", K.I_SOURCE: "I", K.NET_LABEL: "N", K.POWER_RAIL: "V", K.AND2: "X",
                    K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X"}
@@ -384,6 +385,33 @@ class NetlistCompiler:
                     pname = f"D{i}"
                     lines.append(f"V{ref}_{pname} {ref}_{pname}_d 0 DC {pin_v.get(pname, 0.0):.6g}")
                     lines.append(f"R{ref}_{pname} {node(pname)} {ref}_{pname}_d 100")
+            elif kind == K.STM32F407:
+                odr = int(parse_spice_value(p.get("pa_odr", "0"))) & 0xFFFF
+                lines.append(f"R{ref}_pwr {node('VDD')} {node('VSS')} 200")
+                for i in range(6):
+                    lvl = "3.3" if ((odr >> i) & 1) else "0"
+                    lines.append(f"V{ref}_PA{i} {ref}_PA{i}_d 0 DC {lvl}")
+                    lines.append(f"R{ref}_PA{i} {node(f'PA{i}')} {ref}_PA{i}_d 100")
+                for pin in (*(f"PB{i}" for i in range(6)), "TX", "RX"):
+                    lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind == K.MSP430G2553:
+                p1 = int(parse_spice_value(p.get("p1_out", "0"))) & 0xFF
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                for i in range(6):
+                    lvl = "3.3" if ((p1 >> i) & 1) else "0"
+                    lines.append(f"V{ref}_P1_{i} {ref}_P1_{i}_d 0 DC {lvl}")
+                    lines.append(f"R{ref}_P1_{i} {node(f'P1_{i}')} {ref}_P1_{i}_d 100")
+                for pin in (*(f"P2_{i}" for i in range(6)), "TXD", "RXD"):
+                    lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind == K.OLED_128X64:
+                lines.append(f"R{ref}_scl {node('SCL')} 0 10Meg")
+                lines.append(f"R{ref}_sda {node('SDA')} 0 10Meg")
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 250")
+            elif kind == K.CAN_TRANSCEIVER:
+                lines.append(f"R{ref}_tx {node('TXD')} 0 100k")
+                lines.append(f"R{ref}_rx {node('RXD')} 0 100k")
+                lines.append(f"R{ref}_term {node('CANH')} {node('CANL')} 120")
+                lines.append(f"R{ref}_cm {node('CANL')} 0 100k")
             elif kind == K.VOLTMETER:
                 lines.append(f"R{ref} {node('+')} {node('-')} {R_SCOPE_INPUT}")
             elif kind == K.AMMETER:

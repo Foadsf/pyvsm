@@ -563,17 +563,23 @@ class SheetInfoDialog(QDialog):
 
 
 class LibraryManagerDialog(QDialog):
-    """Inspect all built-in schematic parts, pinouts, default parameters, and export library metadata."""
+    """Unified 3-tab Library Manager: Schematic Parts, Open SPICE Model Library, and Behavioral IC/Silicon Catalog."""
+
+    insert_spice_model = Signal(str, str)  # (model_name, spice_text)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Device Library Manager")
-        self.resize(820, 500)
+        self.setWindowTitle("Unified Device, SPICE & Peripheral Library Manager")
+        self.resize(880, 540)
         self.search = QLineEdit()
         self.search.setObjectName("libSearch")
-        self.search.setPlaceholderText("Filter library by device name, category, prefix, or pin...")
+        self.search.setPlaceholderText("Filter across schematic parts, SPICE models (1N4733A, IRLZ44N, 12AX7...), and ICs...")
         self.search.textChanged.connect(self._filter)
 
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("libTabs")
+
+        # Tab 1: Built-in schematic parts
         self.table = QTableWidget(len(SPECS), 5)
         self.table.setObjectName("libTable")
         self.table.setHorizontalHeaderLabels(["Kind", "Category", "Prefix", "Pins", "Description"])
@@ -585,27 +591,87 @@ class LibraryManagerDialog(QDialog):
             self.table.setItem(r, 2, QTableWidgetItem(spec.prefix))
             self.table.setItem(r, 3, QTableWidgetItem(", ".join(p.name for p in spec.pins)))
             self.table.setItem(r, 4, QTableWidgetItem(spec.title))
+        self.tabs.addTab(self.table, f"Schematic Parts ({len(SPECS)})")
 
-        export_btn = QPushButton("Export Library Index CSV...")
+        # Tab 2: Open SPICE Model Library (auto-discovers pyvsm.spice_models when installed)
+        self._spice_entries = []
+        try:
+            from ..spice_models import SPICE_LIBRARY
+            self._spice_entries = list(SPICE_LIBRARY.values())
+        except ImportError:
+            self._spice_entries = []
+        self.spice_table = QTableWidget(len(self._spice_entries), 4)
+        self.spice_table.setObjectName("libSpiceTable")
+        self.spice_table.setHorizontalHeaderLabels(["Model", "Category", "Type", "Description"])
+        self.spice_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.spice_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.spice_table.setSelectionBehavior(QTableWidget.SelectRows)
+        for r, entry in enumerate(self._spice_entries):
+            self.spice_table.setItem(r, 0, QTableWidgetItem(entry.name))
+            self.spice_table.setItem(r, 1, QTableWidgetItem(entry.category))
+            self.spice_table.setItem(r, 2, QTableWidgetItem(entry.kind))
+            self.spice_table.setItem(r, 3, QTableWidgetItem(entry.description))
+        self.tabs.addTab(self.spice_table, f"Open SPICE Models ({len(self._spice_entries)})")
+
+        # Tab 3: Behavioral IC & Silicon Catalog (auto-discovers pyvsm.catalog + pyvsm.silicon)
+        cat_rows: list[tuple[str, str, str]] = []
+        try:
+            from ..silicon import SILICON_REGISTRY
+            for name in sorted(SILICON_REGISTRY):
+                cat_rows.append((name, "Silicon MCU Core", "pyvsm.silicon"))
+        except ImportError:
+            pass
+        try:
+            from ..catalog import CATALOG_REGISTRY
+            for name, cls in sorted(CATALOG_REGISTRY.items()):
+                cat_rows.append((name, "Behavioral IC / Bus", cls.__name__))
+        except ImportError:
+            pass
+        self.catalog_table = QTableWidget(len(cat_rows), 3)
+        self.catalog_table.setObjectName("libCatalogTable")
+        self.catalog_table.setHorizontalHeaderLabels(["Part / Alias", "Family", "Implementation"])
+        self.catalog_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.catalog_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        for r, (name, fam, impl) in enumerate(cat_rows):
+            self.catalog_table.setItem(r, 0, QTableWidgetItem(name))
+            self.catalog_table.setItem(r, 1, QTableWidgetItem(fam))
+            self.catalog_table.setItem(r, 2, QTableWidgetItem(impl))
+        self.tabs.addTab(self.catalog_table, f"Silicon & IC Catalog ({len(cat_rows)})")
+
+        insert_btn = QPushButton("Insert Selected SPICE Subckt")
+        insert_btn.setObjectName("libInsertSpice")
+        insert_btn.clicked.connect(self._emit_selected_spice)
+        export_btn = QPushButton("Export Library CSV...")
         export_btn.clicked.connect(self._export_csv)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
         btns = QHBoxLayout()
-        btns.addWidget(QLabel(f"Total built-in devices: {len(SPECS)}"))
+        btns.addWidget(QLabel(f"Parts: {len(SPECS)} | SPICE: {len(self._spice_entries)} | Catalog: {len(cat_rows)}"))
         btns.addStretch(1)
+        btns.addWidget(insert_btn)
         btns.addWidget(export_btn)
         btns.addWidget(close_btn)
 
         lay = QVBoxLayout(self)
         lay.addWidget(self.search)
-        lay.addWidget(self.table, 1)
+        lay.addWidget(self.tabs, 1)
         lay.addLayout(btns)
+
+    def _emit_selected_spice(self) -> None:
+        row = self.spice_table.currentRow()
+        if 0 <= row < len(self._spice_entries):
+            entry = self._spice_entries[row]
+            self.insert_spice_model.emit(entry.name, entry.spice)
+            self.accept()
 
     def _filter(self, text: str) -> None:
         needle = text.strip().casefold()
-        for r in range(self.table.rowCount()):
-            joined = " ".join(self.table.item(r, c).text() for c in range(self.table.columnCount())).casefold()
-            self.table.setRowHidden(r, bool(needle) and needle not in joined)
+        for tbl in (self.table, self.spice_table, self.catalog_table):
+            for r in range(tbl.rowCount()):
+                joined = " ".join(
+                    tbl.item(r, c).text() for c in range(tbl.columnCount()) if tbl.item(r, c)
+                ).casefold()
+                tbl.setRowHidden(r, bool(needle) and needle not in joined)
 
     def _export_csv(self) -> None:
         fn, _ = QFileDialog.getSaveFileName(self, "Export Device Library", "pyvsm_library.csv", "CSV files (*.csv)")
@@ -615,6 +681,69 @@ class LibraryManagerDialog(QDialog):
                 w.writerow(["Kind", "Category", "Prefix", "Pins", "Description"])
                 for kind, spec in SPECS.items():
                     w.writerow([kind.value, spec.category, spec.prefix, " ".join(p.name for p in spec.pins), spec.title])
+
+
+class PluginManagerDialog(QDialog):
+    """Browse and dynamically load community/user VSM Python plugins via pyvsm.sdk.PluginRegistry."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("VSM Plugin Manager (Open SDK)")
+        self.resize(620, 400)
+        self._registry = None
+        try:
+            from ..sdk import PluginRegistry
+            self._registry = PluginRegistry()
+        except ImportError:
+            self._registry = None
+
+        self.table = QTableWidget(0, 3)
+        self.table.setObjectName("pluginTable")
+        self.table.setHorizontalHeaderLabels(["Part ID", "Category", "Model Type"])
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+
+        self.status = QLabel("Load a folder containing *.py VSM plugins implementing register_plugins(registry).")
+        load_btn = QPushButton("Load Plugin Folder...")
+        load_btn.setObjectName("pluginLoadFolder")
+        load_btn.clicked.connect(self._load_folder)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+
+        btns = QHBoxLayout()
+        btns.addWidget(load_btn)
+        btns.addStretch(1)
+        btns.addWidget(close_btn)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.status)
+        lay.addWidget(self.table, 1)
+        lay.addLayout(btns)
+
+    def load_directory(self, folder: str | Path) -> list[str]:
+        if self._registry is None:
+            self.status.setText("pyvsm.sdk is not installed in this environment.")
+            return []
+        loaded = self._registry.load_directory(folder)
+        self._refresh()
+        self.status.setText(f"Loaded {len(loaded)} plugin(s) from {folder}")
+        return loaded
+
+    def _load_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select VSM Plugin Directory")
+        if folder:
+            self.load_directory(folder)
+
+    def _refresh(self) -> None:
+        if self._registry is None:
+            return
+        parts = self._registry.list_parts()
+        self.table.setRowCount(len(parts))
+        for r, pid in enumerate(parts):
+            cls = self._registry._plugins[pid]
+            self.table.setItem(r, 0, QTableWidgetItem(pid))
+            self.table.setItem(r, 1, QTableWidgetItem(cls.metadata.category))
+            self.table.setItem(r, 2, QTableWidgetItem(cls.metadata.model_type))
 
 
 class KeyboardShortcutsDialog(QDialog):
@@ -656,4 +785,4 @@ class KeyboardShortcutsDialog(QDialog):
 __all__ = ["SimulationLogDialog", "BomExplorerDialog", "ACSweepDialog", "DCSweepDialog",
            "NoiseDialog", "PickDeviceDialog", "OperatingPointDialog",
            "ParametricSweepDialog", "MonteCarloDialog", "TemperatureSweepDialog",
-           "SheetInfoDialog", "LibraryManagerDialog", "KeyboardShortcutsDialog"]
+           "SheetInfoDialog", "LibraryManagerDialog", "PluginManagerDialog", "KeyboardShortcutsDialog"]
