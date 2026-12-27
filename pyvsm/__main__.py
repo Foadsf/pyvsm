@@ -32,7 +32,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paused", action="store_true", help="do not run until a client asks for it")
     parser.add_argument("--exit-with-stdin", action="store_true", help="stop the server when standard input closes")
     parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
+    parser.add_argument("--inspect-pdsprj", metavar="FILE", help="inspect a .pdsprj project container and emit a JSON report")
+    parser.add_argument("--convert-pdsprj", metavar="FILE", help="convert a .pdsprj project into a PyVSM JSON schematic")
     args = parser.parse_args(argv)
+    if args.inspect_pdsprj:
+        from .pdsprj.cli.main import main as pdsprj_main
+        cli_args = ["inspect", "--project", args.inspect_pdsprj]
+        if args.output:
+            cli_args += ["--output", args.output]
+        return pdsprj_main(cli_args)
+    if args.convert_pdsprj:
+        from .pdsprj.errors import PyvsmError
+        from .pdsprj.importer import convert_pdsprj_to_json
+        if not args.output:
+            parser.error("--convert-pdsprj requires --output FILE")
+        try:
+            convert_pdsprj_to_json(args.convert_pdsprj, args.output)
+            return 0
+        except (PyvsmError, ValueError, OSError) as exc:
+            print(f"Cannot convert .pdsprj: {exc}", file=sys.stderr)
+            return 1
     if args.hil_server:
         from .engine.base import SimulationError
         from .mcu.hil_server import serve_hil
