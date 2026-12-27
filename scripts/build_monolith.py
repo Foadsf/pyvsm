@@ -2,25 +2,44 @@
 """Build a single-file monolithic portable executable for PyVSM on the host OS/arch.
 
 Bundles a relocatable standalone Python 3.12 runtime (via uv python-build-standalone),
-PySide6-Essentials, numpy, pyqtgraph, pygdbmi, and pyvsm (including all MCU/MWE data files)
-inside a native Go single-file launcher with SHA-256 verification and content-hashed caching.
+PySide6-Essentials, numpy, pyqtgraph, pygdbmi, pyvsm (including all MCU/MWE data files),
+Linux Qt XCB helper libraries, and native libngspice + XSPICE code models inside a
+static pure-Go (CGO_ENABLED=0) single-file launcher with SHA-256 verification and
+content-hashed caching.
 """
 
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.12"
+
+_WIN_SYSTEM_DLLS = frozenset({
+    "advapi32.dll", "bcrypt.dll", "cfgmgr32.dll", "comctl32.dll", "comdlg32.dll",
+    "crypt32.dll", "dbghelp.dll", "dnsapi.dll", "dwmapi.dll", "gdi32.dll",
+    "imm32.dll", "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "mpr.dll",
+    "msvcrt.dll", "netapi32.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll",
+    "opengl32.dll", "powrprof.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll",
+    "setupapi.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll",
+    "userenv.dll", "uxtheme.dll", "version.dll", "winhttp.dll", "winmm.dll",
+    "winspool.drv", "ws2_32.dll", "wsock32.dll", "wtsapi32.dll",
+})
+
+_LINUX_CORE_SO_PREFIXES = (
+    "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
+    "libresolv.so", "libnsl.so", "libutil.so", "ld-linux", "linux-vdso",
+)
 
 
 def host_target() -> tuple[str, str, str]:
@@ -66,7 +85,283 @@ def find_go() -> str:
     return go
 
 
-def stage_portable_runtime(uv: str, portable_dir: Path, uv_py_dir: Path) -> Path:
+def pe_imported_dlls(pe_path: Path) -> list[str]:
+    """Return DLL names imported by a Windows PE32/PE32+ binary using stdlib only."""
+    data = pe_path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return []
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_off + 26 > len(data) or data[pe_off:pe_off + 4] != b"PE\x00\x00":
+        return []
+    n_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+    magic = struct.unpack_from("<H", data, pe_off + 24)[0]
+    if magic not in (0x10B, 0x20B):
+        return []
+    dd_off = pe_off + 24 + (112 if magic == 0x20B else 96)
+    if dd_off + 16 > len(data):
+        return []
+    imp_rva, imp_sz = struct.unpack_from("<II", data, dd_off + 8)
+    if imp_rva == 0 or imp_sz == 0:
+        return []
+    sec_off = pe_off + 24 + opt_sz
+    sections: list[tuple[int, int, int]] = []
+    for i in range(n_sec):
+        o = sec_off + i * 40
+        if o + 40 > len(data):
+            break
+        vsz, vrva, rsz, rptr = struct.unpack_from("<IIII", data, o + 8)
+        sections.append((vrva, max(vsz, rsz), rptr))
+
+    def rva_to_off(rva: int) -> int | None:
+        for vrva, sz, rptr in sections:
+            if vrva <= rva < vrva + sz:
+                off = rptr + (rva - vrva)
+                return off if off < len(data) else None
+        return None
+
+    off = rva_to_off(imp_rva)
+    dlls: list[str] = []
+    while off is not None and off + 20 <= len(data):
+        name_rva = struct.unpack_from("<I", data, off + 12)[0]
+        if name_rva == 0:
+            break
+        name_off = rva_to_off(name_rva)
+        if name_off is None:
+            break
+        end = data.find(b"\x00", name_off)
+        if end < 0:
+            break
+        dlls.append(data[name_off:end].decode("ascii", errors="replace"))
+        off += 20
+    return dlls
+
+
+def _is_windows_system_dll(name: str) -> bool:
+    low = name.lower()
+    return low in _WIN_SYSTEM_DLLS or low.startswith(("api-ms-win-", "ext-ms-win-"))
+
+
+def find_ngspice_library(explicit: str | None = None) -> Path | None:
+    """Locate a host libngspice shared library matching the current OS/arch."""
+    candidates: list[str] = []
+    for raw in (explicit, os.environ.get("NGSPICE_LIBRARY_PATH")):
+        if raw:
+            p = Path(raw)
+            if p.is_file():
+                return p.resolve()
+            if p.is_dir():
+                for fname in ("ngspice.dll", "libngspice-0.dll", "libngspice.so.0", "libngspice.so", "libngspice.dylib"):
+                    if (p / fname).is_file():
+                        return (p / fname).resolve()
+
+    sys_name = platform.system().lower()
+    is_arm64 = platform.machine().lower() in ("arm64", "aarch64")
+    if sys_name == "windows":
+        msys_roots = (
+            [r"C:\msys64\clangarm64\bin", r"C:\msys64\ucrt64\bin"]
+            if is_arm64
+            else [r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin", r"C:\msys64\clang64\bin"]
+        )
+        for d in msys_roots:
+            candidates.extend([os.path.join(d, "libngspice-0.dll"), os.path.join(d, "ngspice.dll")])
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if d:
+                candidates.extend([os.path.join(d, "ngspice.dll"), os.path.join(d, "libngspice-0.dll")])
+        candidates.extend([
+            os.path.join(os.environ.get("CONDA_PREFIX", ""), "Library", "bin", "ngspice.dll"),
+            os.path.expanduser(r"~\scoop\apps\ngspice\current\Spice64\bin\ngspice.dll"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\KiCad\*\bin\ngspice.dll"),
+            r"C:\Program Files\KiCad\*\bin\ngspice.dll",
+            r"C:\Program Files\Spice64\bin\ngspice.dll",
+        ])
+    elif sys_name == "darwin":
+        candidates.extend([
+            "/opt/homebrew/opt/libngspice/lib/libngspice.dylib",
+            "/opt/homebrew/lib/libngspice.dylib",
+            "/usr/local/opt/libngspice/lib/libngspice.dylib",
+            "/usr/local/lib/libngspice.dylib",
+        ])
+    else:
+        candidates.extend([
+            "/usr/lib/aarch64-linux-gnu/libngspice.so.0",
+            "/usr/lib/x86_64-linux-gnu/libngspice.so.0",
+            "/usr/lib64/libngspice.so.0",
+            "/usr/lib/libngspice.so.0",
+            "/usr/lib/aarch64-linux-gnu/libngspice.so",
+            "/usr/lib/x86_64-linux-gnu/libngspice.so",
+        ])
+
+    for pat in candidates:
+        if not pat:
+            continue
+        hits = sorted(glob.glob(pat))
+        for hit in reversed(hits):
+            hp = Path(hit)
+            if hp.is_file():
+                return hp.resolve()
+    return None
+
+
+def find_ngspice_codemodels(lib_path: Path) -> Path | None:
+    """Locate the directory holding ngspice XSPICE *.cm code models."""
+    search_dirs: list[Path] = []
+    env_cm = os.environ.get("NGSPICE_CODE_MODEL_DIR")
+    if env_cm:
+        search_dirs.append(Path(env_cm))
+    search_dirs.extend([
+        lib_path.parent / "ngspice",
+        lib_path.parent.parent / "lib" / "ngspice",
+        lib_path.parent / "cm",
+        lib_path.parent,
+    ])
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        search_dirs.extend([
+            Path("/opt/homebrew/opt/libngspice/lib/ngspice"),
+            Path("/opt/homebrew/lib/ngspice"),
+            Path("/usr/local/opt/libngspice/lib/ngspice"),
+            Path("/usr/local/lib/ngspice"),
+        ])
+    elif sys_name == "linux":
+        search_dirs.extend([
+            Path("/usr/lib/aarch64-linux-gnu/ngspice"),
+            Path("/usr/lib/x86_64-linux-gnu/ngspice"),
+            Path("/usr/lib64/ngspice"),
+            Path("/usr/lib/ngspice"),
+        ])
+    for d in search_dirs:
+        if d.is_dir() and (d / "analog.cm").is_file():
+            return d.resolve()
+    return None
+
+
+def _copy_windows_ngspice_deps(entry_files: list[Path], src_bin: Path, dst_dir: Path) -> None:
+    queue = list(entry_files)
+    seen: set[str] = {p.name.lower() for p in entry_files}
+    while queue:
+        cur = queue.pop(0)
+        for dll in pe_imported_dlls(cur):
+            low = dll.lower()
+            if low in seen or _is_windows_system_dll(dll):
+                continue
+            seen.add(low)
+            cand = src_bin / dll
+            if cand.is_file():
+                shutil.copy2(cand, dst_dir / cand.name)
+                queue.append(cand)
+
+
+def _copy_linux_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
+    seen: set[str] = {p.name for p in entry_files}
+    for ef in entry_files:
+        try:
+            out = subprocess.check_output(["ldd", str(ef)], text=True, stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
+        for name, where in re.findall(r"^\s*(\S+)\s+=>\s+(\S+)", out, re.M):
+            if where == "not" or name in seen or name.startswith(_LINUX_CORE_SO_PREFIXES):
+                continue
+            src = Path(where)
+            if src.is_file():
+                seen.add(name)
+                shutil.copy2(src.resolve(), dst_dir / name)
+
+
+def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
+    copied: dict[str, Path] = {}
+    queue: list[Path] = []
+    for ef in entry_files:
+        dst = dst_dir / ef.name if ef.parent != dst_dir else ef
+        copied[dst.name] = dst
+        queue.append(dst)
+
+    while queue:
+        cur = queue.pop(0)
+        try:
+            out = subprocess.check_output(["otool", "-L", str(cur)], text=True)
+        except Exception:
+            continue
+        for line in out.splitlines()[1:]:
+            dep = line.strip().split(" ", 1)[0]
+            if not dep or dep.startswith(("/usr/lib/", "/System/", "@loader_path/", "@rpath/")):
+                continue
+            src = Path(dep)
+            if not src.is_file():
+                continue
+            base = src.name
+            dst = dst_dir / base
+            if base not in copied:
+                shutil.copy2(src.resolve(), dst)
+                os.chmod(dst, 0o755)
+                copied[base] = dst
+                queue.append(dst)
+            subprocess.call(["install_name_tool", "-change", dep, f"@loader_path/{base}", str(cur)])
+
+    for base, dst in copied.items():
+        if dst.suffix == ".dylib":
+            subprocess.call(["install_name_tool", "-id", f"@loader_path/{base}", str(dst)])
+
+
+def carry_ngspice(portable_dir: Path, ngspice_path: str | None = None, require_ngspice: bool = False) -> bool:
+    """Bundle native libngspice + XSPICE *.cm code models + non-OS shared libraries."""
+    lib_src = find_ngspice_library(ngspice_path)
+    if lib_src is None:
+        if require_ngspice:
+            raise SystemExit("libngspice was not found on the build host (pass --ngspice-path or install libngspice)")
+        print("Warning: libngspice not found on build host; building monolith without bundled ngspice.")
+        return False
+
+    native_dir = portable_dir / "native" / "libngspice"
+    cm_dst = native_dir / "cm"
+    native_dir.mkdir(parents=True, exist_ok=True)
+
+    sys_name = platform.system().lower()
+    if sys_name == "linux":
+        dst_name = "libngspice.so.0"
+    elif sys_name == "darwin":
+        dst_name = "libngspice.dylib"
+    else:
+        dst_name = lib_src.name
+
+    lib_dst = native_dir / dst_name
+    shutil.copy2(lib_src, lib_dst)
+    if sys_name != "windows":
+        os.chmod(lib_dst, 0o755)
+
+    copied_entries = [lib_dst]
+    cm_src = find_ngspice_codemodels(lib_src)
+    cm_count = 0
+    if cm_src is not None:
+        cm_dst.mkdir(parents=True, exist_ok=True)
+        for cm in sorted(cm_src.glob("*.cm")):
+            target_cm = cm_dst / cm.name
+            shutil.copy2(cm.resolve(), target_cm)
+            if sys_name != "windows":
+                os.chmod(target_cm, 0o755)
+            copied_entries.append(target_cm)
+            cm_count += 1
+    elif require_ngspice:
+        raise SystemExit(f"ngspice XSPICE code models (analog.cm) not found near {lib_src}")
+
+    if sys_name == "windows":
+        _copy_windows_ngspice_deps([lib_src] + ([p for p in cm_src.glob("*.cm")] if cm_src else []), lib_src.parent, native_dir)
+    elif sys_name == "linux":
+        _copy_linux_ngspice_deps(copied_entries, native_dir)
+    elif sys_name == "darwin":
+        _copy_macos_ngspice_deps(copied_entries, native_dir)
+
+    print(f"Bundled native libngspice ({lib_src} -> {lib_dst.name}, {cm_count} XSPICE code models)")
+    return True
+
+
+def stage_portable_runtime(
+    uv: str,
+    portable_dir: Path,
+    uv_py_dir: Path,
+    ngspice_path: str | None = None,
+    require_ngspice: bool = False,
+) -> tuple[Path, bool]:
     rmtree(portable_dir)
     portable_dir.mkdir(parents=True, exist_ok=True)
     uv_py_dir.mkdir(parents=True, exist_ok=True)
@@ -87,7 +382,6 @@ def stage_portable_runtime(uv: str, portable_dir: Path, uv_py_dir: Path) -> Path
     if not py_exe.is_file():
         raise SystemExit(f"Managed Python executable not found: {py_exe}")
 
-    # On Windows: <install>/python.exe; on Unix: <install>/bin/python3.12
     py_root = py_exe.parent if platform.system().lower() == "windows" else py_exe.parent.parent
     runtime_dir = portable_dir / "runtime"
     print(f"Copying standalone Python runtime from {py_root} -> {runtime_dir}...")
@@ -112,13 +406,14 @@ def stage_portable_runtime(uv: str, portable_dir: Path, uv_py_dir: Path) -> Path
     if platform.system() == "Linux":
         carry_xcb_libraries(runtime_dir)
 
-    # Copy top-level license & notices for compliance
+    has_ngspice = carry_ngspice(portable_dir, ngspice_path=ngspice_path, require_ngspice=require_ngspice)
+
     for fname in ("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"):
         src = ROOT / fname
         if src.is_file():
             shutil.copy2(src, portable_dir / fname)
 
-    return bundled_py
+    return bundled_py, has_ngspice
 
 
 def xcb_libraries(ldd_output: str) -> dict[str, str]:
@@ -130,8 +425,7 @@ def xcb_libraries(ldd_output: str) -> dict[str, str]:
 
 
 def carry_xcb_libraries(runtime_dir: Path) -> None:
-    """Qt 6.5 and later opens no window without libxcb-cursor0, which many desktops do not have, and the PySide6
-    wheels leave it out. Put it and its siblings beside Qt, where Qt's own search path finds them first."""
+    """Qt 6.5+ opens no window without libxcb-cursor0, which many desktops omit from base images."""
     qt_lib = next(runtime_dir.glob("lib/python3*/site-packages/PySide6/Qt/lib"))
     listing = subprocess.check_output(["ldd", str(qt_lib / "libQt6XcbQpa.so.6")], text=True)
     libraries = xcb_libraries(listing)
@@ -149,7 +443,6 @@ def trim_runtime(runtime_dir: Path) -> None:
     stdlib_dir = runtime_dir / ("Lib" if is_win else "lib/python3.12")
     site_dir = stdlib_dir / "site-packages"
 
-    # Remove unneeded stdlib bloat
     for rel in ("test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_data"):
         rmtree(stdlib_dir / rel)
     rmtree(runtime_dir / "include")
@@ -158,7 +451,6 @@ def trim_runtime(runtime_dir: Path) -> None:
         rmtree(runtime_dir / "tcl")
         rmtree(runtime_dir / "libs")
 
-    # Trim heavy unused PySide6/Qt developer tools & translations while keeping QtCore/QtGui/QtWidgets/platforms
     pyside = site_dir / "PySide6"
     if pyside.is_dir():
         for sub in ("examples", "include", "typesystems", "translations", "Qt/translations", "Qt/qml", "Qt/libexec"):
@@ -170,7 +462,6 @@ def trim_runtime(runtime_dir: Path) -> None:
                 elif p.is_dir():
                     rmtree(p)
 
-    # Remove __pycache__, *.pyc, and numpy/pyqtgraph test suites
     for p in list(runtime_dir.rglob("__pycache__")):
         if p.is_dir():
             rmtree(p)
@@ -180,7 +471,12 @@ def trim_runtime(runtime_dir: Path) -> None:
     rmtree(site_dir / "pyqtgraph" / "examples")
 
 
-def build_monolith(version: str, out_dir: Path) -> Path:
+def build_monolith(
+    version: str,
+    out_dir: Path,
+    ngspice_path: str | None = None,
+    require_ngspice: bool = False,
+) -> Path:
     uv = find_uv()
     go = find_go()
     os_tag, arch_tag, ext = host_target()
@@ -191,10 +487,15 @@ def build_monolith(version: str, out_dir: Path) -> Path:
     monolith_src = build_root / "monolith-src"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    stage_portable_runtime(uv, portable_dir, uv_py_dir)
+    _py, has_ngspice = stage_portable_runtime(
+        uv, portable_dir, uv_py_dir, ngspice_path=ngspice_path, require_ngspice=require_ngspice
+    )
 
     rmtree(monolith_src)
     shutil.copytree(ROOT / "packaging" / "monolith", monolith_src)
+
+    go_env = dict(os.environ)
+    go_env["CGO_ENABLED"] = "0"
 
     print("Packing portable bundle into payload.tar.gz...")
     subprocess.check_call(
@@ -205,19 +506,22 @@ def build_monolith(version: str, out_dir: Path) -> Path:
             "-sha", str(monolith_src / "payload.sha256"),
         ],
         cwd=str(monolith_src),
+        env=go_env,
     )
 
     out_bin = out_dir / f"pyvsm-{version}-{os_tag}-{arch_tag}{ext}"
     ldflags = f"-s -w -X main.appName=PyVSM -X main.appVersion={version}"
-    print(f"Building monolithic executable: {out_bin}...")
+    print(f"Building static monolithic executable (CGO_ENABLED=0): {out_bin}...")
     subprocess.check_call(
-        [go, "build", "-trimpath", "-ldflags", ldflags, "-o", str(out_bin), "."],
+        [go, "build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", str(out_bin), "."],
         cwd=str(monolith_src),
+        env=go_env,
     )
 
-    # Self-verify freshly compiled monolith
     subprocess.check_call([str(out_bin), "--version"])
     subprocess.check_call([str(out_bin), "--verify"])
+    if has_ngspice:
+        subprocess.check_call([str(out_bin), "--self-test"])
     size_mb = out_bin.stat().st_size / (1024 * 1024)
     print(f"Monolithic portable binary created & verified: {out_bin} ({size_mb:.1f} MB)")
     return out_bin
@@ -227,8 +531,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build single-file monolithic PyVSM executable")
     parser.add_argument("--version", default=read_version(), help="Release version string")
     parser.add_argument("--out-dir", default=str(ROOT / "build" / "monolith"), help="Output directory")
+    parser.add_argument("--ngspice-path", default=None, help="Explicit path to libngspice shared library or directory")
+    parser.add_argument("--require-ngspice", action="store_true", help="Fail the build if libngspice cannot be bundled")
     args = parser.parse_args()
-    build_monolith(args.version, Path(args.out_dir))
+    build_monolith(
+        args.version,
+        Path(args.out_dir),
+        ngspice_path=args.ngspice_path,
+        require_ngspice=args.require_ngspice,
+    )
     return 0
 
 
