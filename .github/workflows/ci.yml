@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test-linux:
+    name: Linux CI (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install native ngspice, simavr, gpsim, and Qt offscreen libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ngspice libngspice0 libsimavr-dev simavr \
+            gcc-avr avr-libc gputils gpsim \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Lint, test, and vet Go launcher
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
+          python -m pip install --no-deps .
+          ruff check pyvsm tests scripts --select F,E9
+          QT_QPA_PLATFORM=offscreen pytest -q \
+            --ignore=tests/test_waveform_models.py \
+            -k "not test_every_static_part_emits_spice and not 555 and not test_timer_ and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
+          cd packaging/monolith
+          touch payload.tar.gz payload.sha256
+          CGO_ENABLED=0 go vet ./...
+
+  test-windows:
+    name: Windows CI (x64 + native libngspice)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-ngspice
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run core tests with native Windows libngspice
+        shell: pwsh
+        run: |
+          $env:NGSPICE_LIBRARY_PATH = "C:\msys64\ucrt64\bin\libngspice-0.dll"
+          $env:NGSPICE_CODE_MODEL_DIR = "C:\msys64\ucrt64\lib\ngspice"
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
+          python -m pip install --no-deps .
+          ruff check pyvsm tests scripts --select F,E9
+          python -m pytest tests/test_model_and_io.py tests/test_netlist.py tests/test_engine.py tests/test_ui_smoke.py tests/test_monolith_portability.py -q

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.0); empty builds and verifies without publishing'
+        description: 'Release tag to publish (e.g. v0.3.0); empty builds and verifies without publishing'
         required: false
         default: ''
         type: string
@@ -43,9 +43,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest
           python -m pip install --no-deps .
-          # Run full native ngspice + libsimavr ATmega328P + CHC-102WR HIL + gpsim PIC tests.
-          # Tests requiring external Qucs-S 555/741 .lib files or the local Windows PIC14 XSPICE DLL
-          # are deselected because third-party Qucs-S/PIC14 libraries are not redistributed.
           QT_QPA_PLATFORM=offscreen pytest -q \
             --ignore=tests/test_waveform_models.py \
             -k "not test_every_static_part_emits_spice and not 555 and not test_timer_ and not 741 and not PIC12 and not pic12 and not test_invalid_supply_missing_firmware_and_cancellation"
@@ -58,7 +55,7 @@ jobs:
       matrix:
         include:
           - target: linux-x86_64
-            os: ubuntu-22.04      # the oldest C library: the carried X11 libraries then load everywhere
+            os: ubuntu-22.04
             expected_arch: 'x86-64'
           - target: linux-aarch64
             os: ubuntu-22.04-arm
@@ -72,9 +69,15 @@ jobs:
           - target: windows-x64
             os: windows-latest
             expected_arch: 'amd64'
+            msys_env: UCRT64
+            msys_pkg: mingw-w64-ucrt-x86_64-ngspice
+            msys_bin: C:\msys64\ucrt64\bin
           - target: windows-arm64
             os: windows-11-arm
             expected_arch: 'arm64'
+            msys_env: CLANGARM64
+            msys_pkg: mingw-w64-clang-aarch64-ngspice
+            msys_bin: C:\msys64\clangarm64\bin
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -91,34 +94,47 @@ jobs:
           go-version: '1.24'
           cache: false
 
-      - name: Install the X11 libraries the build carries, and Qt smoke-test runtime libs (Linux)
+      - name: Install native libngspice and carried X11 libraries (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3 \
+          sudo apt-get install -y --no-install-recommends libngspice0 libegl1 libgl1 libxkbcommon0 libdbus-1-3 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
             libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1
 
-      - name: Build & verify monolithic binary (Unix)
+      - name: Install native libngspice (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libngspice
+
+      - name: Install native libngspice (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys_env }}
+          update: false
+          install: ${{ matrix.msys_pkg }}
+
+      - name: Build & verify self-contained monolithic binary (Unix)
         if: runner.os != 'Windows'
         run: |
           VER=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
-          python3 scripts/build_monolith.py --version "$VER"
+          python3 scripts/build_monolith.py --version "$VER" --require-ngspice
           BIN=$(ls build/monolith/pyvsm-*-${{ matrix.target }})
           chmod +x "$BIN"
           file "$BIN"
           file "$BIN" | grep -qi "${{ matrix.expected_arch }}"
           "$BIN" --version
           "$BIN" --verify
+          "$BIN" --self-test
           CACHE_DIR=$("$BIN" --extract-only)
           "$CACHE_DIR/runtime/bin/python3" -I -c "import pyvsm, numpy, pyqtgraph, PySide6.QtCore; print('IMPORT_OK', pyvsm.__file__)"
 
-      - name: Build & verify monolithic binary (Windows)
+      - name: Build & verify self-contained monolithic binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ver = python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])"
-          python scripts/build_monolith.py --version $ver
+          python scripts/build_monolith.py --version $ver --ngspice-path "${{ matrix.msys_bin }}\libngspice-0.dll" --require-ngspice
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bin = Get-ChildItem "build/monolith/pyvsm-*-${{ matrix.target }}.exe" | Select-Object -First 1
           if (-not $bin) { throw "Monolithic binary not found for ${{ matrix.target }}" }
@@ -131,6 +147,8 @@ jobs:
           & $bin.FullName --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bin.FullName --verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin.FullName --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cacheDir = (& $bin.FullName --extract-only).Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
