@@ -1,6 +1,6 @@
 # Live simulation
 
-**Run (F12)** starts one uninterrupted ngspice transient and keeps it running. Before version 0.3.1 the window solved a new 1 ms analysis for every slice, which reached about 2 % of real time and lost the state of everything except capacitors and inductors; circuits with a waveform, a timer or logic could not run interactively at all.
+**Run (F12)** starts one uninterrupted ngspice transient and keeps it running. Up to version 0.3.1 the window solved a new 1 ms analysis for every slice, which reached about 2 % of real time and lost the state of everything except capacitors and inductors; circuits with a waveform, a timer or logic could not run interactively at all.
 
 ## How it works
 

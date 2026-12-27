@@ -16,7 +16,8 @@ from .worker import read_message, write_message
 def worker_command() -> list[str]:
     if getattr(sys, "frozen", False):               # the single-file application starts itself
         return [sys.executable, "--live-worker"]
-    return [sys.executable, "-m", "pyvsm.live.worker"]
+    isolated = ["-I"] if sys.flags.isolated else []  # the portable bundle ignores the user's Python
+    return [sys.executable, *isolated, "-m", "pyvsm.live.worker"]
 
 
 def _spawn() -> subprocess.Popen:
