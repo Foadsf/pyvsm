@@ -1,4 +1,4 @@
-"""Docked VSM Firmware Debugger: live CPU/pins with change highlight, Watch Window, and HEX memory viewer."""
+"""Docked VSM Firmware Debugger: C source with breakpoints and variables, live CPU/pins, watches and memory."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QHeaderVie
                                QVBoxLayout, QWidget)
 
 from .flow import FlowLayout, scrollable
+from .source_view import BreakpointPanel, SourcePanel
 from ..model import format_si
 
 _CHANGED_BG = QBrush(QColor("#fff3cd"))
@@ -103,6 +104,8 @@ def format_hex_dump(memory: dict[int, int], max_bytes: int = 4096) -> str:
 class DebuggerDock(QDockWidget):
     step_requested = Signal(float)
     reset_requested = Signal()
+    source_step_requested = Signal(str, str)        # controller, "into" / "over" / "out"
+    breakpoints_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__("VSM DEBUGGER", parent)
@@ -137,6 +140,16 @@ class DebuggerDock(QDockWidget):
         self.cpu_summary.setWordWrap(True)
 
         self.tabs = QTabWidget()
+
+        self.source = SourcePanel()
+        self.source.breakpoints_changed.connect(self._breakpoints_edited)
+        self.source.step_requested.connect(self.source_step_requested)
+        self.tabs.addTab(self.source, "Source")
+        self.breakpoints = BreakpointPanel()
+        self.breakpoints.changed.connect(self.breakpoints_changed)
+        self.breakpoints.line_removed.connect(self.source.breakpoints.discard)
+        self.breakpoints.line_removed.connect(lambda _line: self._breakpoints_edited())
+        self.tabs.addTab(self.breakpoints, "Breakpoints")
 
         # Tab 1: Pins & Ports
         self.pin_table = QTableWidget(0, 4)
@@ -225,6 +238,32 @@ class DebuggerDock(QDockWidget):
         lay.addWidget(self.tabs, 1)
         self.setWidget(scrollable(body))
 
+    # ------------------------------------------------------- source and breakpoints
+    def _breakpoints_edited(self) -> None:
+        self.source._mark()
+        self.breakpoints.show_lines(list(self.source.breakpoints))
+        self.breakpoints_changed.emit()
+
+    def all_breakpoints(self) -> tuple[list, list]:
+        """(controller, file, line) and (net or pin, kind, value, label), as `LiveClient.set_breakpoints` takes them."""
+        return sorted(self.source.breakpoints), list(self.breakpoints.conditions)
+
+    def clear_breakpoints(self) -> None:
+        self.source.breakpoints.clear()
+        self.breakpoints.conditions.clear()
+        self._breakpoints_edited()
+
+    def show_halt(self, halt: dict) -> None:
+        """Bring the reason of a pause to the front."""
+        hit = self.source.breakpoint_at_stop(halt["ref"]) if halt["ref"] else (halt["net"],)
+        self.breakpoints.show_lines(list(self.source.breakpoints), hit)
+        self.tabs.setCurrentWidget(self.source if halt["ref"] else self.breakpoints)
+
+    def leave_halt(self) -> None:
+        """The run goes on: no current line, no steps, no breakpoint marked as the reason of a pause."""
+        self.source.show_states({})
+        self.breakpoints.show_lines(list(self.source.breakpoints))
+
     def add_watch(self, expr: str) -> None:
         cleaned = expr.strip()
         if cleaned and cleaned not in self._watch_exprs:
@@ -307,6 +346,7 @@ class DebuggerDock(QDockWidget):
     def clear(self) -> None:
         self._prev_pins.clear()
         self._prev_watches.clear()
+        self.leave_halt()
         self.pin_table.setRowCount(0)
         self.cpu_summary.setText("Idle - enable Live Interactive MCU Mode or run a capture.")
 

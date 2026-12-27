@@ -1,0 +1,71 @@
+# Source-level debugging
+
+The **VSM Debugger** shows the C source of the firmware next to the running circuit. A breakpoint on a source line or on a net pauses the whole simulation, circuit and controller, at that moment.
+
+![A breakpoint in the STM32 example](ui/source_debugging.png)
+
+Try it: **Demos > STM32 Source Debugging (RC oscillator)**, or the MSP430 version of the same circuit. The firmware charges a capacitor through a resistor, measures it and turns at 1 V and 2 V.
+
+## Use
+
+1. Compile the firmware with `-g` and choose the **ELF** file in the properties of the part. HEX and BIN files do not contain source lines.
+2. Open the debugger with **View > VSM DEBUGGER**. The *Source* tab shows the file that contains `main()`.
+3. Click a line number to set or remove a breakpoint, or press **F9** in the text. Bold numbers have machine code; a click on another line uses the next one that has.
+4. Run (F12). At a breakpoint the line, the call stack and the variables are shown. Values that changed since the previous pause are highlighted.
+
+| Command | Key | Runs until |
+|---|---|---|
+| Step into | F11 | the next source line, also in a called function |
+| Step over | Ctrl+F11 | the next source line of this function or its caller |
+| Step out | Shift+F11 | the function returns |
+| Run | F12 | the next breakpoint |
+
+A step runs the circuit too, at the selected speed. Interrupts are served during a step but do not end it. A step that waits for something, for example over `while (!ready) {}`, takes until it happens; Pause ends it.
+
+### Conditions on nets
+
+The *Breakpoints* tab lists all breakpoints and adds conditions: choose a probe, a net name or a pin (`R1.B`), the kind and a voltage.
+
+| Kind | Pauses when |
+|---|---|
+| goes above / goes below | the voltage passes the limit in that direction |
+| rising / falling / any edge | the net changes its logic level; below 30 % of the given supply is low, above 70 % is high |
+
+A condition is met when it *becomes* true. One that already holds has to end first. Conditions work in circuits without a controller as well.
+
+## How exact it is
+
+- A line breakpoint stops before the first instruction of the line, and the circuit stops at the clock cycle of that instruction.
+- A net condition stops at the solver step that contains the crossing. The steps are shortened on the way there: in the example circuit the pause is less than 1 mV beyond the limit. A net that jumps within one step, such as a switched output, is caught at the end of the edge.
+- The controller is computed up to 1 ms ahead of the circuit. When a net condition is met in between, it goes back and repeats its run up to that moment, so the source line belongs to the same instant. Controllers in external simulators (simavr, gpsim) cannot go back and stay up to one exchange ahead.
+- Breakpoints do not change what the firmware does. Without breakpoints the debugger has no measurable effect on the speed. A net condition makes the run slower, because the solver stops at least once per millisecond.
+
+## Limits
+
+- Built-in Cortex-M4 and MSP430 cores only.
+- DWARF versions 2 to 5, 32-bit, in the ELF file itself. Split debug information (`-gsplit-dwarf`) is not read.
+- Shown are parameters, local variables, and the global and static variables of the current source file: numbers, enumerations, pointers, arrays (first 64 elements), structures, unions and bit fields. Values cannot be changed. There are no expressions.
+- In optimized code variables may be shown as *optimized out*, and steps can jump back and forth between lines. That is what the compiler recorded. `-Og` or `-O0` avoids it.
+- The call stack ends at an exception that interrupted code on the process stack (PSP), as under an RTOS.
+- Breakpoints belong to the open window and are not saved in the project.
+
+The source is searched at the recorded path, next to the ELF file, in its parent folders, and in the folders given with *Locate source...*. Network paths in a firmware file are ignored.
+
+## How it is tested
+
+`tests/test_source_debug.py` checks line lookup, steps through recursion, inlined functions and interrupts, variables, and both kinds of breakpoints on both cores; `tests/test_source_debug_ui.py` does the same through the window. During development the source line of all 4351 code addresses of the three test programs was compared with `llvm-symbolizer`, without a difference. All three were compiled by LLVM; files of GCC follow the same standard but were not tested, because no GCC for these processors was available.
+
+`pyvsm/examples/source_debug/build.py` and `tests/fixtures/arm/build.py` rebuild the programs. They refuse to write files that contain paths of the build computer.
+
+## From Python
+
+```python
+from pyvsm.live import LiveSession
+from pyvsm.model.demos import stm32_source_debugging
+
+with LiveSession(stm32_source_debugging()) as session:
+    session.set_breakpoints([("U1", "stm32_oscillator.c", 47)], [("C1.A", "above", 1.5, "VC")])
+    session.advance(1.0)                    # ends at the first breakpoint
+    print(session.time, session.halt)
+    print(session.source_state("U1")["variables"])
+```

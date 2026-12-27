@@ -4,6 +4,7 @@ Layouts are hand-placed on the 20 px grid; every wire endpoint sits exactly on a
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from .circuit import CircuitGraph
@@ -190,6 +191,45 @@ def mechatronics_bench() -> CircuitGraph:
     return _finish(c)
 
 
+def _oscillator(kind: K, prefix: str, firmware: str) -> CircuitGraph:
+    """A controller charges C1 through R1, measures its voltage and turns at 1 V and 2 V."""
+    c = CircuitGraph()
+    path = Path(__file__).resolve().parents[1] / "examples" / "source_debug" / firmware
+    c.add_component(kind, (24, 14), params={"firmware": str(path)}, ref="U1")
+    c.add_component(K.POWER_RAIL, (20, 5), params={"rail": "VDD", "voltage": "3.3", "drive_dc": True})
+    c.add_component(K.RESISTOR, (14, 13), params={"value": "10k"})
+    c.add_component(K.CAPACITOR, (12, 16), 90, {"value": "10u"})
+    c.add_component(K.RESISTOR, (14, 25), params={"value": "220"})
+    c.add_component(K.LED, (8, 25), 180)
+    c.add_component(K.GND, (12, 20))
+    c.add_component(K.GND, (6, 28))
+    pins = c.components["U1"].world_pins()
+    supply, ground = (pins[name] for name in (("VDD", "VSS") if kind == K.STM32F407 else ("VCC", "GND")))
+    sense, drive, led = (pins[f"{prefix}{n}"] for n in (0, 1, 5))
+    c.add_wire_path([(20, 5), supply])
+    c.add_wire_path([ground, (8, ground[1]), (8, 20), (12, 20)])
+    c.add_wire_path([drive, (16, 13)])
+    c.add_wire_path([sense, (12, 11), (12, 14)])
+    c.add_wire_path([(12, 18), (12, 20)])
+    c.add_wire_path([led, (18, 21), (18, 25), (16, 25)])
+    c.add_wire_path([(12, 25), (10, 25)])
+    c.add_wire_path([(6, 25), (6, 28)])
+    c.add_probe((16, 11), "VC")
+    c.add_probe((18, 13), "DRIVE")
+    c.add_note("VSM Debugger > Source: click a line number to pause there, or add a condition on VC", (4, 2))
+    return _finish(c)
+
+
+def stm32_source_debugging() -> CircuitGraph:
+    """STM32F407 with C firmware and its source: line breakpoints, steps, variables and net conditions."""
+    return _oscillator(K.STM32F407, "PA", "stm32_oscillator.elf")
+
+
+def msp430_source_debugging() -> CircuitGraph:
+    """The same circuit with an MSP430G2553."""
+    return _oscillator(K.MSP430G2553, "P1_", "msp430_oscillator.elf")
+
+
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "Voltage Divider": voltage_divider,
     "RC Filter + Switch": rc_switch,
@@ -203,5 +243,11 @@ INSTRUMENT_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "Signal Gen + RC Filter + Scope & Counter": siggen_filter_bench,
 }
 
-__all__ = ["DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
-           "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "Point"]
+FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
+    "STM32 Source Debugging (RC oscillator)": stm32_source_debugging,
+    "MSP430 Source Debugging (RC oscillator)": msp430_source_debugging,
+}
+
+__all__ = ["DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+           "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
+           "msp430_source_debugging", "Point"]

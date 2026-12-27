@@ -51,6 +51,8 @@ class Worker:
         self.serial: dict[str, bytearray] = {}
         self.steps_done = 0
         self.sent_extracted = None
+        self.source = False                 # send source position and variables while paused
+        self.halt: dict | None = None       # the breakpoint that caused the pause, for the next frame
         self._set_clock()
         threading.Thread(target=self._read, args=(stdin,), daemon=True).start()
 
@@ -75,18 +77,26 @@ class Worker:
         elif name == "update":
             self.update(args[0])
         elif name == "run":
-            self.running = True
-            self._set_clock()
+            self.session.cancel_steps()
+            self.go()
         elif name == "pause":
             self.running = False
+            self.session.cancel_steps()
             self.dirty = True
+        elif name == "breakpoints":
+            self.set_breakpoints(*args)
+        elif name == "source_step":
+            self.source_step(*args)
         elif name == "speed":
             self.speed = float(args[0])
             self._set_clock()
         elif name == "step":
+            self.session.cancel_steps()
+            self.session.leave_breakpoints()
             self.session.advance(float(args[0]))
             self.steps_done += 1
             self.dirty = True
+            self.check_halt()
         elif name == "uart":
             ref, data = args
             self.send_uart(ref, data)
@@ -96,6 +106,32 @@ class Worker:
             return False
         return True
 
+    def go(self) -> None:
+        self.session.leave_breakpoints()
+        self.running = True
+        self._set_clock()
+
+    def set_breakpoints(self, lines: list, conditions: list) -> None:
+        problems = self.session.set_breakpoints(lines, conditions)
+        if problems:
+            self.send("notice", "Breakpoint not set: " + "; ".join(problems))
+
+    def source_step(self, ref: str, kind: str) -> None:
+        """Run to the next source line. The step ends like a breakpoint."""
+        from .debugger import DebugError
+        try:
+            self.session.start_source_step(ref, kind)
+        except DebugError as exc:
+            self.halt = dict(reason="refused", ref=ref, net="", text=str(exc))
+            self.dirty = True
+            return
+        self.go()
+
+    def check_halt(self) -> None:
+        if self.session.halt:
+            self.halt, self.session.halt = self.session.halt, None
+            self.running, self.dirty = False, True
+
     def start(self, circuit_dict: dict, base_dir: str, options: dict) -> None:
         from ..model import CircuitGraph
         from .session import LiveSession
@@ -104,6 +140,8 @@ class Worker:
         self.session = LiveSession(circuit, base_dir, coupling_s=options.get("coupling_s"), max_step=options.get("max_step"))
         self.speed = float(options.get("speed", 1.0))
         self._connect_decoders()
+        self.source = bool(options.get("source"))
+        self.set_breakpoints(*options.get("breakpoints", ([], [])))
         self.running = bool(options.get("run", True))
         self.dirty = True
         self._set_clock()
@@ -170,6 +208,9 @@ class Worker:
             cores[ref] = {"label": core.label, "registers": core.registers(), "memory": core.memory(),
                           "messages": list(core.messages()), "uart": bytes(core.uart_out)}
             core.uart_out.clear()
+            if self.source and not self.running and core.source_level:
+                cores[ref]["source"] = s.source_state(ref)
+        halt, self.halt = self.halt, None
         serial, self.serial = {ref: bytes(data) for ref, data in self.serial.items()}, {}
         extracted, self.sent_extracted = None if s.ext is self.sent_extracted else s.ext, s.ext
         now = time.perf_counter()
@@ -179,7 +220,7 @@ class Worker:
             self.rate_from = (now, s.time)
         return {"time": s.time, "running": self.running, "rate": self.rate if self.running else None,
                 "steps": self.steps_done, "extracted": extracted, "volts": s.voltages(), "currents": s.currents(),
-                "t": t, "v": volts, "i": amps, "cores": cores, "serial": serial, "rebuilds": s.rebuilds}
+                "t": t, "v": volts, "i": amps, "cores": cores, "serial": serial, "rebuilds": s.rebuilds, "halt": halt}
 
     # --------------------------------------------------------------------- loop
     def loop(self) -> None:
@@ -198,6 +239,7 @@ class Worker:
                 if ahead > 0:
                     self.session.advance_wall(ahead, BUDGET_S)
                     self.dirty = True
+                    self.check_halt()
                     wait = 0.0
                 else:
                     wait = min(0.02, -ahead / self.speed + 0.002)

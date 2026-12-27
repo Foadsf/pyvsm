@@ -46,6 +46,8 @@ class MSP430Core:
         self.p1_ext = self.p2_ext = 0
         self.uart_tx = bytearray()
         self.lockstep = False
+        self.watch = None                                   # debugger, see CortexMCore
+        self.skip, self.stopped = -1, False
         self.pin_events: list[tuple[int, str, int]] = []
         self.reset()
 
@@ -72,6 +74,7 @@ class MSP430Core:
         self._dirty = True
         self._due = 0
         self._started = False
+        self.interrupt_depth = 0
 
     def load_code(self, code: bytes, origin: int = 0xC000) -> None:
         self.mem[:] = bytes(65536)
@@ -438,6 +441,7 @@ class MSP430Core:
         if source == "wdt":
             self.mem[IFG1] &= ~1
         self.cycles += 6
+        self.interrupt_depth += 1
         self._dirty = True
         return True
 
@@ -566,6 +570,7 @@ class MSP430Core:
             r[2] = self.read16(r[1])
             r[0] = self.read16(r[1] + 2)
             r[1] = r[1] + 4 & 0xFFFF
+            self.interrupt_depth = max(0, self.interrupt_depth - 1)
             self._dirty = True
             return 5
         value, addr, cost = self._operand(reg, mode, byte)
@@ -596,8 +601,9 @@ class MSP430Core:
 
     def run_until(self, target: int) -> int:
         """Run to MCLK cycle `target`; earlier only for lockstep. Returns the cycle reached."""
-        r = self.regs
-        while self.cycles < target:
+        r, watch = self.regs, self.watch
+        self.stopped = False
+        while self.cycles < target and not self.stopped:
             self._refresh()
             if r[2] & SR_GIE and self._interrupt():
                 continue
@@ -607,6 +613,15 @@ class MSP430Core:
                 continue
             try:
                 while self.cycles < limit and not self._dirty:
+                    if watch is not None:
+                        pc = r[0]
+                        if pc != self.skip and watch(pc):
+                            self.skip, self.stopped = pc, True
+                            break
+                        self.step()
+                        if pc == self.skip:
+                            self.skip = -1
+                        continue
                     self.step()
             except _SyncNeeded:
                 break
@@ -619,6 +634,10 @@ class MSP430Core:
         return self.cycles - start
 
     # --------------------------------------------------------------- inspection
+    def peek(self, addr: int, size: int) -> bytes | None:
+        """Memory contents without side effects."""
+        return bytes(self.mem[addr:addr + size]) if 0 <= addr and 0 < size and addr + size <= 65536 else None
+
     def pin_drive(self, port: int, bit: int) -> tuple[int | None, int]:
         """(level or None, pull: 1 up, -1 down, 0 none) of P1.bit or P2.bit."""
         base, mask, m = P1IN if port == 1 else P2IN, 1 << bit, self.mem
