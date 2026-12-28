@@ -17,7 +17,7 @@ Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) shi
 | macOS | `arm64` (Apple Silicon) | `pyvsm-<version>-macos-arm64` |
 | macOS | `x64` (Intel) | `pyvsm-<version>-macos-x64` |
 
-All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
+All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). The first start unpacks the program and shows its progress. On Windows a double click opens only the PyVSM window; in a terminal the same file is a command-line program. To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
 
 Not every release has all six files; the release page lists what was built.
 

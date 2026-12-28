@@ -472,6 +472,34 @@ def trim_runtime(runtime_dir: Path) -> None:
     rmtree(site_dir / "pyqtgraph" / "examples")
 
 
+CONSOLE_MANIFEST = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
+    </windowsSettings>
+  </application>
+</assembly>
+"""
+
+
+def add_manifest(exe: Path, manifest: bytes = CONSOLE_MANIFEST) -> None:
+    """Tell Windows 11 24H2 and later not to open a console when the program is double-clicked."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.BeginUpdateResourceW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL]
+    kernel32.BeginUpdateResourceW.restype = wintypes.HANDLE
+    kernel32.UpdateResourceW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD,
+                                         ctypes.c_char_p, wintypes.DWORD]
+    kernel32.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    handle = kernel32.BeginUpdateResourceW(str(exe), False)
+    manifest_type, program = 24, 1                  # RT_MANIFEST, CREATEPROCESS_MANIFEST_RESOURCE_ID
+    if (not handle or not kernel32.UpdateResourceW(handle, manifest_type, program, 0, manifest, len(manifest))
+            or not kernel32.EndUpdateResourceW(handle, False)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def build_monolith(
     version: str,
     out_dir: Path,
@@ -518,6 +546,9 @@ def build_monolith(
         cwd=str(monolith_src),
         env=go_env,
     )
+
+    if os_tag == "windows":
+        add_manifest(out_bin)
 
     subprocess.check_call([str(out_bin), "--version"])
     subprocess.check_call([str(out_bin), "--verify"])
