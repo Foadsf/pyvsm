@@ -1,6 +1,7 @@
 """The controller cores against references that were written independently of PyVSM, recorded in fixtures."""
 from __future__ import annotations
 
+from array import array
 import gzip
 import importlib.util
 import json
@@ -70,14 +71,14 @@ def test_an_interrupt_keeps_the_floating_point_registers():
     core.scs[0xE000ED88] = 0xF << 20
     core.vtor = 0x20000000                                  # vectors in RAM: SysTick at 0x08000040
     core.write32(0x20000000 + 4 * 15, 0x08000041)
-    core.s[:] = [0x3F800000 + i for i in range(32)]
+    core.s[:] = array("I", [0x3F800000 + i for i in range(32)])
     core.fpscr, core.ge, core.control = 0x20000000, 0b1010, 4
     sp, lr = core.regs[13], core.regs[14]
     core._enter(15, 0x08000044)
     assert core.regs[13] == sp - 104 and core.regs[14] == 0xFFFFFFE9 and not core.control & 4
-    core.s[:16], core.fpscr, core.ge = [0] * 16, 0, 0
+    core.s[:16], core.fpscr, core.ge = array("I", [0] * 16), 0, 0
     core._bx(core.regs[14])
-    assert core.s == [0x3F800000 + i for i in range(32)] and core.fpscr == 0x20000000 and core.ge == 0b1010
+    assert list(core.s) == [0x3F800000 + i for i in range(32)] and core.fpscr == 0x20000000 and core.ge == 0b1010
     assert (core.regs[13], core.regs[14], core.regs[15], core.control & 4) == (sp, lr, 0x08000044, 4)
 
 

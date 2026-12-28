@@ -6,6 +6,7 @@ A5 (encoding) and A7 (instruction details). `core` provides regs, flags (n z c v
 
 from __future__ import annotations
 
+from .block_translate import LOOK
 from .thumb_fpu import decode_extra
 
 M = 0xFFFFFFFF
@@ -300,7 +301,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
         if hw >> 8 == 0xDF:
             def svc():
                 core.pending.add(11)
-                core._dirty = True
+                core._dirty = LOOK
             return svc, 2, 1
         if top == 28:
             return branch(_signed(hw & 0x7FF, 11) * 2), 2, 2
@@ -340,7 +341,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
                         core.primask = hw >> 4 & 1
                     if hw & 1:
                         core.faultmask = hw >> 4 & 1
-                    core._dirty = True
+                    core._dirty = LOOK
                 return cps, 2, 1
             if hw >> 8 == 0xBE:
                 undefined("breakpoint (BKPT)")
@@ -652,7 +653,7 @@ def _hint(core, kind: int):
                 core._event = False
             else:
                 core.waiting = True
-            core._dirty = True
+            core._dirty = LOOK
         return wait
     if kind == 4:
         def sev():
@@ -700,5 +701,5 @@ def _msr(core, rn: int, special: int, undefined, mask: int):
                 core.regs[13], core.other_sp = core.other_sp, core.regs[13]
                 core.control = core.control & ~2 | value & 2
             core.control = core.control & ~5 | value & 5
-        core._dirty = True
+        core._dirty = LOOK
     return run

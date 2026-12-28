@@ -2,7 +2,7 @@
 
 Written from the ARMv7-M Architecture Reference Manual (DDI 0403), chapters A5 to A7. `decode_extra`
 returns (closure, size, cycles) like `thumb_decode.decode`, or None for an instruction that is not one
-of these. The 32 single registers are kept as bit patterns in `core.s`.
+of these. `core.s` shows the 32 single registers as bit patterns.
 
 Python calculates in double precision. For + - * / and the square root, rounding that to single precision
 gives the correctly rounded result; the fused multiply-add rounds its sum to odd first. FPSCR gets the

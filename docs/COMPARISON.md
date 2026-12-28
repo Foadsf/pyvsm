@@ -26,7 +26,7 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 ## What would close the gap
 
-1. Speed of the STM32F407 and MSP430 cores: their demos run at 0.2 to 0.4 of real time, because they interpret every instruction. The ATmega328P core translates code that runs often.
+1. Speed of the STM32F407: 2 to 13 million clock cycles per second, while the chip runs at 16 to 168 MHz. Programs that mostly wait are fast enough, long calculations are not ([figures](LIVE_SIMULATION.md#the-other-cores)).
 2. An MCP server on top of the Python API, so that an agent can build, run and measure a circuit.
 3. Reference results stored with a project and compared after each change, so that a circuit has regression tests.
 4. A GDB port on the built-in cores, for debugging from other development environments.

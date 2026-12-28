@@ -38,7 +38,7 @@ A condition is met when it *becomes* true. One that already holds has to end fir
 - A line breakpoint stops before the first instruction of the line, and the circuit stops at the clock cycle of that instruction.
 - A net condition stops at the solver step that contains the crossing. The steps are shortened on the way there: in the example circuit the pause is less than 1 mV beyond the limit. A net that jumps within one step, such as a switched output, is caught at the end of the edge.
 - The controller is computed up to 1 ms ahead of the circuit. When a net condition is met in between, it goes back and repeats its run up to that moment, so the source line belongs to the same instant. Controllers in external simulators (simavr, gpsim) cannot go back and stay up to one exchange ahead.
-- Breakpoints do not change what the firmware does. Without breakpoints the debugger has no measurable effect on the speed. A net condition makes the run slower, because the solver stops at least once per millisecond.
+- Breakpoints do not change what the firmware does. Breakpoints on lines have no measurable effect on the speed; a step runs at a tenth of it or less while the CPU calculates. A net condition makes the run slower, because the solver stops at least once per millisecond.
 
 ## Limits
 

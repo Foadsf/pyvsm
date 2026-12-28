@@ -40,6 +40,8 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | ATmega328P weather station (BME280, DS3231, OLED on I2C) | 1.1 to 1.4 |
 | ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
 | ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
+| STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
+| MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
 A signal of frequency f needs at least 40 time steps per period, about 60 000 to 100 000 steps per second are possible, and that decides the pace of analog circuits.
@@ -71,6 +73,18 @@ A PWM output switches the circuit twice per period, and that takes most of the t
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
 
 ### The other cores
+
+Code of the STM32F407 and the MSP430 that runs often is translated to Python functions as well; waiting loops and delay loops are skipped in one step. Calculations then run at these speeds, measured in processor time with small test programs (checksum, sorting, filter, matrix product, delay) that a compiler built with and without optimization:
+
+| Core | Interpreter only | With translation |
+|---|---|---|
+| STM32F407, integers | 0.6 to 0.8 million cycles per second | 3 to 13 |
+| STM32F407, floating point | 0.3 to 0.6 | 2 to 3.4 |
+| MSP430G2553 | 0.3 to 0.6 | 6 to 16 |
+
+So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
+
+The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
 
 The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
 

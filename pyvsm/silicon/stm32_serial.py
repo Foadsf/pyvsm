@@ -77,11 +77,12 @@ class SpiUnit(_Unit):
         self.holding: int | None = None
         self.end = NEVER
 
-    def due(self) -> int:
-        return self.end
-
     def request(self) -> bool:
         return bool(self.cr2 & 0x40 and self.rxne or self.cr2 & 0x80 and self.txe or self.cr2 & 0x20 and self.overrun)
+
+    def steady(self, off: int) -> bool:
+        """Whether reading this register changes nothing. Its value changes at events only."""
+        return off != 0x0C and not self._overrun_read
 
     def _start(self, value: int, at: int) -> None:
         half = (1 << (self.cr1 >> 3 & 7)) * self.core.bus_divider(2)
@@ -162,8 +163,9 @@ class I2cUnit(_Unit):
         self.last = False                                   # the last byte was not acknowledged: no more follow
         self._sr1_read = False
 
-    def due(self) -> int:
-        return self.end
+    def steady(self, off: int) -> bool:
+        """Whether reading this register changes nothing. Its value changes at events only."""
+        return off not in (0x10, 0x18)
 
     def request(self) -> tuple[bool, bool]:
         """(event interrupt, error interrupt)."""

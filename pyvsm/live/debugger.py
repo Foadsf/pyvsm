@@ -20,7 +20,7 @@ class DebugError(ValueError):
 
 
 class CoreDebugger:
-    """Stops one CPU by means of its `watch` hook. The CPU runs at full speed while nothing is set."""
+    """Stops one CPU at addresses (`breakpoints`), or in a step by asking before every instruction (`watch`)."""
 
     def __init__(self, cpu, program: Program) -> None:
         self.cpu, self.program = cpu, program
@@ -35,7 +35,7 @@ class CoreDebugger:
         return data
 
     def _arm(self) -> None:
-        self.cpu.watch = self._step or (self.breakpoints.__contains__ if self.breakpoints else None)
+        self.cpu.watch, self.cpu.breakpoints = self._step, self.breakpoints
 
     def set_breakpoints(self, lines: list[tuple[str, int]]) -> list[str]:
         """Replace all breakpoints; returns what could not be set."""
