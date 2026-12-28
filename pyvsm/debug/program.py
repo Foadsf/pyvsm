@@ -254,7 +254,8 @@ class Program:
         values = struct.unpack("<8I", read(registers[13], 32))
         out = list(registers)
         out[0:4], out[12], out[14], out[15] = values[:4], values[4], values[5], values[6] & ~1
-        out[13] = registers[13] + 32 + 4 * (values[7] >> 9 & 1)
+        size = 32 if code & 0x10 else 104                   # with the registers of the FPU
+        out[13] = registers[13] + size + 4 * (values[7] >> 9 & 1)
         return out
 
     def frame_address(self, registers: list[int], read) -> int:

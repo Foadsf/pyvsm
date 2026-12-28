@@ -28,4 +28,5 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 1. Source-level debugging for the other controllers, and for firmware without DWARF information.
 2. SPI reception, I2C and DMA in the built-in cores, and more controllers.
-3. Peripheral models that decode their buses in the circuit.
+3. Speed of the STM32F407 and MSP430 cores: their demos run at 0.2 to 0.4 of real time, because they interpret every instruction. The ATmega328P core translates code that runs often.
+4. Peripheral models that decode their buses in the circuit.

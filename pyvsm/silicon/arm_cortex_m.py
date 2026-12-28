@@ -1,9 +1,10 @@
-"""Clean-room ARM Cortex-M (ARMv7-M integer instruction set) core with STM32F4 peripherals.
+"""Clean-room ARM Cortex-M4 core (ARMv7E-M with single precision floating point) with STM32F4 peripherals.
 
-CPU: Thumb-16 and Thumb-32 integer instructions, IT blocks, exceptions with priorities and
-nesting (NMI/HardFault/SVCall/PendSV/SysTick/IRQ), MSP/PSP, PRIMASK/BASEPRI, bit banding.
-There is no FPU: a floating point instruction raises `CortexMFault` with its address, as does
-every other instruction the core does not implement. Nothing is skipped silently.
+CPU: Thumb-16 and Thumb-32 instructions, IT blocks, DSP extension and FPU (`thumb_fpu.py`),
+exceptions with priorities and nesting (NMI/HardFault/SVCall/PendSV/SysTick/IRQ), MSP/PSP,
+PRIMASK/BASEPRI, bit banding. An instruction the core does not implement, and floating point
+before the firmware has enabled the unit, raises `CortexMFault` with its address. Nothing is
+skipped silently.
 
 Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX, TIM2-TIM5
 with update/compare interrupts and PWM outputs, ADC1 with channel selection, SysTick, NVIC.
@@ -19,6 +20,8 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+
+from .thumb_fpu import FloatingPoint
 
 RCC_BASE = 0x40023800
 GPIOA_BASE, GPIOB_BASE, GPIOC_BASE, GPIOD_BASE = 0x40020000, 0x40020400, 0x40020800, 0x40020C00
@@ -223,7 +226,7 @@ class _Usart:
 
 
 class CortexMCore:
-    """ARMv7-M integer core. Instructions are decoded once per address into closures."""
+    """ARMv7E-M core. Instructions are decoded once per address into closures."""
 
     def __init__(self, variant: str = "STM32F407VG", clock_hz: float = 16e6, strict_clock_gate: bool = True,
                  flash_size: int = 1 << 20, sram_size: int = 128 << 10) -> None:
@@ -244,13 +247,16 @@ class CortexMCore:
         self.skip, self.stopped = -1, False
         self.pin_events: list[tuple[int, str, int]] = []   # cycle, port, -
         self.regs = [0] * 16
+        self.s, self.fp = [0] * 32, FloatingPoint(self)     # single precision registers, as bit patterns
         self._code: dict[int, tuple] = {}
         self._code_it: dict[int, tuple] = {}
         self.reset()
 
     # --------------------------------------------------------------- lifecycle
     def reset(self) -> None:
-        self.n = self.z = self.c = self.v = self.q = 0
+        self.n = self.z = self.c = self.v = self.q = self.ge = 0
+        self.s[:] = [0] * 32
+        self.fpscr, self.fpccr = 0, 0xC0000000
         self.it = self.ipsr = self.primask = self.basepri = self.faultmask = self.control = 0
         self.cycles = 0
         self.halted = False
@@ -312,11 +318,12 @@ class CortexMCore:
 
     @property
     def xpsr(self) -> int:
-        return (self.n << 31 | self.z << 30 | self.c << 29 | self.v << 28 | self.q << 27 | 1 << 24
+        return (self.n << 31 | self.z << 30 | self.c << 29 | self.v << 28 | self.q << 27 | 1 << 24 | self.ge << 16
                 | (self.it & 3) << 25 | (self.it >> 2) << 10 | self.ipsr)
 
     def _set_apsr(self, value: int) -> None:
         self.n, self.z, self.c, self.v, self.q = (value >> b & 1 for b in (31, 30, 29, 28, 27))
+        self.ge = value >> 16 & 15
 
     @property
     def rcc_ahb1enr(self) -> int:
@@ -612,6 +619,8 @@ class CortexMCore:
             return self.vtor
         if addr == 0xE0001004:
             return self.cycles & _M
+        if off == 0xF34:
+            return self.fpccr
         return self.scs.get(addr, 0)
 
     def _scs_write(self, addr: int, value: int) -> None:
@@ -656,6 +665,8 @@ class CortexMCore:
             self.cycles = self._systick_sync = cycles
             for timer in self.timers.values():
                 timer.sync = cycles
+        elif off == 0xF34:
+            self.fpccr = value & 0xC0000000
         else:
             self.scs[addr] = value
 
@@ -729,13 +740,19 @@ class CortexMCore:
 
     def _enter(self, number: int, return_address: int) -> None:
         r = self.regs
+        floating = self.control >> 2 & 1                    # the interrupted code uses the FPU
         aligned = r[13] >> 2 & 1
-        r[13] = r[13] - 4 * aligned - 32
+        r[13] = r[13] - 4 * aligned - (104 if floating else 32)
         frame = (r[0], r[1], r[2], r[3], r[12], r[14], return_address, self.xpsr | aligned << 9)
         for i, value in enumerate(frame):
             self.write(r[13] + 4 * i, value, 4)
         psp = bool(self.control & 2)
         r[14] = 0xFFFFFFF1 if self.active else 0xFFFFFFFD if psp else 0xFFFFFFF9
+        if floating:                                        # stored at once, not when the handler needs it
+            for i, value in enumerate((*self.s[:16], self.fpscr)):
+                self.write(r[13] + 32 + 4 * i, value, 4)
+            self.control &= ~4
+            r[14] &= ~0x10
         if psp:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control &= ~2
@@ -755,7 +772,15 @@ class CortexMCore:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control |= 2
         values = [self.read(r[13] + 4 * i, 4) for i in range(8)]
-        r[13] += 32 + 4 * (values[7] >> 9 & 1)
+        if code & 0x10:
+            self.control &= ~4
+            r[13] += 32
+        else:
+            saved = [self.read(r[13] + 32 + 4 * i, 4) for i in range(17)]
+            self.s[:16], self.fpscr = saved[:16], saved[16]
+            self.control |= 4
+            r[13] += 104
+        r[13] += 4 * (values[7] >> 9 & 1)
         r[0], r[1], r[2], r[3], r[12], r[14] = values[:6]
         r[15] = values[6] & ~1
         self._set_apsr(values[7])

@@ -45,7 +45,7 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | Part | Runs as | Notes |
 |---|---|---|
 | AT89C51 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART |
-| STM32F407 | built in | ARMv7-M integer instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1. No floating-point unit, DMA, SPI or I2C; code that uses the FPU stops with its address |
+| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1. No DMA, SPI or I2C. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, UART, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
 | ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI sends as a master but receives nothing, TWI answers as a bus without devices; the messages say so. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
@@ -68,7 +68,9 @@ Captures use simavr where it works, and otherwise this core; the result names th
 
 ### The other cores
 
-The Cortex-M core gives the same output as QEMU for the test program in `tests/fixtures/arm`; 36 randomly generated programs at three optimization levels were compared during development. The 8051 and MSP430 cores are tested against hand-computed results, not against a second simulator or hardware.
+The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
+
+The instructions of the MSP430 and 8051 cores were compared with the processor models that [binspec](https://github.com/Foadsf/binspec) takes from Ghidra: `python scripts/compare_binspec.py msp430 --binspec PROGRAM --replay binspec/tests/replay.py`. All instructions agree in every addressing mode that was tried, alone and in sequences. The few differences were examined one by one and are errors of the reference: `@Rn+` with the same register in the destination, a comparison that overflows, and adding #255 with carry. Ghidra does not model the AC and P flags and the overflow of an addition on the 8051; those, clock cycles and peripherals are tested against computed results only. None of the cores was compared with a real chip.
 
 ## Limits
 

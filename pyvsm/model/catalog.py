@@ -319,7 +319,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("script", "pins['D0'] = 1; pins['D1'] = 0", "text", "Controller Python code"),
                    ParamSpec("pins_mask", "auto", "text", "Active D0..D5 bitmask (auto)")),
                   category="Microcontrollers"),
-    ComponentSpec(K.STM32F407, "U", "STM32F407VG (Cortex-M4 integer core, built in)",
+    ComponentSpec(K.STM32F407, "U", "STM32F407VG (Cortex-M4F core, built in)",
                   (Pin("VDD", (-4, -7)), Pin("VSS", (-4, -5)),
                    *(Pin(f"PA{i}", (-4, -3 + 2 * i)) for i in range(6)),
                    *(Pin(f"PB{i}", (4, -7 + 2 * i)) for i in range(6)),

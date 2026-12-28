@@ -121,7 +121,7 @@ class _CycleCore(LiveCore):
     """A built-in CPU with `cycles`, `run_until`, `lockstep` and an event list."""
     event_list = "pin_events"
     # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
-    constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops"}
+    constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops", "fp"}
 
     def __init__(self, comp, base_dir: Path, cpu, cycle_hz: float) -> None:
         super().__init__(comp, base_dir)
@@ -215,7 +215,7 @@ class Mcs51Live(_CycleCore):
 
 class CortexLive(_CycleCore):
     supply = ("VDD", "VSS")
-    label = "built-in Cortex-M4 (integer)"
+    label = "built-in Cortex-M4F"
     source_level = True
 
     def __init__(self, comp, base_dir):

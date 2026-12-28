@@ -6,6 +6,8 @@ A5 (encoding) and A7 (instruction details). `core` provides regs, flags (n z c v
 
 from __future__ import annotations
 
+from .thumb_fpu import decode_extra
+
 M = 0xFFFFFFFF
 
 
@@ -351,6 +353,9 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
         undefined()
 
     # ------------------------------------------------------------------ 32 bit
+    extra = decode_extra(core, pc, hw, hw2, undefined)      # floating point and DSP
+    if extra is not None:
+        return extra
     rn, rd, rm = hw & 15, hw2 >> 8 & 15, hw2 & 15
     rt = hw2 >> 12
     s = bool(hw >> 4 & 1)
@@ -455,7 +460,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
                 return bcond_wide, 4, 1
             op = hw >> 4 & 0x7F
             if op in (0x38, 0x39):
-                return _msr(core, rn, hw2 & 0xFF, undefined), 4, 2
+                return _msr(core, rn, hw2 & 0xFF, undefined, hw2 >> 10 & 3), 4, 2
             if op in (0x3E, 0x3F):
                 return _mrs(core, rd, hw2 & 0xFF, undefined), 4, 2
             if op == 0x3A and not hw2 & 0xFF >= 5:
@@ -486,8 +491,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
         if op in (16, 18, 24, 26):                          # SSAT / USAT
             signed_sat = op < 24
             kind = 2 if op & 2 else 0
-            if op & 2 and not lsb:
-                undefined("instruction (SSAT16/USAT16)")
+
             low, high = (-(1 << last), (1 << last) - 1) if signed_sat else (0, (1 << last) - 1)
 
             def saturate():
@@ -568,8 +572,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
             return shift_wide, 4, 1
         if op2 & 8 and op < 6:                              # (S|U)XT(A)(B|H)
             rotation, bits, signed = 8 * (op2 & 3), {0: 16, 1: 16, 4: 8, 5: 8}.get(op, 0), not op & 1
-            if not bits:
-                undefined("instruction (XTB16)")
+
 
             def extend_add():
                 value = shift(r[rm], 3, rotation, 0)[0] & (1 << bits) - 1
@@ -589,12 +592,7 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
                 product = r[rn] * r[rm]
                 r[rd] = (r[ra] - product if op2 else product + (0 if ra == 15 else r[ra])) & M
             return mla, 4, 1 if ra == 15 else 2
-        if op == 1:                                         # SMUL<x><y> / SMLA<x><y>
-            def smlaxy():
-                a = _signed(r[rn] >> 16 * (op2 >> 1 & 1) & 0xFFFF, 16)
-                b = _signed(r[rm] >> 16 * (op2 & 1) & 0xFFFF, 16)
-                r[rd] = a * b + (0 if ra == 15 else r[ra]) & M
-            return smlaxy, 4, 1
+
         if op == 5 and op2 < 2:                             # SMMUL / SMMLA
             def smmul():
                 total = _signed(r[rn]) * _signed(r[rm]) + (0 if ra == 15 else r[ra] << 32) + (1 << 31 if op2 else 0)
@@ -669,20 +667,23 @@ def _mrs(core, rd: int, special: int, undefined):
                16: lambda: core.primask, 17: lambda: core.basepri, 18: lambda: core.basepri,
                19: lambda: core.faultmask, 20: lambda: core.control}
     if special < 8:
-        return lambda: core.regs.__setitem__(rd, core.xpsr & (0xF8000000 if special < 4 else 0) | (core.ipsr if special & 1 else 0))
+        return lambda: core.regs.__setitem__(rd, core.xpsr & (0xF80F0000 if special < 4 else 0) | (core.ipsr if special & 1 else 0))
     if special not in getters:
         undefined("special register")
     return lambda: core.regs.__setitem__(rd, getters[special]())
 
 
-def _msr(core, rn: int, special: int, undefined):
+def _msr(core, rn: int, special: int, undefined, mask: int):
     if special not in (*range(4), 8, 9, 16, 17, 18, 19, 20):
         undefined("special register")
 
     def run():
         value = core.regs[rn]
         if special < 4:
-            core._set_apsr(value)
+            if mask & 2:
+                core.n, core.z, core.c, core.v, core.q = (value >> b & 1 for b in (31, 30, 29, 28, 27))
+            if mask & 1:
+                core.ge = value >> 16 & 15
         elif special in (8, 9):
             if (special == 9) == bool(core.control & 2):
                 core.regs[13] = value & ~3
@@ -698,6 +699,6 @@ def _msr(core, rn: int, special: int, undefined):
             if not core.active and (value ^ core.control) & 2:
                 core.regs[13], core.other_sp = core.other_sp, core.regs[13]
                 core.control = core.control & ~2 | value & 2
-            core.control = core.control & ~1 | value & 1
+            core.control = core.control & ~5 | value & 5
         core._dirty = True
     return run
