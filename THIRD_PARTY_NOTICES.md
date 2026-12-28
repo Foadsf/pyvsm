@@ -8,7 +8,7 @@ PyVSM is licensed under GPL-3.0-or-later (see `LICENSE`). The items below contai
 
 ## AVR-LibC startup code in the AVR example firmware
 
-The prebuilt ATmega328P example images (`pyvsm/mcu/examples/ATMEGA328P/*/avr_feedback.elf` and `.hex`) were linked by avr-gcc with the AVR-LibC C runtime startup code and libgcc. libgcc is covered by the GCC Runtime Library Exception. AVR-LibC is distributed under the following terms (portions copyright the AVR-LibC contributors; the full list of holders is in AVR-LibC's `LICENSE` file, https://github.com/avrdudes/avr-libc):
+The prebuilt ATmega328P example images (`pyvsm/mcu/examples/ATMEGA328P/*/avr_feedback.elf` and `.hex`, `pyvsm/examples/peripherals/*.hex`) and the ATmega328P images of the tests (`tests/fixtures/parts/*.hex`) were linked by avr-gcc with the AVR-LibC C runtime startup code and libgcc. libgcc is covered by the GCC Runtime Library Exception. AVR-LibC is distributed under the following terms (portions copyright the AVR-LibC contributors; the full list of holders is in AVR-LibC's `LICENSE` file, https://github.com/avrdudes/avr-libc):
 
 > Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
 >
@@ -17,6 +17,10 @@ The prebuilt ATmega328P example images (`pyvsm/mcu/examples/ATMEGA328P/*/avr_fee
 > * Neither the name of the copyright holders nor the names of contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 >
 > THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Reference results from Ghidra's processor models
+
+`tests/fixtures/binspec/*.json.gz` hold random MSP430 and 8051 instructions with the register and memory contents that Ghidra's processor models give for them, computed with binspec (https://github.com/Foadsf/binspec). They contain results, no code of Ghidra. Ghidra is distributed under the Apache License 2.0 (https://github.com/NationalSecurityAgency/ghidra).
 
 ## PIC example firmware
 
