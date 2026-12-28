@@ -14,6 +14,7 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | Live edits during a run | values and wiring | see the vendor's manual |
 | Instruments | scope, logic analyser, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
 | Analyses | operating point, AC, DC, noise, transfer function, parametric, Monte Carlo, temperature | Advanced Simulation option |
+| ATmega328P without another program | yes, built in, checked against simavr | yes |
 | Several controllers in one circuit | yes | yes |
 | Automation | Python API, command line, [Board Link](BOARD_LINK.md) for external programs, readable JSON files | see the vendor |
 | Platforms | Windows (tested); Linux and macOS from source | Windows |
@@ -25,7 +26,6 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 ## What would close the gap
 
-1. An ATmega328P core that runs natively on Windows. Today it needs WSL and reaches about 0.4 of real time.
-2. Source-level debugging for the other controllers, and for firmware without DWARF information.
-3. SPI, I2C and DMA in the built-in cores, and more controllers.
-4. Peripheral models that decode their buses in the circuit.
+1. Source-level debugging for the other controllers, and for firmware without DWARF information.
+2. SPI reception, I2C and DMA in the built-in cores, and more controllers.
+3. Peripheral models that decode their buses in the circuit.

@@ -12,7 +12,8 @@
       "rotation_deg": 0,
       "params": {
         "firmware": "uno_io.elf",
-        "clock_hz": "16e6"
+        "clock_hz": "16e6",
+        "pwm": "average"
       }
     },
     {

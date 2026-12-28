@@ -138,9 +138,9 @@ def test_an_impossible_circuit_is_an_error_message(client):
 
 @needs_ngspice
 def test_serial_text_travels_over_the_net_in_both_directions(client, tmp_path):
-    from test_live_session import _hex
+    from avr_asm import intel_hex
     from test_mcs51_core import uart_echo
-    (tmp_path / "echo.hex").write_text(_hex(bytes(uart_echo())))
+    (tmp_path / "echo.hex").write_text(intel_hex(bytes(uart_echo())))
     circuit = CircuitGraph()
     circuit.add_component(K.AT89C51, (30, 20), params={"clock_hz": "11.0592e6", "firmware": "echo.hex"})
     cpu = circuit.components["U1"]
@@ -163,11 +163,11 @@ def test_serial_text_travels_over_the_net_in_both_directions(client, tmp_path):
 def test_command_line_capture_runs_a_built_in_controller(tmp_path):
     """The controller used to be a constant voltage in batch captures."""
     import json
-    from test_live_session import _hex
+    from avr_asm import intel_hex
     from pyvsm.mcu.cli import simulate
     from pyvsm.model import save_project
     # 500 machine cycles per half period, as in test_live_session
-    (tmp_path / "blink.hex").write_text(_hex(bytes([0xB2, 0x90, 0x7F, 0xF8, 0xDF, 0xFE, 0x80, 0xF8])))
+    (tmp_path / "blink.hex").write_text(intel_hex(bytes([0xB2, 0x90, 0x7F, 0xF8, 0xDF, 0xFE, 0x80, 0xF8])))
     circuit = CircuitGraph()
     cpu = circuit.components[circuit.add_component(K.AT89C51, (30, 20), params={"clock_hz": "12e6",
                                                                                "firmware": str(tmp_path / "blink.hex")})]

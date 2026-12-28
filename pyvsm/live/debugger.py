@@ -175,10 +175,14 @@ class NetCondition:
     def key(self) -> tuple:
         return self.net, self.kind, self.value
 
+    @staticmethod
+    def find(net: str, pin_to_node: dict[str, str]) -> str:
+        names = {name.lower(): name for name in pin_to_node.values()}
+        return pin_to_node.get(net) or names.get(net.lower(), "")
+
     def resolve(self, pin_to_node: dict[str, str]) -> str:
         """Find the node of a pin ("R1.B") or of a net name; returns the problem, if any."""
-        names = {name.lower(): name for name in pin_to_node.values()}
-        self.node = pin_to_node.get(self.net) or names.get(self.net.lower(), "")
+        self.node = self.find(self.net, pin_to_node)
         if self.node == "0":
             self.node = ""
             return f"{self.label} is ground"

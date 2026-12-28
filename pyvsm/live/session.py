@@ -10,6 +10,7 @@ analysis from the present node voltages; controllers keep running through it.
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 import math
 from pathlib import Path
@@ -25,13 +26,14 @@ from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
 from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import NetlistCompiler
-from .cores import CORES, LiveCore, PinState
+from .cores import CORES, LiveCore, PinState, make_core
 from .debugger import CoreDebugger, DebugError, NetCondition
 
 # Stored doubles after which the analysis restarts from its own state, to bound the memory (32 MB).
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
 MAX_DOUBLES = 4_000_000
 HARD_MAX_DOUBLES = 40_000_000
+STATEFUL = {K.CD4518, K.DFF, K.SN7448}
 _ERRORS = ("timestep too small", "fatal error", "error on line", "singular matrix", "no such vector", "aborted",
            "unknown subckt", "can't find model", "unable to find definition")
 
@@ -106,15 +108,27 @@ def _shift_waveform(line: str, origin: float) -> str:
     return f"{line[:match.start(2)]}{' '.join(values)}{line[match.end(2):]}"
 
 
+_Synchronise = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+_TIME_EPS = 1e-11       # two moments that are the same
+_EDGE = 1e-8            # an edge is recorded as two samples this far apart
+
+
 class LiveSession:
     """Not thread safe, and one per process: libngspice is a singleton."""
 
     # Whether `stop when time ge T` lands on T. Recent ngspice places a breakpoint of its own there; version 42
     # (Ubuntu 24.04) stops at the first step after T instead.
     _exact_stop: bool | None = None
+    _synchronise = None                         # the callback; ngspice keeps only its address
+    _current: "LiveSession | None" = None       # who receives it
 
     def __init__(self, circuit: CircuitGraph, base_dir: str | Path = ".", engine: LibNgspiceEngine | None = None,
-                 coupling_s: float | None = None, max_step: float | None = None) -> None:
+                 coupling_s: float | None = None, max_step: float | None = None, only_connected: bool = False) -> None:
+        """With `only_connected`, controller pins without a wire, a probe or another part are not solved.
+
+        That makes a part with many pins faster. `voltages` still reports their level, `samples` does not.
+        """
         reason = live_support(circuit)
         if reason:
             raise LiveError(reason)
@@ -138,6 +152,16 @@ class LiveSession:
         self._stuck_at = -1.0
         self.failed = False                     # the analysis is lost, not only an edit
         self._pending: list = []
+        # Pin changes that ngspice applies on its way: (time, ref, {pin: state}).
+        self._edges: deque[tuple[float, str, dict[str, PinState]]] = deque()
+        self._settle = math.inf                 # end of the short step that shows an edge
+        self._jump = False                      # the next step may go to the next edge at once
+        self._long_steps = True
+        self._until = 0.0
+        self._edge_error = ""
+        self.only_connected = only_connected
+        self._hidden: dict[str, set[str]] = {}  # the pins left out for `only_connected`
+        self._watched: set[str] = set()         # nets that had a breakpoint: their pins stay in the analysis
         self.halt: dict | None = None           # why the last `advance` ended early: a breakpoint or a step
         self._lines: list[tuple[str, str, int]] = []
         self._conditions: list[NetCondition] = []
@@ -163,7 +187,7 @@ class LiveSession:
                 self._late = [item for item in self._late if item[1] != ref]
         for ref, comp in wanted.items():
             if ref not in self.cores:
-                self.cores[ref] = CORES[comp.kind](comp, self.base_dir)
+                self.cores[ref] = make_core(comp, self.base_dir)
                 self._pin_states[ref] = self.cores[ref].pins()
             else:
                 self.cores[ref].comp = comp
@@ -171,14 +195,42 @@ class LiveSession:
     def _core_lines(self, ext) -> dict[str, list[str]]:
         """Every pin is a pair of resistances to the supply rails, so its current comes from the supply."""
         out = {}
+        hidden = self._find_hidden(ext)
         for ref, core in self.cores.items():
             vdd, vss = (ext.pin_to_node[f"{ref}.{name}"] for name in core.supply)
             lines = [f"R{ref}_supply {vdd} {vss} 1k"]
             for pin, state in self._pin_states[ref].items():
+                if pin in hidden[ref]:
+                    continue
                 node = ext.pin_to_node[f"{ref}.{pin}"]
                 lines += [f"R{ref}_{pin}_hi {vdd} {node} {state.high:.9g}", f"R{ref}_{pin}_lo {node} {vss} {state.low:.9g}",
                           f"R{ref}_{pin}_in {node} {vss} 10Meg"]
             out[ref] = lines
+        return out
+
+    def _find_hidden(self, ext) -> dict[str, set[str]]:
+        """Pins of controllers without a wire, a probe or another part. Solving them would cost time for nothing."""
+        # A probe on such a pin starts a new analysis, which logic parts would not survive.
+        if not self.only_connected or any(c.kind in STATEFUL for c in self.circuit.components.values()):
+            return {ref: set() for ref in self.cores}
+        used = [*ext.pin_to_node.values(), *ext.wire_to_node.values()]
+        used += [NetCondition.find(net, ext.pin_to_node) for net in self._watched]
+        for probe in self.circuit.probes.values():
+            used += [ext.point_to_node.get(p) for p in (probe.grid_pos, probe.reference) if p is not None]
+        single = {node for node in used if node and used.count(node) == 1}
+        return {ref: {pin for pin in core.io_pins if ext.pin_to_node[f"{ref}.{pin}"] in single} for ref, core in self.cores.items()}
+
+    def _hidden_volts(self) -> dict[str, float]:
+        """Levels of the pins that are not solved: nothing loads them."""
+        out, nodes = {}, self.ext.pin_to_node
+        for ref, pins in self._hidden.items():
+            if ref not in self.cores:
+                continue
+            vdd, vss = (self._volts.get(nodes[f"{ref}.{name}"], 0.0) for name in self.cores[ref].supply)
+            states = self._pin_states[ref]
+            for pin in pins:
+                up, down = 1 / states[pin].high, 1 / states[pin].low + 1e-7         # with the 10 Mohm of an input
+                out[nodes[f"{ref}.{pin}"]] = vss + up / (up + down) * (vdd - vss)
         return out
 
     def _compile(self, circuit: CircuitGraph):
@@ -208,13 +260,15 @@ class LiveSession:
         self.ext, deck = self._compile(self.circuit)
         self._resolve_conditions()
         self._deck_lines = deck.splitlines()
+        self._hidden = self._find_hidden(self.ext)
         periods = list(_source_periods(self.circuit))
         reactive = any(c.kind in (K.CAPACITOR, K.INDUCTOR, K.TRANSFORMER, K.DC_MOTOR, K.STEPPER_MOTOR, K.NE555, K.LM741)
                        for c in self.circuit.components.values())
         self.max_step = max(1e-9, min([self._step_limit, 1e-3 if reactive or self.cores else 5e-3, *(p / 40 for p in periods)]))
         self.interval = self._coupling or (20e-6 if len(self.cores) > 1
                                            else min((core.interval for core in self.cores.values()), default=1e-3))
-        nodes = sorted(set(self.ext.pin_to_node.values()) - {"0"})
+        hidden = {self.ext.pin_to_node[f"{ref}.{pin}"] for ref, pins in self._hidden.items() for pin in pins}
+        nodes = sorted(set(self.ext.pin_to_node.values()) - {"0"} - hidden)
         if not nodes:
             raise LiveError("circuit has no non-ground nodes to solve")
         extra = self.compiler.live_nodes(self.circuit)
@@ -222,8 +276,11 @@ class LiveSession:
         coils = [ln.split()[0].lower() for ln in _top_level(self._deck_lines, "L")]
         currents = list(dict.fromkeys(self.compiler.live_currents(self.circuit) + coils))
         cards = [f".ic v({n})={initial[n]:.9g}" for n in nodes + extra if n in initial]
-        stateful = {K.CD4518, K.DFF, K.SN7448}
-        self._digital = any(c.kind in stateful for c in self.circuit.components.values())
+        self._digital = any(c.kind in STATEFUL for c in self.circuit.components.values())
+        # Between two pin changes the integrator may try the whole distance in one step, unless something
+        # else (a waveform, an event-driven model) has moments of its own. Its error control stays in charge.
+        self._may_jump = not periods and not any(ln[:1] in "aA" for ln in self._deck_lines)
+        self._settle, self._jump = math.inf, False
         # ngspice reserves the memory for the whole analysis at its start, so the stop time follows from the
         # budget. No step is longer than max_step: the budget is always spent before the stop time.
         vectors = 1 + len(nodes) + len(extra) + len(currents)
@@ -291,7 +348,10 @@ class LiveSession:
         known = {condition.key: condition for condition in self._conditions}
         wanted = [NetCondition(*item) for item in conditions]
         self._conditions = [known.get(condition.key, condition) for condition in wanted]
+        self._watched |= {condition.net for condition in self._conditions}
         problems = self._resolve_conditions()
+        if self._find_hidden(self.ext) != self._hidden:
+            self.update(self.circuit)                   # the pin joins the analysis
         for condition in self._conditions:
             if condition.node in self._volts and condition.is_high is None:
                 condition.update(self._volts[condition.node])
@@ -389,6 +449,7 @@ class LiveSession:
             self.ext = ext
             self._resolve_conditions()
             self._deck_lines = deck.splitlines()
+            self._hidden = self._find_hidden(ext)
             if commands and not self._first:
                 for command in commands:
                     self._command(command)
@@ -439,15 +500,71 @@ class LiveSession:
                 return None
         return commands
 
+    def _show(self, ref: str, delta: dict[str, PinState]) -> dict[str, PinState]:
+        """Note the changes of pins that are not solved; returns the others."""
+        hidden = self._hidden[ref]
+        self._pin_states[ref].update({pin: state for pin, state in delta.items() if pin in hidden})
+        return {pin: state for pin, state in delta.items() if pin not in hidden}
+
     def _set_pins(self, ref: str, delta: dict[str, PinState]) -> None:
+        """Change pins now, while ngspice stands still."""
+        shown = self._show(ref, delta)
+        if shown:
+            self._apply_edge(ref, shown)
+            self._settle = self.time + _EDGE
+
+    def _apply_edge(self, ref: str, delta: dict[str, PinState]) -> None:
         for pin, state in delta.items():
             old = self._pin_states[ref][pin]
-            for side, before, after in (("hi", old.high, state.high), ("lo", old.low, state.low)):
-                if before != after:
-                    self._command(f"alter r{ref}_{pin}_{side} = {after:.9g}".lower())
             self._pin_states[ref][pin] = state
-        # A near breakpoint shortens the next step, so the edge is recorded where it happens (10 ns).
-        self._lib.ngSpice_SetBkpt(self.time - self._origin + 1e-7)
+            for side, before, after in (("hi", old.high, state.high), ("lo", old.low, state.low)):
+                if before != after and self._lib.ngSpice_Command(f"alter r{ref}_{pin}_{side} = {after:.9g}".lower().encode()):
+                    self._edge_error = f"ngspice could not change the pin {ref}.{pin}"
+
+    def _connect(self) -> None:
+        """Have ngspice ask before every time step. It calls from within `run`, in this thread."""
+        if LiveSession._synchronise is None:
+            def callback(time_s, step, _old, _redo, _ident, location, _user):
+                session = LiveSession._current
+                if location or session is None:         # 1, 2: a step was accepted or rejected
+                    return 0
+                try:
+                    session._before_step(time_s, step)
+                except Exception as exc:                # must not unwind through ngspice
+                    session._edge_error = f"{type(exc).__name__}: {exc}"
+                return 0
+
+            LiveSession._synchronise = _Synchronise(callback)
+            self._lib.ngSpice_Init_Sync.argtypes = [ctypes.c_void_p, ctypes.c_void_p, _Synchronise, ctypes.c_void_p, ctypes.c_void_p]
+            self._lib.ngSpice_Init_Sync(None, None, LiveSession._synchronise, None, None)
+            LibNgspiceEngine._has_step_callback = True
+
+    def _before_step(self, local: float, step) -> None:
+        """Apply the pin changes that are due and make the next step end at the next one.
+
+        This is the state in which a stopped analysis would be, without the cost of stopping: a
+        PWM of 8 kHz has 16 000 edges per second.
+        """
+        now = self._origin + local
+        edges = self._edges
+        while edges and edges[0][0] <= now + _TIME_EPS:
+            _, ref, delta = edges.popleft()
+            self._apply_edge(ref, delta)
+            self._settle = now + _EDGE
+        # A step that ends one rounding error before `_until` would miss the stop there.
+        target = self._until + max(1e-13, 4 * math.ulp(self._until))
+        if self._settle <= now + _TIME_EPS:
+            self._settle, self._jump = math.inf, not self._conditions      # a long step would find a crossing late
+        if self._settle < target:
+            target = self._settle
+        if edges and edges[0][0] < target:
+            target = edges[0][0]
+        gap = target - now
+        if gap <= 0:
+            return
+        if step[0] > gap or self._jump and self._may_jump and self._long_steps:
+            step[0] = min(gap, self.max_step)
+        self._jump = False
 
     # ----------------------------------------------------------------- advance
     def _run_analog(self, until: float) -> bool:
@@ -467,7 +584,7 @@ class LiveSession:
                 # The integrator got stuck. A new analysis from the last good state usually gets past it.
                 if self._digital or self.time <= self._stuck_at + 10 * self.max_step:
                     raise
-                self._stuck_at, self.failed = self.time, False
+                self._stuck_at, self.failed, self._long_steps = self.time, False, False
                 self._restart()
                 if not self._continue(self.time + 0.01 * self.max_step):
                     return False
@@ -476,7 +593,12 @@ class LiveSession:
         return True
 
     def _continue(self, until: float) -> bool:
-        self._resume(until if self._first or not self._conditions else self._next_look(until))
+        if self._first or not self._conditions:
+            self._resume(until)
+        elif self.time < self._settle < until:
+            self._resume(self._settle)              # a pin has just changed: the slopes are different from here on
+        else:
+            self._resume(self._next_look(until))
         if not self._conditions:
             return True
         looks = 0
@@ -531,7 +653,16 @@ class LiveSession:
             for condition in self._conditions:
                 if condition.node and condition.is_high is not None:
                     self._command(condition.stop_command())
-        self._command("run" if self._first else "resume", runs=True)
+        self._until, self._jump = until, not self._first and not self._conditions
+        # Only now: the callback stays installed for every later analysis in this process.
+        LiveSession._current = self if self.cores else None
+        try:
+            self._command("run" if self._first else "resume", runs=True)
+        finally:
+            LiveSession._current = None
+        if self._edge_error:
+            self.failed = True
+            raise LiveError(self._edge_error)
         if self._first:
             self._first = False
             self._map_vectors()
@@ -553,6 +684,7 @@ class LiveSession:
             LiveSession._exact_stop = abs(info.v_realdata[info.v_length - 1] - 4.321e-3) < 1e-12
             for command in (b"delete all", b"destroy all", b"remcirc"):
                 self._lib.ngSpice_Command(command)
+
     def _info(self, name: str):
         pointer = self._lib.ngGet_Vec_Info(name.encode())
         if not pointer or not pointer.contents.v_realdata:
@@ -587,7 +719,7 @@ class LiveSession:
                 self._currents[name] = value
 
     def voltages(self) -> dict[str, float]:
-        return {**self._volts, "0": 0.0}
+        return {**self._volts, **self._hidden_volts(), "0": 0.0}
 
     def currents(self) -> dict[str, float]:
         return dict(self._currents)
@@ -631,6 +763,7 @@ class LiveSession:
         if not self.cores:
             self._run_analog(end)
             return self.time
+        self._connect()
         if self._first and not self._run_analog(self.time):
             return self.time
         while end - self.time > 1e-12 and not self.halt:
@@ -638,11 +771,12 @@ class LiveSession:
             horizon = min(end, start + self.interval)
             changes, reached, stopped, given = self._late, horizon, "", {}
             self._late = []
+            volts = {**self._volts, **self._hidden_volts()}
             for ref, core in self.cores.items():
                 vdd_node, vss_node = (self.ext.pin_to_node[f"{ref}.{n}"] for n in core.supply)
                 vss = self._volts.get(vss_node, 0.0)
                 vdd = self._volts.get(vdd_node, 0.0) - vss
-                inputs = {pin: self._volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
+                inputs = {pin: volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
                 given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
                 stop, events = core.advance(start, reached, inputs, vdd)
                 if core.stopped:                        # earlier than the one before: controllers never pass `reached`
@@ -655,21 +789,40 @@ class LiveSession:
             if stopped:                                 # another controller may be ahead of the one that stopped
                 self._late = [item for item in changes if item[0] > reached + 1e-10]
                 changes = changes[:len(changes) - len(self._late)]
-            met, done = False, {}
-            while changes and not met:
-                at, ref, delta = changes[0]
-                met = at - self.time > 1e-10 and not self._run_analog(at)
-                if not met:
-                    changes.pop(0)
-                    done[ref] = at
-                    self._set_pins(ref, delta)
-            # A lockstep stop needs the circuit to settle for a moment before the input is read.
-            if met or not self._run_analog(max(reached, self.time + 1e-9) if reached < horizon else reached):
-                self._go_back(start, given, changes, done)
-            elif stopped:
+            if self._conditions:
+                on_the_way = self._replay_watching(changes, start, reached, horizon, given)
+            else:
+                on_the_way = self._replay(changes, reached, horizon)
+            if on_the_way and stopped:
                 reason = self._debuggers[stopped].take_stop()
                 self.halt = {"reason": reason, "ref": stopped, "net": "", "text": f"{stopped}: {reason}"}
         return self.time
+
+    def _replay(self, changes: list, reached: float, horizon: float) -> bool:
+        """Solve up to `reached`; ngspice applies the pin changes on its way."""
+        last = -math.inf
+        for at, ref, delta in changes:
+            shown = self._show(ref, delta)
+            if shown:
+                self._edges.append((at, ref, shown))
+                last = at
+        # The circuit gets a moment to settle before an input is read.
+        return self._run_analog(max(reached, self.time + 1e-9 if reached < horizon else 0.0, last + _EDGE + 1e-9))
+
+    def _replay_watching(self, changes: list, start: float, reached: float, horizon: float, given: dict) -> bool:
+        """The same with net conditions, one pin change after the other. False if a condition was met."""
+        met, done = False, {}
+        while changes and not met:
+            at, ref, delta = changes[0]
+            met = at - self.time > 1e-10 and not self._run_analog(at)
+            if not met:
+                changes.pop(0)
+                done[ref] = at
+                self._set_pins(ref, delta)
+        if met or not self._run_analog(max(reached, self.time + 1e-9) if reached < horizon else reached):
+            self._go_back(start, given, changes, done)
+            return False
+        return True
 
     def _go_back(self, start: float, given: dict, changes: list, done: dict[str, float]) -> None:
         """A net condition was met while the controllers were already ahead: repeat their run up to the present time.

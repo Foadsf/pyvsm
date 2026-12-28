@@ -9,6 +9,7 @@ import ctypes
 import ctypes.util
 import glob
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -71,11 +72,17 @@ def find_library_path() -> str | None:
     return None
 
 
+def _only_the_time_step(log: str) -> bool:
+    """Whether the time step is all that ngspice complains about. Version 46 calls the last one 0, version 42 -1e-19."""
+    return len(re.findall("timestep too small", log, re.I)) == 1 and not re.search("fatal error|error on line", log, re.I)
+
+
 class LibNgspiceEngine(SimulationEngine):
     name = "libngspice"
     _lib: ctypes.CDLL | None = None
     _callbacks: list = []
     _log: list[str] = []
+    _has_step_callback = False      # set by a live session, for the rest of the process
     _library_path: str | None = None
     _dll_directory = None
     _code_models: list[str] = []
@@ -165,6 +172,21 @@ class LibNgspiceEngine(SimulationEngine):
             LibNgspiceEngine._library_path = self.path
             return lib
 
+    @staticmethod
+    def _samples_to_the_end(lib, plot: bytes, deck: str) -> int:
+        """Samples of a transient up to the first one at its stop time, or 0 if it did not get there.
+
+        A live session installs a step callback, which ngspice cannot remove again. From then on every
+        transient in this process approaches its end in ever smaller steps, and often ends with the
+        complaint that a time step became zero, although nothing is missing.
+        """
+        cards = [line.split() for line in deck.splitlines() if line.lower().startswith(".tran")]
+        time = lib.ngGet_Vec_Info(plot + b".time") if cards else None
+        if not time or not time.contents.v_realdata:
+            return 0
+        end = float(cards[-1][2]) * (1 - 1e-9)          # the card is written by `tran_card`
+        return next((k + 1 for k in range(time.contents.v_length) if time.contents.v_realdata[k] >= end), 0)
+
     def _run(self, deck: str) -> SimulationResult:
         # Guard against degenerate all-ground decks that have no non-ground nodes (libngspice null matrix crash).
         if not any(ln.strip() and not ln.strip().startswith(("*", ".")) and
@@ -183,8 +205,14 @@ class LibNgspiceEngine(SimulationEngine):
                 raise SimulationError("ngspice run failed:\n" + "".join(LibNgspiceEngine._log)[-1500:])
             plot = lib.ngSpice_CurPlot()
             log = "\n".join(LibNgspiceEngine._log)
-            if not plot or plot == b"const" or any(term in log.lower() for term in (
-                    "run simulation(s) aborted", "timestep too small", "fatal error", "error on line")):
+            failed = any(term in log.lower() for term in (
+                "run simulation(s) aborted", "timestep too small", "fatal error", "error on line"))
+            samples = 0
+            if LibNgspiceEngine._has_step_callback and plot and plot != b"const":
+                samples = self._samples_to_the_end(lib, plot, deck)
+                if samples and _only_the_time_step(log):
+                    failed = False
+            if not plot or plot == b"const" or failed:
                 raise SimulationError("ngspice analysis failed:\n" + log[-1500:])
             names = lib.ngSpice_AllVecs(plot)
             vectors: list[tuple[str, str, list[float]]] = []
@@ -199,7 +227,7 @@ class LibNgspiceEngine(SimulationEngine):
                 if not info.v_realdata:
                     continue
                 vectors.append((nm, _TYPE_NAMES.get(info.v_type, "other"),
-                                [info.v_realdata[j] for j in range(info.v_length)]))
+                                [info.v_realdata[j] for j in range(samples or info.v_length)]))
             log = "".join(LibNgspiceEngine._log)
             lib.ngSpice_Command(b"remcirc")
             if not vectors:

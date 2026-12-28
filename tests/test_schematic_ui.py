@@ -74,7 +74,8 @@ def test_editable_symbols_and_clock_validation(win, kind, count, clock):
     assert component.kind == kind
     assert len(component.pins) == count
     assert len(set(component.world_pins().values())) == count
-    assert component.params == {"firmware": "", "clock_hz": clock}
+    choices = {"core": "built-in", "pwm": "exact"} if kind == K.ATMEGA328P else {}
+    assert component.params == {"firmware": "", "clock_hz": clock, **choices}
     assert win.act_step.isEnabled() == (kind != K.PIC12F629)
     assert not win.act_pause.isEnabled()
     for invalid in ("0", "-1", "nan", "inf"):
