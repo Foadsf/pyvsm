@@ -8,9 +8,10 @@ import pytest
 
 from board import Bench, run_until
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
-from pyvsm.live.cores import FLOATING
+from pyvsm.catalog import MCP4725
+from pyvsm.live.cores import FLOATING, HIGH, LOW
 from pyvsm.live.devices import PART_CLASSES, make_device
-from pyvsm.model import DEVICE_KINDS, SPECS, ComponentKind as K, create_component, validate_param
+from pyvsm.model import DEVICE_KINDS, SPECS, CircuitGraph, ComponentKind as K, create_component, validate_param
 from pyvsm.model.parts import part_of
 from pyvsm.netlist import NetlistCompiler
 
@@ -42,6 +43,34 @@ def test_every_part_is_placeable_and_its_pins_are_wired():
         device = make_device(comp)
         deck = " ".join(device.lines(lambda pin: f"<{pin}>"))
         assert all(f"<{name}>" in deck for name in names), (kind, [n for n in names if f"<{n}>" not in deck])
+
+
+@pytest.mark.parametrize("old, new", [("0x3c", "0x3C"), ("3C", "0x3C"), ("3d", "0x3D"), ("60", "0x3C"), ("0x7A", "0x3D"), ("?", "0x3C")])
+def test_an_old_project_with_any_display_address_opens(old, new):
+    circuit = CircuitGraph()
+    ref = circuit.add_component(K.OLED_128X64, (0, 0))
+    data = circuit.to_dict()
+    data["components"][0]["params"]["address"] = old
+    circuit.load_dict(data)
+    assert circuit.components[ref].params["address"] == new
+
+
+def test_a_static_netlist_needs_no_image_file():
+    b = Bench()
+    b.supply(3.3)
+    for kind in (K.EEPROM_24C256, K.W25Q32, K.SD_CARD):
+        b.part(kind, POWER, image="beside_the_project.bin")
+    assert NetlistCompiler().to_spice(b.circuit).count("_supply") == 3
+
+
+def test_mcp4725_takes_repeated_groups_in_one_message():
+    model, message = MCP4725(), bytes((0x40, 0x80, 0x00, 0x42, 0xFF, 0xF0, 0x60, 0x12, 0x30))
+    codes = []
+    for n in range(1, len(message) + 1):                                # as the part gets it: after every byte
+        model.i2c_write(message[:n])
+        codes.append((model.dac_code, model.power_down, model.eeprom_code))
+    assert codes[1] == (0, 0, 0) and codes[2:5] == [(0x800, 0, 0)] * 3
+    assert codes[5:8] == [(0xFFF, 1, 0)] * 3 and codes[8] == (0x123, 0, 0x123)
 
 
 def test_every_part_exports_to_a_static_netlist():
@@ -466,6 +495,64 @@ def test_pwm_driver_edges_have_their_exact_times():
             up = next(k for k, (_, before) in enumerate(edges) if not before)
             assert edges[up + 1][0] - edges[up][0] == pytest.approx(width * period, abs=2e-7)
             assert edges[up + 2][0] - edges[up][0] == pytest.approx(period, abs=2e-7)
+
+
+@live
+@pytest.mark.parametrize("mode2, disabled, off", [(0x04, LOW, LOW), (0x14, LOW, HIGH), (0x05, HIGH, LOW), (0x01, FLOATING, LOW),
+                                                  (0x06, FLOATING, LOW), (0x10, LOW, FLOATING)])
+def test_pwm_driver_disabled_by_oe(mode2, disabled, off):
+    """OUTNE decides on a disabled output, INVRT only on an enabled one."""
+    b = Bench()
+    b.supply(5)
+    refs = [b.part(K.PCA9685, {**POWER, "OE": net}) for net in ("VCC", "GND")]
+    with b.session() as s:
+        s.advance(1e-3)
+        for ref, state in zip(refs, (disabled, off)):
+            s.devices[ref].model.regs[1] = mode2
+            s.devices[ref].update(s.time)
+            assert s.devices[ref].states["LED0"] == state
+
+
+@live
+def test_eeprom_write_protection_follows_the_pin(tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / name).write_bytes(name.encode())
+    b = Bench()
+    supply = b.supply(3.3)
+    protect = b.supply(3.3, "WP")
+    ref = b.part(K.EEPROM_24C256, {**I2C, "WP": "WP"}, image=str(tmp_path / "a"))
+    with b.session() as s:
+        s.advance(1e-3)
+        part = s.devices[ref]
+        assert part.model.protected and part.model.mem[0] == ord("a")
+        b.circuit.set_param(ref, "image", str(tmp_path / "b"))          # a new chip in the same socket
+        s.update(b.circuit)
+        assert part.model.protected and part.model.mem[0] == ord("b")
+        for volts_, wp in (("0", "0"), ("3.3", "0")):                   # WP goes low while the supply is off
+            b.circuit.set_param(supply, "dc", volts_)
+            b.circuit.set_param(protect, "dc", wp)
+            s.update(b.circuit)
+            s.advance(2e-3)
+        assert part.powered and not part.model.protected
+
+
+@live
+def test_load_cell_amplifier_converts_at_its_rate_after_a_short_power_down():
+    b = Bench()
+    b.supply(5)
+    ref = b.part(K.HX711, {**POWER, "SCK": "SCK", "DT": "DT"}, rate="10")
+    with b.session() as s:
+        s.advance(1e-3)
+        part, board, begin = s.devices[ref], s.board, s.time + 100e-6
+        conversions, read = [], part.model.read_raw
+        part.model.read_raw = lambda *a: conversions.append(1) or read(*a)
+        part.hear("SCK", True, s.time)
+        board.run(begin)
+        part.hear("SCK", False, begin)
+        board.run(begin + 0.3995)
+        assert not conversions                                          # 400 ms to settle, counted from the wake-up
+        board.run(begin + 1.45)
+        assert len(conversions) == 11
 
 
 @live

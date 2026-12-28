@@ -41,8 +41,9 @@ Every core can also move the bits by software. All cores work as the only contro
 ## Limits
 
 - The supply current is that of a constant resistance, not of the operating state. Outputs have fixed resistances.
-- Not modelled: the alert pins of ADS1115, MCP9808 and SHT31, the fault queue of the LM75, averaging and conversion time of the INA219, gain and analog output of the PAC1921, filter and standby time of the BME280, scrolling of the SSD1306, error counters, sleep and one-shot mode of the MCP2515.
+- Not modelled: the alert pins of ADS1115, MCP9808 and SHT31, the fault queue of the LM75, averaging and conversion time of the INA219, gain and analog output of the PAC1921, filter and standby time of the BME280, the alarms of the DS3231 and PCF8563 with the timer and clock output of the PCF8563 (firmware that waits for an alarm on SQW or INT waits forever), scrolling of the SSD1306, error counters, sleep and one-shot mode of the MCP2515.
 - CAN frames pass between the MCP2515 parts on one CANH net with their duration but without stuff bits and without a waveform. A frame that nobody acknowledges is repeated and reported.
+- The STM32F407 symbol has four more pins than before (PA6, PA7, PB6, PB7) and the MSP430G2553 two (P1.6, P1.7), below the old ones. A wire of an older project that ran through these places is now connected to the pin: move the wire.
 - Capacitances on a bus slow the edges in the waveform but not the exchange of data: a bus that would be too slow because of weak pull-ups still works here.
 
 ## How it was checked

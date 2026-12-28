@@ -572,6 +572,11 @@ class EepromPart(I2CPart):
         super().apply(params)
         if params["image"] != self._image:
             self.model = self.make()
+            self.model.protected = self.level["WP"]
+
+    def start(self, time):
+        super().start(time)
+        self.model.protected = False                        # until WP is seen high
 
     def input_moved(self, pin, level, time):
         self.model.protected = level
@@ -706,10 +711,11 @@ class PwmPart(I2CPart):
     def _show(self, time: float) -> None:
         control = self.model.regs[1]
         for pin, level in zip(self.ports, self._levels):
-            level = level and not self.level["OE"]
-            if control & 0x10:
-                level = not level
-            self.put(pin, LOW if not level else HIGH if control & 4 else FLOATING, time)
+            if self.level["OE"]:                            # disabled: OUTNE decides, INVRT has no say
+                state = LOW if not control & 3 else HIGH if control & 7 == 5 else FLOATING
+            else:
+                state = LOW if level == bool(control & 0x10) else HIGH if control & 4 else FLOATING
+            self.put(pin, state, time)
 
     def input_moved(self, pin, level, time):
         if pin == "OE":
@@ -1042,12 +1048,14 @@ class CanPart(SPIPart):
 class LoadCellPart(Device):
     """HX711: DT falls when a conversion is ready, 25 to 27 clocks read it and select the next input."""
     digital, outputs, analog = "DT SCK", "DT", "A+ A- B+ B-"
+    _round = 0
 
     def make(self):
         return models.HX711()
 
     def start(self, time):
-        self._pulses, self._code, self._round, self._asleep = 0, 0, 0, False
+        self._pulses, self._code, self._asleep = 0, 0, False
+        self._round += 1                                    # conversions planned before a power-down are void
         self.put("DT", HIGH, time)
         self.plan(time + self._first(), "_ready", self._round)
 

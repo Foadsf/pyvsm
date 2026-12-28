@@ -162,11 +162,14 @@ class MCP4725(ReplyDevice):
             at = len(data) - len(data) % 2 - 2
             self.power_down = data[at] >> 4 & 3
             self.dac_code = ((data[at] & 0x0F) << 8) | data[at + 1]
-        elif len(data) >= 3 and data[0] >> 5 in (2, 3):
-            self.power_down = data[0] >> 1 & 3
-            self.dac_code = (data[1] << 4) | (data[2] >> 4)
-            if data[0] >> 5 == 3:
-                self.eeprom_code = self.dac_code
+            return
+        for at in range(0, len(data) - 2, 3):               # command and two data bytes, may be repeated
+            command, high, low = data[at:at + 3]
+            if command >> 5 in (2, 3):
+                self.power_down = command >> 1 & 3
+                self.dac_code = high << 4 | low >> 4
+                if command >> 5 == 3:
+                    self.eeprom_code = self.dac_code
 
     def reply(self) -> bytes:
         return bytes([0xC0 | self.power_down << 1, self.dac_code >> 4, (self.dac_code & 0x0F) << 4,

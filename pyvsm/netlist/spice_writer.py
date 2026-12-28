@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 
 from ..model import (DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
@@ -453,7 +454,8 @@ class NetlistCompiler:
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
             elif kind in DEVICE_KINDS:                      # as after power-on; only a live simulation runs the model
                 from ..live.devices import make_device
-                lines += make_device(comp).lines(node)
+                bare = replace(comp, params={**p, "image": ""}) if "image" in p else comp   # the contents do not matter here
+                lines += make_device(bare).lines(node)
             elif kind == K.CAN_TRANSCEIVER:
                 lines.append(f"R{ref}_tx {node('TXD')} 0 100k")
                 lines.append(f"R{ref}_rx {node('RXD')} 0 100k")

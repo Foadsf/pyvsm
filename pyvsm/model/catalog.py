@@ -405,6 +405,18 @@ def _spec(kind: K) -> ComponentSpec:
 SPECS.update({kind: _spec(kind) for kind in PARTS})
 
 
+def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:
+    """Values of a saved project that an earlier version accepted. The address of the OLED was free text."""
+    if kind == K.OLED_128X64 and "address" in params:
+        try:
+            number = int(str(params["address"]).strip(), 16)
+        except ValueError:
+            number = 0x3C
+        other = number in (0x3D, 0x7A, 0x61)                # as 7 bits, as 8 bits, or written in decimal
+        params = {**params, "address": "0x3D" if other else "0x3C"}
+    return params
+
+
 def default_params(kind: K) -> dict[str, Any]:
     return {p.name: p.default for p in SPECS[kind].params}
 

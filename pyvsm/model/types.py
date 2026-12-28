@@ -203,13 +203,13 @@ class ComponentInstance:
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "ComponentInstance":
-        from .catalog import create_component
+        from .catalog import create_component, upgrade_params
         return create_component(
             ref=d["ref"],
             kind=ComponentKind(d["kind"]),
             grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
             rotation_deg=int(d.get("rotation_deg", 0)),
-            params=dict(d.get("params", {})),
+            params=upgrade_params(ComponentKind(d["kind"]), dict(d.get("params", {}))),
             mirror_x=bool(d.get("mirror_x", False)),
             mirror_y=bool(d.get("mirror_y", False)),
         )
