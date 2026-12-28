@@ -1,15 +1,29 @@
-"""Clean-room ADC, DAC, DDS, Digital Potentiometer, and Current/Power Monitor IC models."""
+"""Models of ADCs, DACs, a waveform generator, digital potentiometers and power monitors, after their datasheets."""
 
 from __future__ import annotations
 
-from .buses import I2CDevice, SPIDevice
+from .buses import I2CDevice, ReplyDevice, SPIDevice
 
 
-class ADS1115(I2CDevice):
-    """TI ADS1115 16-bit 4-channel I2C ADC with programmable gain amplifier."""
+def _word(value: float) -> int:
+    """A rounded value as a signed 16-bit register."""
+    return max(-32768, min(32767, round(value))) & 0xFFFF
+
+
+def _bytes(word: int) -> bytes:
+    return bytes((word >> 8 & 0xFF, word & 0xFF))
+
+
+def _signed(word: int) -> int:
+    return word - 0x10000 if word & 0x8000 else word
+
+
+class ADS1115(ReplyDevice):
+    """TI ADS1115 16-bit 4-channel I2C ADC with programmable gain amplifier. The ALERT pin is not modelled."""
 
     DEFAULT_ADDR = 0x48
     _PGA_FS = {0: 6.144, 1: 4.096, 2: 2.048, 3: 1.024, 4: 0.512, 5: 0.256, 6: 0.256, 7: 0.256}
+    _RATES = (8, 16, 32, 64, 128, 250, 475, 860)
 
     def __init__(self, bits: int = 16) -> None:
         self.bits = bits
@@ -18,6 +32,8 @@ class ADS1115(I2CDevice):
         self.lo_thresh = 0x8000
         self.hi_thresh = 0x7FFF
         self.ptr = 0
+        self.result = 0
+        self.done = None            # end of a single conversion that is running
 
     def _conv(self) -> int:
         mux = (self.config >> 12) & 7
@@ -29,52 +45,79 @@ class ADS1115(I2CDevice):
             raw &= ~0x000F
         return raw & 0xFFFF
 
+    def _finish(self) -> None:
+        if not self.config & 0x100:                         # continuous
+            self.result = self._conv()
+        elif self.done is not None and (self.now is None or self.now >= self.done):
+            self.result, self.done = self._conv(), None
+
     def i2c_write(self, data: bytes) -> None:
         if not data:
             return
+        self._finish()
         self.ptr = data[0] & 3
         if len(data) >= 3:
             w = (data[1] << 8) | data[2]
             if self.ptr == 1:
-                self.config = w | 0x8000
+                self.config = w
+                if w & 0x8000 and w & 0x100:
+                    self.done = (self.now or 0.0) + 1 / self._RATES[w >> 5 & 7]
             elif self.ptr == 2:
                 self.lo_thresh = w
             elif self.ptr == 3:
                 self.hi_thresh = w
 
-    def i2c_read(self, count: int) -> bytes:
-        w = {0: self._conv(), 1: self.config, 2: self.lo_thresh, 3: self.hi_thresh}[self.ptr]
-        raw = bytes([(w >> 8) & 0xFF, w & 0xFF])
-        return (raw * ((count + 1) // 2))[:count]
+    def reply(self) -> bytes:
+        self._finish()
+        ready = 0x8000 if self.done is None else 0
+        return _bytes({0: self.result, 1: self.config & 0x7FFF | ready, 2: self.lo_thresh, 3: self.hi_thresh}[self.ptr])
 
 
 class ADS1015(ADS1115):
+    _RATES = (128, 250, 490, 920, 1600, 2400, 3300, 3300)
+
     def __init__(self) -> None:
         super().__init__(bits=12)
 
 
 class MCP3008(SPIDevice):
-    """Microchip MCP3008 (10-bit) / MCP3208 (12-bit) 8-channel SPI ADC."""
+    """Microchip MCP3008 (10-bit) / MCP3208 (12-bit) 8-channel SPI ADC.
+
+    Works bit by bit: it waits for the start bit, so any number of leading zeros is fine.
+    """
 
     def __init__(self, bits: int = 10, vref: float = 5.0) -> None:
         self.bits = bits
         self.vref = float(vref)
         self.ch = [0.0] * 8
+        self.spi_open()
 
-    def spi_transfer(self, tx: bytes) -> bytes:
-        if len(tx) < 3:
-            return bytes(len(tx))
-        if self.bits == 10:
-            single = bool(tx[1] & 0x80)
-            ch = (tx[1] >> 4) & 7
-            v = self.ch[ch] if single else (self.ch[ch] - self.ch[ch ^ 1])
-            code = max(0, min(1023, int(round((v / self.vref) * 1023.0))))
-            return bytes([0x00, (code >> 8) & 0x03, code & 0xFF])
-        single = bool(tx[0] & 0x02)
-        ch = ((tx[0] & 0x01) << 2) | ((tx[1] >> 6) & 0x03)
-        v = self.ch[ch] if single else (self.ch[ch] - self.ch[ch ^ 1])
-        code = max(0, min(4095, int(round((v / self.vref) * 4095.0))))
-        return bytes([0x00, (code >> 8) & 0x0F, code & 0xFF])
+    def spi_open(self) -> None:
+        self._clock, self._setup, self._code = -1, 0, 0     # clocks since the start bit
+
+    def spi_close(self) -> None:
+        pass
+
+    def _convert(self, setup: int) -> int:
+        ch = setup & 7
+        v = self.ch[ch] if setup & 8 else self.ch[ch] - self.ch[ch ^ 1]
+        steps = 1 << self.bits
+        return max(0, min(steps - 1, round(v / self.vref * steps))) if self.vref > 0 else 0
+
+    def spi_bit_out(self) -> int:
+        """The bit the controller is about to sample: a null bit, then the result with its highest bit first."""
+        position = self._clock - 6
+        return self._code >> self.bits - 1 - position & 1 if 0 <= position < self.bits else 0
+
+    def spi_bit_in(self, bit: int) -> None:
+        if self._clock < 0:
+            self._clock = 0 if bit else -1
+            return
+        self._clock += 1
+        if self._clock <= 4:
+            self._setup = self._setup << 1 | bit
+            if self._clock == 4:
+                self._code = self._convert(self._setup)
 
 
 class MCP3208(MCP3008):
@@ -99,8 +142,8 @@ class HX711:
         return val
 
 
-class MCP4725(I2CDevice):
-    """Microchip MCP4725 12-bit I2C DAC with EEPROM persistence."""
+class MCP4725(ReplyDevice):
+    """Microchip MCP4725 12-bit I2C DAC. Its reference is the supply."""
 
     DEFAULT_ADDR = 0x60
 
@@ -108,93 +151,115 @@ class MCP4725(I2CDevice):
         self.vdd = vdd
         self.dac_code = 0
         self.eeprom_code = 0
+        self.power_down = 0
 
     @property
     def vout(self) -> float:
-        return self.vdd * self.dac_code / 4096.0
+        return 0.0 if self.power_down else self.vdd * self.dac_code / 4096.0
 
     def i2c_write(self, data: bytes) -> None:
-        if len(data) == 2 and (data[0] & 0xC0) == 0x00:  # fast mode
-            self.dac_code = ((data[0] & 0x0F) << 8) | data[1]
-        elif len(data) >= 3:
-            cmd = (data[0] >> 5) & 7
-            code = (data[1] << 4) | (data[2] >> 4)
-            if cmd in (2, 3):
-                self.dac_code = code
-            if cmd == 3:
-                self.eeprom_code = code
+        if len(data) >= 2 and not data[0] & 0xC0:           # fast mode, may be repeated
+            at = len(data) - len(data) % 2 - 2
+            self.power_down = data[at] >> 4 & 3
+            self.dac_code = ((data[at] & 0x0F) << 8) | data[at + 1]
+        elif len(data) >= 3 and data[0] >> 5 in (2, 3):
+            self.power_down = data[0] >> 1 & 3
+            self.dac_code = (data[1] << 4) | (data[2] >> 4)
+            if data[0] >> 5 == 3:
+                self.eeprom_code = self.dac_code
 
-    def i2c_read(self, count: int) -> bytes:
-        buf = bytes([
-            0x80,
-            (self.dac_code >> 4) & 0xFF,
-            (self.dac_code & 0x0F) << 4,
-            (self.eeprom_code >> 8) & 0x0F,
-            self.eeprom_code & 0xFF,
-        ])
-        return buf[:count]
+    def reply(self) -> bytes:
+        return bytes([0xC0 | self.power_down << 1, self.dac_code >> 4, (self.dac_code & 0x0F) << 4,
+                      self.eeprom_code >> 8, self.eeprom_code & 0xFF])
 
 
-class MCP4728(I2CDevice):
-    """Microchip MCP4728 Quad 12-bit I2C DAC."""
+class MCP4728(ReplyDevice):
+    """Microchip MCP4728 quad 12-bit I2C DAC. `vref` is the supply; each channel can select 2.048 V instead."""
 
     DEFAULT_ADDR = 0x60
 
     def __init__(self, vref: float = 4.096) -> None:
         self.vref = vref
         self.codes = [0, 0, 0, 0]
+        self.modes = [0, 0, 0, 0]                           # internal reference (8), power down (6), gain 2 (1)
 
     def vout(self, ch: int) -> float:
-        return self.vref * self.codes[ch & 3] / 4096.0
+        mode, code = self.modes[ch & 3], self.codes[ch & 3]
+        if mode & 6:
+            return 0.0
+        if mode & 8:
+            return min(self.vref, 2.048 * (2 if mode & 1 else 1) * code / 4096.0)
+        return self.vref * code / 4096.0
+
+    def _set(self, ch: int, high: int, low: int) -> None:
+        self.modes[ch], self.codes[ch] = high >> 4, (high & 0x0F) << 8 | low
 
     def i2c_write(self, data: bytes) -> None:
-        if len(data) >= 3:
-            ch = (data[0] >> 1) & 3
-            self.codes[ch] = ((data[1] & 0x0F) << 8) | data[2]
+        if len(data) < 2:
+            return
+        if not data[0] & 0xC0:                              # fast write: channels A, B, C, D
+            for ch in range(min(4, len(data) // 2)):
+                self.modes[ch] = self.modes[ch] & 9 | data[2 * ch] >> 3 & 6
+                self.codes[ch] = (data[2 * ch] & 0x0F) << 8 | data[2 * ch + 1]
+        elif data[0] >> 3 == 0x08:                          # multi-write: a channel number in every group
+            for at in range(0, len(data) - 2, 3):
+                self._set(data[at] >> 1 & 3, data[at + 1], data[at + 2])
+        elif data[0] >> 3 in (0x0A, 0x0B):                  # sequential from a channel on, or one channel, with EEPROM
+            first, last = data[0] >> 1 & 3, 3 if data[0] >> 3 == 0x0A else data[0] >> 1 & 3
+            for k, ch in enumerate(range(first, last + 1)):
+                if 2 * k + 2 < len(data):
+                    self._set(ch, data[2 * k + 1], data[2 * k + 2])
 
-    def i2c_read(self, count: int) -> bytes:
+    def reply(self) -> bytes:
         out = bytearray()
-        for c in self.codes:
-            out.extend([0x80, (c >> 8) & 0x0F, c & 0xFF])
-        return bytes(out[:count])
+        for ch in range(4):                                 # register and EEPROM; the model keeps them equal
+            out += bytes((0xC0 | ch << 4, self.modes[ch] << 4 | self.codes[ch] >> 8, self.codes[ch] & 0xFF)) * 2
+        return bytes(out)
 
 
 class MCP4922(SPIDevice):
-    """Microchip MCP4922 Dual 12-bit SPI DAC."""
+    """Microchip MCP4922 dual 12-bit SPI DAC."""
 
-    def __init__(self, vref: float = 4.096) -> None:
-        self.vref = vref
+    def __init__(self, vref: float = 4.096, vdd: float | None = None) -> None:
+        self.vref, self.vdd = vref, vdd
         self.codes = [0, 0]
         self.gain = [1, 1]
 
     def vout(self, ch: int) -> float:
-        return min(self.vref * 2, self.vref * self.gain[ch & 1] * self.codes[ch & 1] / 4096.0)
+        volts = self.vref * self.gain[ch & 1] * self.codes[ch & 1] / 4096.0
+        return min(self.vdd if self.vdd is not None else 2 * self.vref, volts)
 
-    def spi_transfer(self, tx: bytes) -> bytes:
-        if len(tx) >= 2:
-            w = (tx[0] << 8) | tx[1]
-            ch = (w >> 15) & 1
-            self.gain[ch] = 1 if ((w >> 13) & 1) else 2
-            if (w >> 12) & 1:  # SHDN active
-                self.codes[ch] = w & 0x0FFF
-        return bytes(len(tx))
+    def latch(self, data: bytes) -> None:
+        if len(data) >= 2:
+            w = data[0] << 8 | data[1]
+            ch = w >> 15
+            self.gain[ch] = 1 if w >> 13 & 1 else 2
+            self.codes[ch] = w & 0x0FFF if w >> 12 & 1 else 0   # SHDN = 0 turns the output off
 
 
 class AD9833(SPIDevice):
-    """Analog Devices AD9833 SPI Direct Digital Synthesis (DDS) waveform generator."""
+    """Analog Devices AD9833 SPI waveform generator (direct digital synthesis)."""
+
+    clock_mode = 2
 
     def __init__(self, mclk_hz: float = 25e6) -> None:
         self.mclk_hz = mclk_hz
         self.ctrl = 0x0100
-        self.freq0 = 0
-        self.freq1 = 0
-        self.phase0 = 0
-        self._freq0_lo = True
+        self.freq = [0, 0]
+        self.phase = [0, 0]
+        self._low_first = [True, True]
+
+    @property
+    def freq0(self) -> int:
+        return self.freq[0]
 
     @property
     def output_frequency_hz(self) -> float:
-        reg = self.freq1 if (self.ctrl & 0x0800) else self.freq0
-        return (reg * self.mclk_hz) / (1 << 28)
+        return self.freq[self.ctrl >> 11 & 1] * self.mclk_hz / (1 << 28)
+
+    @property
+    def output_phase_deg(self) -> float:
+        return self.phase[self.ctrl >> 10 & 1] * 360 / 4096
 
     @property
     def waveform(self) -> str:
@@ -202,70 +267,84 @@ class AD9833(SPIDevice):
             return "SQUARE"
         return "TRIANGLE" if (self.ctrl & 0x0002) else "SINE"
 
-    def spi_transfer(self, tx: bytes) -> bytes:
-        for i in range(0, len(tx) - 1, 2):
-            w = (tx[i] << 8) | tx[i + 1]
-            sel = (w >> 14) & 3
-            if sel == 0:
+    @property
+    def running(self) -> bool:
+        return not self.ctrl & 0x01C0                       # reset, or a sleep mode
+
+    def latch(self, data: bytes) -> None:
+        for i in range(0, len(data) - 1, 2):
+            w = data[i] << 8 | data[i + 1]
+            kind = w >> 14
+            if kind == 0:
                 self.ctrl = w
-                self._freq0_lo = True
-            elif sel == 1:
-                if self.ctrl & 0x2000:  # B28 28-bit load
-                    if self._freq0_lo:
-                        self.freq0 = (self.freq0 & ~0x3FFF) | (w & 0x3FFF)
-                        self._freq0_lo = False
-                    else:
-                        self.freq0 = (self.freq0 & 0x3FFF) | ((w & 0x3FFF) << 14)
-                        self._freq0_lo = True
+                self._low_first = [True, True]
+            elif kind == 3:
+                self.phase[w >> 13 & 1] = w & 0x0FFF
+            else:
+                n, value = kind - 1, w & 0x3FFF
+                if self.ctrl & 0x2000:                      # B28: the low half, then the high half
+                    low, self._low_first[n] = self._low_first[n], not self._low_first[n]
                 else:
-                    self.freq0 = (self.freq0 & ~0x3FFF) | (w & 0x3FFF)
-            elif sel == 2:
-                self.freq1 = (self.freq1 & ~0x3FFF) | (w & 0x3FFF)
-            elif sel == 3:
-                self.phase0 = w & 0x0FFF
-        return bytes(len(tx))
+                    low = not self.ctrl & 0x1000
+                self.freq[n] = self.freq[n] & ~0x3FFF | value if low else self.freq[n] & 0x3FFF | value << 14
 
 
-class AD5241(I2CDevice):
-    """Analog Devices AD5241/AD5242 256-tap I2C Digital Potentiometer."""
+class AD5241(ReplyDevice):
+    """Analog Devices AD5241 256-position I2C digital potentiometer."""
 
     DEFAULT_ADDR = 0x2C
 
     def __init__(self, r_ab: float = 10000.0) -> None:
         self.r_ab = r_ab
         self.wiper = 128
+        self.shutdown = False
 
     @property
     def r_wb(self) -> float:
         return self.r_ab * (self.wiper / 256.0) + 60.0
 
-    def i2c_write(self, data: bytes) -> None:
-        if len(data) >= 2:
-            self.wiper = data[1] & 0xFF
+    @property
+    def r_wa(self) -> float:
+        return self.r_ab * ((256 - self.wiper) / 256.0) + 60.0
 
-    def i2c_read(self, count: int) -> bytes:
-        return bytes([self.wiper] * count)
+    def i2c_write(self, data: bytes) -> None:
+        if data:
+            self.shutdown = bool(data[0] & 0x20)
+            if data[0] & 0x40:                              # RS: midscale
+                self.wiper = 128
+            elif len(data) >= 2:
+                self.wiper = data[-1]
+
+    def reply(self) -> bytes:
+        return bytes([self.wiper])
 
 
 class MCP41010(SPIDevice):
-    """Microchip MCP41010 256-tap SPI Digital Potentiometer."""
+    """Microchip MCP41010 256-position SPI digital potentiometer."""
 
     def __init__(self, r_ab: float = 10000.0) -> None:
         self.r_ab = r_ab
         self.wiper = 128
+        self.shutdown = False
 
     @property
     def r_wb(self) -> float:
         return self.r_ab * (self.wiper / 256.0) + 52.0
 
-    def spi_transfer(self, tx: bytes) -> bytes:
-        if len(tx) >= 2 and (tx[0] & 0x30) == 0x10:
-            self.wiper = tx[1] & 0xFF
-        return bytes(len(tx))
+    @property
+    def r_wa(self) -> float:
+        return self.r_ab * ((256 - self.wiper) / 256.0) + 52.0
+
+    def latch(self, data: bytes) -> None:
+        if len(data) >= 2 and data[0] & 1:
+            if data[0] >> 4 & 3 == 1:
+                self.wiper, self.shutdown = data[1], False
+            elif data[0] >> 4 & 3 == 2:
+                self.shutdown = True
 
 
-class INA219(I2CDevice):
-    """TI INA219 / INA260 I2C high-side current & bus power monitor."""
+class INA219(ReplyDevice):
+    """TI INA219 I2C current and power monitor. Averaging and conversion times are not modelled."""
 
     DEFAULT_ADDR = 0x40
 
@@ -274,42 +353,63 @@ class INA219(I2CDevice):
         self.shunt_v = 0.0
         self.bus_v = 0.0
         self.config = 0x399F
-        self.calibration = 4096
+        self.calibration = 0
         self.ptr = 0
 
     def i2c_write(self, data: bytes) -> None:
         if not data:
             return
-        self.ptr = data[0] & 0xFF
+        self.ptr = data[0]
         if len(data) >= 3:
-            w = (data[1] << 8) | data[2]
+            w = data[1] << 8 | data[2]
             if self.ptr == 0:
-                self.config = w
+                self.config = 0x399F if w & 0x8000 else w
+                self.calibration = 0 if w & 0x8000 else self.calibration
             elif self.ptr == 5:
-                self.calibration = w
+                self.calibration = w & 0xFFFE
 
-    def i2c_read(self, count: int) -> bytes:
-        shunt_raw = int(round(self.shunt_v / 10e-6)) & 0xFFFF
-        bus_raw = (max(0, int(round(self.bus_v / 4e-3))) << 3) & 0xFFFF
-        curr_raw = int(round((self.shunt_v / self.r_shunt) / 1e-4)) & 0xFFFF
-        pwr_raw = int(round(((self.shunt_v / self.r_shunt) * self.bus_v) / 2e-3)) & 0xFFFF
-        w = {0: self.config, 1: shunt_raw, 2: bus_raw, 3: pwr_raw, 4: curr_raw, 5: self.calibration}.get(self.ptr, 0)
-        return bytes([(w >> 8) & 0xFF, w & 0xFF])[:count]
+    def reply(self) -> bytes:
+        limit = 0.04 * (1 << (self.config >> 11 & 3))       # range of the shunt voltage
+        shunt = round(max(-limit, min(limit, self.shunt_v)) / 10e-6)
+        bus = max(0, min(8191, round(self.bus_v / 4e-3)))
+        current = shunt * self.calibration // 4096
+        power = abs(current) * bus // 5000
+        w = {0: self.config, 1: _word(shunt), 2: bus << 3 | 2, 3: power & 0xFFFF, 4: _word(current),
+             5: self.calibration}.get(self.ptr, 0)
+        return _bytes(w)
 
 
-class INA260(INA219):
-    """TI INA260 integrated 2 mOhm precision current/voltage/power monitor (Die ID 0x2270)."""
+class INA260(ReplyDevice):
+    """TI INA260 current, voltage and power monitor with a 2 mOhm shunt inside."""
 
-    def i2c_read(self, count: int) -> bytes:
-        if self.ptr == 0xFE:
-            return b"TI"[:count]
-        if self.ptr == 0xFF:
-            return bytes([0x22, 0x70])[:count]
-        return super().i2c_read(count)
+    DEFAULT_ADDR = 0x40
+
+    def __init__(self) -> None:
+        self.current_a = 0.0
+        self.bus_v = 0.0
+        self.regs = {0: 0x6127, 6: 0, 7: 0}
+        self.ptr = 0
+
+    def i2c_write(self, data: bytes) -> None:
+        if data:
+            self.ptr = data[0]
+            if len(data) >= 3 and self.ptr in self.regs:
+                self.regs[self.ptr] = data[1] << 8 | data[2]
+                if self.ptr == 0 and data[1] & 0x80:
+                    self.regs = {0: 0x6127, 6: 0, 7: 0}
+
+    def reply(self) -> bytes:
+        current, bus = self.current_a / 1.25e-3, max(0.0, self.bus_v / 1.25e-3)
+        power = min(0xFFFF, round(abs(self.current_a) * max(0.0, self.bus_v) / 10e-3))
+        w = {1: _word(current), 2: min(0x7FFF, round(bus)), 3: power, 0xFE: 0x5449, 0xFF: 0x2270}
+        return _bytes(w.get(self.ptr, self.regs.get(self.ptr, 0) | (8 if self.ptr == 6 else 0)))
 
 
 class PAC1921(I2CDevice):
-    """Microchip PAC1921 high-side power/current monitor (Product ID 0x5B)."""
+    """Microchip PAC1921 high-side power and current monitor, measuring freely at gain 1.
+
+    Gain, integration time and the analog output are not modelled.
+    """
 
     DEFAULT_ADDR = 0x4C
 
@@ -317,15 +417,22 @@ class PAC1921(I2CDevice):
         self.vbus = 5.0
         self.vsense = 0.02
         self.ptr = 0xFD
+        self.regs = bytearray(256)
+        self.regs[0xFD:0x100] = b"\x5B\x5D\x82"
 
     def i2c_write(self, data: bytes) -> None:
         if data:
             self.ptr = data[0]
+            for value in data[1:]:
+                if self.ptr < 0x10:
+                    self.regs[self.ptr] = value
+                self.ptr = self.ptr + 1 & 0xFF
 
     def i2c_read(self, count: int) -> bytes:
-        if self.ptr == 0xFD:
-            return bytes([0x5B])[:count]
-        if self.ptr == 0x10:
-            code = max(0, min(1023, int(round((self.vbus / 32.0) * 1023.0))))
-            return bytes([code >> 2, (code & 3) << 6])[:count]
-        return bytes(count)
+        bus, sense = max(0.0, min(1.0, self.vbus / 32)), max(0.0, min(1.0, self.vsense / 0.1))
+        for at, part in ((0x10, bus), (0x12, sense), (0x1D, bus * sense)):
+            code = round(1023 * part) << 6
+            self.regs[at:at + 2] = _bytes(code)
+        out = bytes(self.regs[self.ptr + i & 0xFF] for i in range(count))
+        self.ptr = self.ptr + count & 0xFF
+        return out

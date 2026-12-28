@@ -5,7 +5,7 @@ from pyvsm.model import (SPECS, CircuitGraph, ComponentKind, load_project, parse
 
 
 def test_all_palette_parts_including_native_mcus_instantiate():
-    assert len(SPECS) == 73 and set(SPECS) == set(ComponentKind)
+    assert len(SPECS) == 114 and set(SPECS) == set(ComponentKind)
     g = CircuitGraph()
     for i, kind in enumerate(ComponentKind):
         ref = g.add_component(kind, (i * 10, 0))

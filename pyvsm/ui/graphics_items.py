@@ -10,9 +10,11 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject, QGraphicsPathItem,
                                QStyleOptionGraphicsItem, QWidget)
 
-from ..model import MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si
+from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si
+from .device_symbols import WARNING, draw_device, summary, symbol_rect
 
 GRID = 20
+_LABEL_WIDTH = 232          # of the 240 in `ComponentItem._label_area`
 INK = QColor("#243b9b")
 BODY = QColor("#f8f8e7")
 ACCENT = QColor("#c05d16")
@@ -138,6 +140,7 @@ class ComponentItem(QGraphicsObject):
         self.buzzer_active: bool = False     # BUZZER live acoustic state
         self.bar_levels: list[bool] = [False, False, False, False]  # LED_BARGRAPH
         self.lcd_lines: tuple[str, str] = ("", "")                  # LCD_16X2 live 2-line display
+        self.device: dict | None = None      # peripheral part while it runs: status, display, messages
         self.servo_angle: float = float(comp.params.get("angle_deg", 90)) if comp.kind == K.SERVO_MOTOR else 90.0
         self.stepper_angle: float = 0.0                             # STEPPER_MOTOR live rotor angle
         self.branch_current: float = 0.0                            # directional branch current (A) for flow arrows
@@ -189,14 +192,12 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-86, -74, 172, 148)
         elif comp.kind == K.SPICE_SUBCKT:
             self._rect = QRectF(-86, -56, 172, 112)
-        elif comp.kind == K.AT89C51:
-            self._rect = QRectF(-86, -158, 172, 316)
+        elif comp.kind in DEVICE_KINDS:
+            self._rect = symbol_rect(comp)
         elif comp.kind == K.PYBOARD:
             self._rect = QRectF(-86, -118, 172, 236)
-        elif comp.kind in (K.STM32F407, K.MSP430G2553):
-            self._rect = QRectF(-86, -158, 172, 316)
-        elif comp.kind == K.OLED_128X64:
-            self._rect = QRectF(-134, -74, 300, 148)
+        elif comp.kind in (K.AT89C51, K.STM32F407, K.MSP430G2553):
+            self._rect = QRectF(-86, min(ys) - 18, 172, max(ys) - min(ys) + 36)
         elif comp.kind == K.CAN_TRANSCEIVER:
             self._rect = QRectF(-86, -56, 172, 112)
         elif comp.kind == K.VOLTMETER:
@@ -267,6 +268,8 @@ class ComponentItem(QGraphicsObject):
         p.setBrush(Qt.NoBrush)
         if self.comp.kind in MCU_KINDS:
             self._draw_real_mcu(p, col)
+        elif self.comp.kind in DEVICE_KINDS:
+            draw_device(p, self.comp, col, self.device)
         else:
             getattr(self, f"_draw_{self.comp.kind.name.lower()}")(p, col)
         self._draw_pins(p)
@@ -306,12 +309,19 @@ class ComponentItem(QGraphicsObject):
         p.drawText(spot, self.ref)
         val = self._value_text()
         if val:
-            p.setPen(QPen(LABEL))
-            p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else self._rect.bottom() + 4), val)
+            room = _LABEL_WIDTH - (48 if self.comp.kind == K.HD44780 else 0)
+            val = p.fontMetrics().elidedText(val, Qt.ElideRight, room)
+            p.setPen(QPen(WARNING if self.device and self.device["messages"] else LABEL))
+            if self.comp.kind == K.HD44780:         # its pins leave the lower edge
+                p.drawText(QPointF(spot.x() + 48, spot.y()), val)
+            else:
+                p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else self._rect.bottom() + 4), val)
         p.restore()
 
     def _value_text(self) -> str:
         c, prm = self.comp, self.comp.params
+        if c.kind in DEVICE_KINDS:
+            return summary(c) if self.device is None else (self.device["messages"] or [self.device["status"]])[0]
         if c.kind == K.V_SOURCE:
             if prm.get("waveform") == "SIN":
                 return f"SIN {prm['amplitude']} V, {prm['frequency']} Hz, {prm['phase']} deg"
@@ -1143,35 +1153,6 @@ class ComponentItem(QGraphicsObject):
         self._draw_logic_box(p, col)
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "MSP430\n16-bit RISC")
-
-    def _draw_oled_128x64(self, p, col):
-        p.setBrush(QBrush(QColor("#141923")))
-        p.drawRoundedRect(QRectF(-92, -64, 248, 128), 6, 6)
-        p.setBrush(QBrush(QColor("#040914")))
-        p.setPen(QPen(QColor("#2c4a73"), 2))
-        p.drawRect(QRectF(-76, -48, 216, 96))
-        for pin in self.comp.pins:
-            x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
-            p.setPen(QPen(col, 2))
-            _lead(p, (x, y), (-92, y))
-            p.setFont(QFont("Consolas", 6, QFont.Bold))
-            p.setPen(QPen(QColor("#8ec5fc")))
-            p.drawText(QRectF(-120, y - 13, 26, 12), Qt.AlignCenter, pin.name)
-        raw = str(self.comp.params.get("banner", "PyVSM OLED|128x64 Ready"))
-        parts = raw.split("|", 1)
-        l1 = parts[0][:18]
-        l2 = (parts[1] if len(parts) > 1 else "")[:18]
-        p.setPen(QPen(QColor("#38d9ff")))
-        p.setFont(QFont("Consolas", 10, QFont.Bold))
-        p.drawText(QRectF(-68, -42, 200, 26), Qt.AlignLeft | Qt.AlignVCenter, l1)
-        p.setPen(QPen(QColor("#f5e400")))
-        p.drawText(QRectF(-68, -14, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, l2)
-        # Mini waveform bar on OLED graphic strip
-        path = QPainterPath(QPointF(-64, 28))
-        for k in range(1, 32):
-            path.lineTo(-64 + k * 6, 28 - 10 * math.sin(k * 0.55))
-        p.setPen(QPen(QColor("#38d9ff"), 1.5))
-        p.drawPath(path)
 
     def _draw_can_transceiver(self, p, col):
         self._draw_logic_box(p, col)

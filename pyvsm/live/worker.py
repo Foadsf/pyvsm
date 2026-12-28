@@ -211,6 +211,8 @@ class Worker:
             core.uart_out.clear()
             if self.source and not self.running and core.source_level:
                 cores[ref]["source"] = s.source_state(ref)
+        devices = {ref: {"status": device.status() if device.powered else "no supply", "display": device.display() if device.powered else None,
+                         "messages": device.messages()} for ref, device in s.devices.items()}
         halt, self.halt = self.halt, None
         serial, self.serial = {ref: bytes(data) for ref, data in self.serial.items()}, {}
         extracted, self.sent_extracted = None if s.ext is self.sent_extracted else s.ext, s.ext
@@ -221,7 +223,7 @@ class Worker:
             self.rate_from = (now, s.time)
         return {"time": s.time, "running": self.running, "rate": self.rate if self.running else None,
                 "steps": self.steps_done, "extracted": extracted, "volts": s.voltages(), "currents": s.currents(),
-                "t": t, "v": volts, "i": amps, "cores": cores, "serial": serial, "rebuilds": s.rebuilds, "halt": halt}
+                "t": t, "v": volts, "i": amps, "cores": cores, "devices": devices, "serial": serial, "rebuilds": s.rebuilds, "halt": halt}
 
     # --------------------------------------------------------------------- loop
     def loop(self) -> None:

@@ -25,14 +25,27 @@ class PaletteDock(QDockWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search devices...")
         self.search.setClearButtonEnabled(True)
-        self.search.setToolTip("Filter by device name; Enter selects the first match")
+        self.search.setToolTip("Filter by device name or category; Enter selects the first match")
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._pick_first)
         self.list = QListWidget()
         self.list.setWordWrap(True)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for kind, spec in SPECS.items():
+        self.headings: list[QListWidgetItem] = []
+        category = None
+        order = list(dict.fromkeys(spec.category for spec in SPECS.values()))
+        for kind, spec in sorted(SPECS.items(), key=lambda item: order.index(item[1].category)):
+            if spec.category != category:
+                category = spec.category
+                heading = QListWidgetItem(category.upper())
+                heading.setFlags(Qt.NoItemFlags)
+                font = heading.font()
+                font.setBold(True)
+                heading.setFont(font)
+                self.headings.append(heading)
+                self.list.addItem(heading)
             it = QListWidgetItem(f"{spec.title}")
+            it.setData(Qt.UserRole + 1, spec.category)
             it.setData(Qt.UserRole, kind)
             it.setToolTip("Manual digital pin levels only; no firmware execution" if kind.name == "MCU_PLACEHOLDER"
                           else f"{spec.title}: select, then click the sheet to place")
@@ -40,7 +53,7 @@ class PaletteDock(QDockWidget):
         probe = QListWidgetItem("Voltage Probe")
         probe.setData(Qt.UserRole, PROBE)
         self.list.addItem(probe)
-        self.list.itemClicked.connect(lambda it: self.kind_selected.emit(it.data(Qt.UserRole)))
+        self.list.itemClicked.connect(lambda it: None if it in self.headings else self.kind_selected.emit(it.data(Qt.UserRole)))
         hint = QLabel("Select a device, then click to place.\nClick a pin to wire. Esc returns to select.\nR: rotate   Del: delete   Middle-drag: pan")
         hint.setWordWrap(True)
         hint.setStyleSheet("padding:6px; font-size:9pt;")
@@ -61,9 +74,14 @@ class PaletteDock(QDockWidget):
 
     def _filter(self, text: str) -> None:
         count = 0
+        text = text.strip().casefold()
+        for heading in self.headings:
+            heading.setHidden(bool(text))
         for i in range(self.list.count()):
             item = self.list.item(i)
-            match = text.casefold() in item.text().casefold()
+            if item in self.headings:
+                continue
+            match = text in item.text().casefold() or text in str(item.data(Qt.UserRole + 1)).casefold()
             item.setHidden(not match)
             count += match
         self.count.setText(f"{count} devices" if count else "No matching devices")
@@ -71,7 +89,7 @@ class PaletteDock(QDockWidget):
     def _pick_first(self) -> None:
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if not item.isHidden():
+            if not item.isHidden() and item not in self.headings:
                 self.list.setCurrentItem(item)
                 self.kind_selected.emit(item.data(Qt.UserRole))
                 break
@@ -100,8 +118,9 @@ def _editor_for(spec: ParamSpec, value):
         browse = QPushButton("Browse...")
         browse.setObjectName("browseFirmware")
         def select_file():
-            filename, _ = QFileDialog.getOpenFileName(box, "Choose firmware", w.text(),
-                                                     "Intel HEX firmware (*.hex *.ihx);;All files (*)")
+            filename, _ = QFileDialog.getOpenFileName(box, spec.label, w.text(),
+                                                     "Firmware (*.hex *.ihx *.elf *.axf *.bin *.txt);;All files (*)" if spec.name == "firmware"
+                                                     else "All files (*)")
             if filename:
                 w.setText(filename)
         browse.clicked.connect(select_file)

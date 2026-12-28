@@ -117,14 +117,14 @@ def absolute_firmware(circuit: dict[str, Any], directory: Path) -> dict[str, Any
 def _firmware(circuit: dict[str, Any], convert) -> dict[str, Any]:
     components = []
     for comp in circuit.get("components", []):
-        name = str(comp.get("params", {}).get("firmware") or "")
-        if name:
+        for key in ("firmware", "image"):       # the program of a controller, the contents of a memory
+            name = str(comp.get("params", {}).get(key) or "")
             try:
-                changed = convert(Path(name))
+                changed = convert(Path(name)) if name else None
             except ValueError:                  # another Windows drive cannot be relative
                 changed = None
             if changed:
-                comp = {**comp, "params": {**comp["params"], "firmware": changed}}
+                comp = {**comp, "params": {**comp["params"], key: changed}}
         components.append(comp)
     return {**circuit, "components": components}
 

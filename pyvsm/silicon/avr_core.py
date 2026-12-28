@@ -3,8 +3,7 @@
 CPU: every instruction of the ATmega328P, interrupts, sleep modes, self-programming.
 Peripherals: ports with external and pin-change interrupts, Timer/Counter 0, 1 and 2 with all
 waveform modes, input capture, USART0 with real bit timing on TXD, ADC with auto trigger, analog
-comparator, EEPROM, watchdog, reset pin, SPI master (output only). TWI answers like a bus without
-devices. Not modelled: asynchronous Timer2, synchronous USART modes, the clock prescaler CLKPR.
+comparator, EEPROM, watchdog, reset pin, SPI and TWI as controllers (not as targets). Not modelled: asynchronous Timer2, synchronous USART modes, the clock prescaler CLKPR.
 
 Two engines execute the program. The interpreter in this file is the plain reference. Code that
 runs often is translated to Python functions by `avr_translate`; both give the same state at the
@@ -22,6 +21,7 @@ import struct
 
 from .avr_decode import FLASH_WORDS, decode, is_two_words
 from .avr_timer import NEVER, Timer
+from .serial_units import I2CController, shift_spi
 
 RAM_END = 0x08FF
 C, H, ZNV, SP, T = range(5)                 # indexes of AvrCore.flags
@@ -46,7 +46,8 @@ PIN_NAMES = tuple(f"P{port}{bit}" for port in "BCD" for bit in range(7 if port =
 _PIN_AT = {(base, bit): PIN_NAMES.index(f"P{port}{bit}") for port, base in _PORT_BASE.items() for bit in range(7 if port == "C" else 8)}
 _PLACE = {index: place for place, index in _PIN_AT.items()}
 PC6, PD0, PD1 = PIN_NAMES.index("PC6"), PIN_NAMES.index("PD0"), PIN_NAMES.index("PD1")
-MOSI, SCK = PIN_NAMES.index("PB3"), PIN_NAMES.index("PB5")
+MOSI, MISO, SCK = PIN_NAMES.index("PB3"), PIN_NAMES.index("PB4"), PIN_NAMES.index("PB5")
+SDA, SCL = PIN_NAMES.index("PC4"), PIN_NAMES.index("PC5")
 # Registers whose reading depends on the cycle or changes something, or that a program may poll.
 VOLATILE = frozenset((TIFR0, TIFR1, TIFR2, 0x46, 0x84, 0xB2, ADCL, ADCH, ICR1L, SPDR, UDR0))
 PIN_REGISTERS = frozenset((PINB, PINC, PIND))
@@ -138,6 +139,10 @@ class AvrCore:
         # An output changed since the last look at the inputs; events; ports with pins that a timer drives; TIFR0..2 are watched.
         self.state = [0, 1, 0, 0, 0, 0]
         self.lockstep = False
+        # The digital nets of a live session (`pyvsm.live.wiring.Port`): devices on them answer at once.
+        self.link = None
+        self.linked: frozenset[int] = frozenset()           # pins on a net with a device
+        self.prompt: frozenset[int] = frozenset()           # those that need no look at the circuit
         self.cycles = self.now = 0
         self.pc = 0
         self.vcc = 5.0
@@ -221,6 +226,10 @@ class AvrCore:
         self._adc_origin = self.now
         self._capture_temp = 0
         self._spi_out = {}
+        self._spi_in = 0xFF
+        self._twi_state, self._twi_free = 0xF8, 0              # status after the action; end of a stop condition
+        self._twi_out: dict[int, int] = {}
+        self._twi = I2CController(self._emit_twi, self._sample, "PC5", "PC4", self._bus)
         self._spm_buffer = bytearray(b"\xFF" * 128)
         self.wdt_from = self.now
         if cause == 8:
@@ -268,6 +277,10 @@ class AvrCore:
             return PULL_UP                                  # the reset input has a pull-up resistor
         base, bit = _PLACE[pin]
         mask = 1 << bit
+        if pin in self._twi_out and not self._twi_out[pin]:
+            return DRIVE_LOW
+        if pin in self._twi_out or pin == MISO and m[SPCR] & 0x50 == 0x50:      # released, or an input
+            return PULL_UP if m[base + 2] & mask and not m[MCUCR] & 0x10 else FLOATING
         if pin == PD1 and self._tx_done != NEVER:
             return self.pin_codes[pin]                      # a frame is on its way
         if pin == PD1 and m[UCSR0B] & 8:
@@ -293,6 +306,8 @@ class AvrCore:
             return False
         self.pin_codes[pin] = code
         self.pin_events.append((cycle, pin, code))
+        if pin in self.linked:
+            self.link.drive(PIN_NAMES[pin], code, cycle)
         return True
 
     def waveform(self, pin: int, level: int, cycle: int) -> None:
@@ -305,6 +320,8 @@ class AvrCore:
             if code != self.pin_codes[pin]:
                 self.pin_codes[pin] = code
                 self.pin_events.append((cycle, pin, code))
+                if pin in self.linked:
+                    self.link.drive(PIN_NAMES[pin], code, cycle)
                 if self.mem[PCICR] | self.mem[EIMSK]:
                     self._levels(base)
 
@@ -316,7 +333,7 @@ class AvrCore:
             return
         if not self.mem[base + 1] >> bit & 1 or pin == MOSI and MOSI in self._spi_out:
             return
-        if self.mem[PCICR] | self.mem[EIMSK]:
+        if self.mem[PCICR] | self.mem[EIMSK] or pin in self.linked:
             for cycle, level in changes:
                 self.waveform(pin, level, cycle)
             return
@@ -488,7 +505,7 @@ class AvrCore:
         w.update({a: self._write_timer for a in (0x44, 0x45, 0x46, 0x47, 0x48, *range(0x80, 0x8C), 0xB0, 0xB1, 0xB2, 0xB3, 0xB4)})
         w.update({SPL: self._write_special, SPH: self._write_special, SREG: self._write_special, EECR: self._write_eecr,
                   GTCCR: self._write_gtccr, SPCR: self._write_spi, SPSR: self._write_spi, SPDR: self._write_spi,
-                  ACSR: self._write_acsr, MCUSR: self._write_mcusr, SPMCSR: self._write_spmcsr, WDTCSR: self._write_wdt,
+                  TWSR: self._write_twsr, ACSR: self._write_acsr, MCUSR: self._write_mcusr, SPMCSR: self._write_spmcsr, WDTCSR: self._write_wdt,
                   ADCSRA: self._write_adcsra, TWCR: self._write_twi, UCSR0A: self._write_ucsra, UCSR0B: self._write_ucsrb,
                   UDR0: self._write_udr})
         return w
@@ -523,7 +540,8 @@ class AvrCore:
         moved = False
         for bit in range(8):
             if (old ^ value) >> bit & 1:
-                moved |= self.drive_changed(_PIN_AT[base, bit], self.now)
+                pin = _PIN_AT[base, bit]
+                moved |= self.drive_changed(pin, self.now) and pin not in self.prompt
         if moved and self.lockstep:
             self.state[SYNC] = 1
         self._levels(base)
@@ -676,6 +694,8 @@ class AvrCore:
             if level != self._tx_level:
                 self._tx_level = level
                 self._future.append((at + k * bit, PD1, DRIVE_HIGH if level else DRIVE_LOW))
+                if PD1 in self.linked:
+                    self.link.drive("PD1", DRIVE_HIGH if level else DRIVE_LOW, at + k * bit)
         self._tx_done = at + self._frame_bits() * bit
         self.uart_tx.append(value & 0xFF)
 
@@ -835,20 +855,9 @@ class AvrCore:
             if self._spi_done != NEVER:
                 m[SPSR] |= 0x40
                 return
-            self.notes["SPI"] = "the SPI sends on its pins; a received byte is only the level of MISO, not decoded bits"
             half = (2, 8, 32, 64)[m[SPCR] & 3] // (2 if m[SPSR] & 1 else 1)
-            polarity, phase = m[SPCR] >> 3 & 1, m[SPCR] >> 2 & 1
-            order = range(8) if m[SPCR] & 0x20 else range(7, -1, -1)
-            ddr = m[DDRB]
-            for k, bit in enumerate(order):
-                edges = [((2 * k + (1 if phase else 0)) * half, MOSI, value >> bit & 1),
-                         ((2 * k + (0 if phase else 1)) * half, SCK, polarity ^ 1), ((2 * k + (1 if phase else 2)) * half, SCK, polarity)]
-                for offset, pin, level in edges:
-                    if self._spi_out.get(pin) != level:
-                        self._spi_out[pin] = level
-                        if ddr >> _PLACE[pin][1] & 1:
-                            self._future.append((self.now + offset, pin, DRIVE_HIGH if level else DRIVE_LOW))
-            self._future = deque(sorted(self._future))
+            self._spi_in, _ = shift_spi(self._emit_spi, self._sample, ("PB5", "PB3", "PB4"), value, self.now, half,
+                                        polarity=m[SPCR] >> 3 & 1, phase=m[SPCR] >> 2 & 1, lsb_first=bool(m[SPCR] & 0x20), direct=self._spi_direct)
             m[SPSR] &= 0x3F
             self._spi_done = self.now + 16 * half
             return
@@ -857,29 +866,96 @@ class AvrCore:
             self._changed()
             if address == SPCR:
                 self._spi_out = {SCK: value >> 3 & 1, MOSI: 1} if value & 0x50 == 0x50 else {}
-                self.drive_changed(SCK, self.now)
-                self.drive_changed(MOSI, self.now)
+                for pin in (SCK, MOSI, MISO):
+                    self.drive_changed(pin, self.now)
+
+    def _emit_spi(self, name: str, level: int, cycle: int) -> None:
+        pin = SCK if name == "PB5" else MOSI
+        if self._spi_out.get(pin) != level:
+            self._spi_out[pin] = level
+            if self.mem[DDRB] >> _PLACE[pin][1] & 1:
+                code = DRIVE_HIGH if level else DRIVE_LOW
+                self._future.append((cycle, pin, code))
+                if self.link is not None:
+                    self.link.drive(name, code, cycle)
+
+    def _emit_twi(self, name: str, level: int, cycle: int) -> None:
+        pin = SCL if name == "PC5" else SDA
+        if self._twi_out.get(pin) != level:
+            self._twi_out[pin] = level
+            code = self._drive(pin)
+            self._future.append((cycle, pin, code))
+            if self.link is not None:
+                self.link.drive(name, code, cycle)
+
+    def _bus(self):
+        """Whole bytes instead of edges while nobody looks at the bus."""
+        return self.link.i2c("PC5", "PC4") if self.link is not None else None
+
+    def _spi_direct(self, value, bits, polarity, phase, cycle):
+        return self.link.spi(("PB5", "PB3", "PB4"), value, bits, polarity, phase, cycle) if self.link is not None else None
+
+    def _sample(self, name: str) -> bool:
+        """Level of an input pin, with the answer of a device to the edge just sent."""
+        level = self.link.level(name) if self.link is not None else None
+        base, bit = _PORT_BASE[name[1]], int(name[2])
+        return bool(self.external[base] >> bit & 1) if level is None else level
+
+    def _write_twsr(self, address: int, value: int) -> None:
+        self.mem[TWSR] = self.mem[TWSR] & 0xF8 | value & 3     # the prescaler
+        self.effects += 1
 
     def _write_twi(self, address: int, value: int) -> None:
-        m = self.mem
+        """The two-wire interface as a controller. As a target it does not answer."""
+        m, twi = self.mem, self._twi
         self._changed()
-        m[TWCR] = value & 0x75 | m[TWCR] & 0x80 & ~value
-        if value & 0x84 != 0x84:
+        old, m[TWCR] = m[TWCR], value & 0x75 | m[TWCR] & 0x80 & ~value
+        if not value & 4:                                   # TWEN off: the pins belong to the port again
+            twi.active, self._twi_done, m[TWSR] = False, NEVER, m[TWSR] & 3 | 0xF8
+            if self._twi_out:
+                self._twi_out = {}
+                for pin in (SCL, SDA):
+                    self.drive_changed(pin, self.now)
             return
-        self.notes["TWI"] = "the I2C unit (TWI) is not simulated: no device answers on the bus"
-        if value & 0x10:                                    # stop condition: no interrupt follows
+        if not old & 4:
+            self._twi_out = {SCL: 1, SDA: 1}
+            for pin in (SCL, SDA):
+                self.drive_changed(pin, self.now)
+        if not value & 0x80 or self._twi_done != NEVER:
+            return
+        half = max(1, (16 + 2 * m[0xB8] * 4 ** (m[TWSR] & 3)) // 2)
+        state, at = m[TWSR] & 0xF8, max(self.now, self._twi_free)
+        if value & 0x10:                                    # stop condition; no interrupt follows
             m[TWCR] &= ~0x10
             m[TWSR] = m[TWSR] & 3 | 0xF8
-            return
+            if twi.active:
+                at = self._twi_free = twi.stop(at, half)
+            if not value & 0x20:
+                return
         if value & 0x20:
-            status = 0x10 if m[TWSR] & 0xF8 in (0x08, 0x20, 0x48) else 0x08
-        elif m[TWSR] & 0xF8 in (0x08, 0x10):
-            status = 0x48 if m[TWDR] & 1 else 0x20
+            again = twi.active
+            end = twi.start(at, half)
+            if end is None:
+                self.notes["TWI"] = "I2C: SCL or SDA stays low. The bus needs a pull-up resistor on both lines"
+                return                                      # like the chip: it waits for a free bus
+            self.notes.pop("TWI", None)
+            state, at = (0x10 if again else 0x08), end
+        elif state in (0x40, 0x50):
+            m[TWDR], at = twi.read(at, half)
+            at = twi.acknowledge(bool(value & 0x40), at, half)
+            state = 0x50 if value & 0x40 else 0x58
+        elif state in (0x08, 0x10, 0x18, 0x20, 0x28, 0x30):
+            reading = state in (0x08, 0x10) and m[TWDR] & 1
+            result, at = twi.write(m[TWDR], at, half)
+            if result == "lost":
+                state = 0x38
+            elif reading:
+                state = 0x40 if result == "ack" else 0x48
+            else:
+                state = (0x18 if state in (0x08, 0x10) else 0x28) + (0 if result == "ack" else 8)
         else:
-            status = 0x30
-        m[TWSR] = m[TWSR] & 3 | status
-        clocks = 1 if value & 0x20 else 9
-        self._twi_done = self.now + clocks * (16 + 2 * m[0xB8] * 4 ** (m[TWSR] & 3))
+            return
+        self._twi_state, self._twi_done = state, at
 
     def _write_spmcsr(self, address: int, value: int) -> None:
         self.mem[SPMCSR] = value & 0x9F | self.mem[SPMCSR] & 0x40
@@ -925,11 +1001,12 @@ class AvrCore:
             self.effects += 1
         if self._spi_done <= now:
             self._spi_done = NEVER
-            m[SPDR] = 0xFF if m[PINB] & 0x10 else 0
+            m[SPDR], self._spi_in = self._spi_in if self.link is not None else 0xFF if m[PINB] & 0x10 else 0, 0xFF
             m[SPSR] |= 0x80
             self.effects += 1
         if self._twi_done <= now:
             self._twi_done = NEVER
+            m[TWSR] = m[TWSR] & 3 | self._twi_state
             m[TWCR] |= 0x80
             self.effects += 1
         if self._spm_done <= now:
@@ -953,6 +1030,8 @@ class AvrCore:
                     due = NEVER
                 end = now + self._wdt_period()
             due = min(due, end)
+        if self.link is not None:
+            due = min(due, self.link.poll(now))
         self.due = due
         self.irq = self._pending()
 
@@ -1184,6 +1263,8 @@ class AvrCore:
 
     def take_events(self) -> list[tuple[int, int, int]]:
         """Pin changes up to the present cycle in order of time: (cycle, pin index, state)."""
+        if self._future:                                    # the units plan independently of each other
+            self._future = deque(sorted(self._future, key=lambda event: event[0]))
         while self._future and self._future[0][0] <= self.cycles:
             event = self._future.popleft()
             if self.pin_codes[event[1]] != event[2]:

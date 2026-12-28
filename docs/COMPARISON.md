@@ -7,9 +7,9 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | | PyVSM | Proteus VSM |
 |---|---|---|
 | Controllers | 8 | over 750 |
-| Parts and models | 73 schematic parts, plus any SPICE subcircuit | over 10 000 |
+| Parts and models | 114 schematic parts, plus any SPICE subcircuit | over 10 000 |
 | Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for two of the 8 controllers (Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins | source-level debugging, breakpoints on circuit conditions, integrated IDE |
-| Peripheral models (displays, SD cards, Ethernet, ...) | a few in the circuit; 42 more behavioural models (sensors, converters, displays, memories, buses) exist as Python classes that cannot be placed in a circuit yet | large commercial libraries |
+| Peripheral models (displays, SD cards, Ethernet, ...) | [42 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, displays, memories, clocks, CAN, GPS; no Ethernet, no USB | large commercial libraries |
 | Analog engine | ngspice | ProSPICE, commercial |
 | Live edits during a run | values and wiring | see the vendor's manual |
 | Instruments | scope, logic analyser, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
@@ -26,10 +26,10 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 ## What would close the gap
 
-1. I2C, SPI reception and DMA in the built-in cores, and parts that connect the 42 behavioural models to them, so that a sensor or a display answers the firmware in the circuit.
-2. Speed of the STM32F407 and MSP430 cores: their demos run at 0.2 to 0.4 of real time, because they interpret every instruction. The ATmega328P core translates code that runs often.
-3. An MCP server on top of the Python API, so that an agent can build, run and measure a circuit.
-4. Reference results stored with a project and compared after each change, so that a circuit has regression tests.
-5. A GDB port on the built-in cores, for debugging from other development environments.
-6. Source-level debugging for the other controllers, and for firmware without DWARF information.
-7. More controllers.
+1. Speed of the STM32F407 and MSP430 cores: their demos run at 0.2 to 0.4 of real time, because they interpret every instruction. The ATmega328P core translates code that runs often.
+2. An MCP server on top of the Python API, so that an agent can build, run and measure a circuit.
+3. Reference results stored with a project and compared after each change, so that a circuit has regression tests.
+4. A GDB port on the built-in cores, for debugging from other development environments.
+5. Source-level debugging for the other controllers, and for firmware without DWARF information.
+6. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
+7. More controllers and peripheral parts.

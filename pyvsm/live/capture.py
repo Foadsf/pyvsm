@@ -9,7 +9,7 @@ import numpy as np
 
 from ..engine.base import SimulationError, SimulationResult
 from ..engine.capture import CaptureResult, TransientRunner
-from ..model import MCU_KINDS, CircuitGraph, ComponentKind as K
+from ..model import DEVICE_KINDS, MCU_KINDS, CircuitGraph, ComponentKind as K
 from ..tempdirs import TemporaryDirectory
 from .client import LiveClient
 from .session import live_support
@@ -57,7 +57,7 @@ class LiveCaptureRunner:
                     for store, key in ((volts, "v"), (amps, "i")):
                         for name, y in frame[key].items():
                             store.setdefault(name, []).append(y)
-                    notes |= {f"{ref}: {text}" for ref, core in frame["cores"].items() for text in core["messages"]}
+                    notes |= {f"{ref}: {text}" for unit in (frame["cores"], frame["devices"]) for ref, state in unit.items() for text in state["messages"]}
                     if progress:
                         progress(f"built-in controller and ngspice, {100 * done / steps:.0f} %")
             result = SimulationResult(
@@ -88,7 +88,7 @@ def capture_runner(circuit: CircuitGraph):
     """The runner that simulates every controller of the circuit."""
     kinds = [c.kind for c in circuit.components.values()]
     firmware = [k for k in kinds if k in MCU_KINDS]
-    if any(k in BUILT_IN for k in kinds) or len(firmware) > 1:
+    if any(k in BUILT_IN or k in DEVICE_KINDS for k in kinds) or len(firmware) > 1:
         return LiveCaptureRunner()
     if firmware == [K.ATMEGA328P]:
         part = next(c for c in circuit.components.values() if c.kind == K.ATMEGA328P)

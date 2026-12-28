@@ -211,6 +211,7 @@ class CircuitScene(QGraphicsScene):
         self._cancel_wiring(silent=True)
         self.clear()
         self._ghost = self._snap_marker = None
+        devices = {ref: (item.comp.kind, item.device) for ref, item in self._items.items() if item.device}
         self._items.clear(); self._wires.clear(); self._probes.clear()
         self._current_markers.clear()
         self._op_badges.clear()
@@ -225,6 +226,8 @@ class CircuitScene(QGraphicsScene):
             item = ComponentItem(comp, self)
             self.addItem(item)
             self._items[comp.ref] = item
+            if devices.get(comp.ref, (None,))[0] == comp.kind:      # a display keeps its picture until the next frame
+                item.device = devices[comp.ref][1]
         for pr in self.circuit.probes.values():
             item = ProbeItem(pr.probe_id, pr.label, pr.grid_pos)
             self.addItem(item)
@@ -323,6 +326,15 @@ class CircuitScene(QGraphicsScene):
         self._results = {"ext": extracted, "v": dict(node_voltages), "i": dict(currents)}
         self._paint_results()
 
+    def show_devices(self, states: dict[str, dict]) -> None:
+        """Present state of the peripheral parts; only those that changed are painted again."""
+        for ref, state in states.items():
+            item = self._items.get(ref)
+            if item is not None and item.device != state:
+                item.device = state
+                item.setToolTip("\n".join(state["messages"]))
+                item.update()
+
     def clear_results(self) -> None:
         self._results = None
         for w in self._wires.values():
@@ -339,6 +351,7 @@ class CircuitScene(QGraphicsScene):
             it.buzzer_active = False
             it.bar_levels = [False, False, False, False]
             it.lcd_lines = ("", "")
+            it.device = None
             it.update()
         for pr in self._probes.values():
             pr.set_reading(None)

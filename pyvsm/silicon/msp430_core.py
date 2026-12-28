@@ -3,8 +3,8 @@
 CPU: the complete MSP430 instruction set (27 core instructions, all addressing modes) with
 the cycle counts of the MSP430x2xx family guide, interrupts and the low-power modes.
 Peripherals: ports P1/P2 with interrupts, Timer0_A3 and Timer1_A3 (up, continuous, up/down;
-compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD, and the watchdog, which
-runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
+compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD or as SPI, USCI_B0 as I2C or
+SPI (`msp430_usci.py`; both as controllers only), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
 
 MCLK = SMCLK = `clock_hz`; ACLK is 32768 Hz. The DCO registers do not change the clock.
 """
@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 import struct
+
+from .msp430_usci import UsciB0, UsciSpi
 
 SR_C, SR_Z, SR_N, SR_GIE, SR_CPUOFF, SR_V = 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0100
 _NEVER = 1 << 62
@@ -46,6 +48,9 @@ class MSP430Core:
         self.p1_ext = self.p2_ext = 0
         self.uart_tx = bytearray()
         self.lockstep = False
+        self.link = None                                    # digital nets of a live session (`pyvsm.live.wiring.Port`)
+        self.notes: dict[str, str] = {}
+        self.usci = {"A0": UsciSpi(self), "B0": UsciB0(self)}
         self.watch = None                                   # debugger, see CortexMCore
         self.skip, self.stopped = -1, False
         self.pin_events: list[tuple[int, str, int]] = []
@@ -67,6 +72,8 @@ class MSP430Core:
         self._edges: deque[tuple[int, int]] = deque()
         self._tx_done = self._rx_due = self._adc_done = _NEVER
         self._tx_next: int | None = None
+        for unit in self.usci.values():
+            unit.reset()
         self._timer_sync, self._timer_rest, self._timer_down = [0, 0], [0.0, 0.0], [False, False]
         self.timer_out = [[0] * 3, [0] * 3]
         self._wdt_from = 0
@@ -133,11 +140,17 @@ class MSP430Core:
             if self.lockstep and self.pin_events:
                 raise _SyncNeeded
             return self._port_in(addr, self.p1_ext if addr == P1IN else self.p2_ext)
+        for unit in self.usci.values():
+            if addr in unit.registers and unit.enabled:
+                self._dirty = True
+                return unit.read(addr)
         if addr == UCA0RXBUF:
             self.mem[IFG2] &= ~1
             self._schedule_rx()
         elif addr == IFG2:
             self._run_uart()
+            for unit in self.usci.values():
+                unit.run(self.cycles)
         elif 0x100 <= addr:
             return self.read16(addr & ~1) >> 8 * (addr & 1) & 0xFF
         return self.mem[addr]
@@ -190,6 +203,9 @@ class MSP430Core:
         if addr in (P1IN, P2IN):
             return
         old, self.mem[addr] = self.mem[addr], val
+        for unit in self.usci.values():
+            if addr in unit.registers and unit.write(addr, val, old):
+                return
         if addr in (P1OUT, P1DIR, P1SEL, P1REN, P1SEL2, P2OUT, P2DIR, P2SEL, P2REN, P2SEL2) and old != val:
             self.pin_events.append((self.cycles, "P2" if P2IN <= addr <= P2REN or addr == P2SEL2 else "P1", 0))
         elif addr == UCA0TXBUF:
@@ -381,9 +397,14 @@ class MSP430Core:
             self.pin_events.append((self.cycles, "P1", 0))
         self._run_uart()
         self._run_adc()
+        for unit in self.usci.values():
+            unit.run(self.cycles)
         due = [self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER]
         if not self.mem[IFG2] & 1:
             due.append(self._rx_due)
+        due += [unit.end for unit in self.usci.values()]
+        if self.link is not None:
+            due.append(self.link.poll(self.cycles))
         for n in (0, 1):
             rate = self._timer_clock(n)
             if rate:
@@ -423,7 +444,8 @@ class MSP430Core:
         active = {"ta1_0": w(0x182) & 0x11 == 0x11, "ta1_1": any(w(a) & 0x11 == 0x11 for a in (0x184, 0x186)) or w(0x180) & 3 == 3,
                   "wdt": m[IE1] & m[IFG1] & 1, "ta0_0": w(0x162) & 0x11 == 0x11,
                   "ta0_1": any(w(a) & 0x11 == 0x11 for a in (0x164, 0x166)) or w(0x160) & 3 == 3,
-                  "rx": m[IE2] & m[IFG2] & 1, "tx": m[IE2] & m[IFG2] & 2, "adc": w(ADC10CTL0) & 0xC == 0xC,
+                  "rx": m[IE2] & m[IFG2] & 1 or self.usci["B0"].status_request() or m[IE2] & m[IFG2] & 4 and not self.usci["B0"].i2c,
+                  "tx": m[IE2] & m[IFG2] & 2 or m[IE2] & m[IFG2] & (0xC if self.usci["B0"].i2c else 8), "adc": w(ADC10CTL0) & 0xC == 0xC,
                   "p2": m[P2IE] & m[P2IFG], "p1": m[P1IE] & m[P1IFG]}
         return next((name for name in _VECTORS if active[name]), None)
 
@@ -644,6 +666,12 @@ class MSP430Core:
         select, select2 = m[base + 6] & mask, m[P1SEL2 if port == 1 else P2SEL2] & mask
         if port == 1 and bit == 2 and select and select2:
             return self.txd, 0
+        if select and select2:
+            for unit in self.usci.values():
+                state = unit.pin_drive(port, bit)
+                if state is not None:
+                    pull = (1 if m[base + 1] & mask else -1) if m[base + 7] & mask else 0
+                    return (state, 0) if state >= 0 else (None, pull)
         if m[base + 2] & mask:
             if select and not select2:
                 channel = {(1, 1): (0, 0), (1, 2): (0, 1), (1, 5): (0, 0), (1, 6): (0, 1), (2, 0): (1, 0), (2, 3): (1, 0),

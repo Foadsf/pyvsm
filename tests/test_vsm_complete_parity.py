@@ -31,7 +31,7 @@ def qapp():
 
 
 def test_catalog_has_59_parts_and_clean_categories():
-    assert len(SPECS) == 73
+    assert len(SPECS) == 114
     for kind in (K.SIGNAL_GEN, K.COUNTER_TIMER, K.I2C_DEBUGGER, K.SPI_DEBUGGER,
                  K.RELAY_SPDT, K.DC_MOTOR, K.BUZZER, K.OPTOCOUPLER, K.TRANSFORMER,
                  K.REGULATOR_7805, K.LED_BARGRAPH, K.LCD_16X2):

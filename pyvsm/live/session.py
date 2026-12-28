@@ -24,10 +24,12 @@ from ..debug import DwarfError, Program
 from ..debug.dwarf import DAMAGED
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
-from ..model import CircuitGraph, ComponentKind as K, parse_spice_value
+from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import NetlistCompiler
-from .cores import CORES, LiveCore, PinState, make_core
+from .cores import CORES, LiveCore, PinState, alterations, make_core, unit_volts
 from .debugger import CoreDebugger, DebugError, NetCondition
+from .devices import Device, make_device
+from .wiring import Board
 
 # Stored doubles after which the analysis restarts from its own state, to bound the memory (32 MB).
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
@@ -141,6 +143,8 @@ class LiveSession:
         self.compiler = NetlistCompiler(live=True)
         self.circuit = circuit
         self.cores: dict[str, LiveCore] = {}
+        self.devices: dict[str, Device] = {}
+        self.board = Board()                    # the digital nets between controllers and devices
         self.time = 0.0
         self.rebuilds = 0
         self.log: list[str] = []
@@ -191,6 +195,23 @@ class LiveSession:
                 self._pin_states[ref] = self.cores[ref].pins()
             else:
                 self.cores[ref].comp = comp
+        parts = {c.ref: c for c in self.circuit.components.values() if c.kind in DEVICE_KINDS}
+        for ref in list(self.devices):
+            if ref not in parts or self.devices[ref].comp.kind != parts[ref].kind:
+                del self.devices[ref], self._pin_states[ref]
+                self._late = [item for item in self._late if item[1] != ref]
+        for ref, comp in parts.items():
+            if ref not in self.devices:
+                self.devices[ref] = make_device(comp, self.base_dir)
+                self._pin_states[ref] = self.devices[ref].pins()
+            elif self.devices[ref].params != comp.params:      # goes on with its contents
+                self.devices[ref].set_params(comp)
+            else:
+                self.devices[ref].comp = comp
+
+    @property
+    def units(self) -> dict[str, LiveCore | Device]:
+        return {**self.cores, **self.devices}
 
     def _core_lines(self, ext) -> dict[str, list[str]]:
         """Every pin is a pair of resistances to the supply rails, so its current comes from the supply."""
@@ -206,29 +227,43 @@ class LiveSession:
                 lines += [f"R{ref}_{pin}_hi {vdd} {node} {state.high:.9g}", f"R{ref}_{pin}_lo {node} {vss} {state.low:.9g}",
                           f"R{ref}_{pin}_in {node} {vss} 10Meg"]
             out[ref] = lines
+        for ref, device in self.devices.items():
+            out[ref] = device.lines(lambda pin, ref=ref: ext.pin_to_node[f"{ref}.{pin}"], self._pin_states[ref], hidden[ref])
         return out
 
     def _find_hidden(self, ext) -> dict[str, set[str]]:
-        """Pins of controllers without a wire, a probe or another part. Solving them would cost time for nothing."""
+        """Pins that ngspice need not solve, which would cost time for nothing.
+
+        These are pins without a wire, a probe or another part, and those on a net that joins only
+        controllers, devices and pull-up resistors: its level is known without ngspice."""
         # A probe on such a pin starts a new analysis, which logic parts would not survive.
+        units = self.units
         if not self.only_connected or any(c.kind in STATEFUL for c in self.circuit.components.values()):
-            return {ref: set() for ref in self.cores}
-        used = [*ext.pin_to_node.values(), *ext.wire_to_node.values()]
-        used += [NetCondition.find(net, ext.pin_to_node) for net in self._watched]
+            for net in self.board.nets:
+                net.unseen = False
+            return {ref: set() for ref in units}
+        looked_at = [NetCondition.find(net, ext.pin_to_node) for net in self._watched]
         for probe in self.circuit.probes.values():
-            used += [ext.point_to_node.get(p) for p in (probe.grid_pos, probe.reference) if p is not None]
+            looked_at += [ext.point_to_node.get(p) for p in (probe.grid_pos, probe.reference) if p is not None]
+        used = [*ext.pin_to_node.values(), *ext.wire_to_node.values(), *looked_at]
         single = {node for node in used if node and used.count(node) == 1}
-        return {ref: {pin for pin in core.io_pins if ext.pin_to_node[f"{ref}.{pin}"] in single} for ref, core in self.cores.items()}
+        single |= self.board.see(set(looked_at))
+        return {ref: {pin for pin in (unit.digital_pins if unit.is_device else unit.io_pins) if ext.pin_to_node[f"{ref}.{pin}"] in single}
+                for ref, unit in units.items()}
 
     def _hidden_volts(self) -> dict[str, float]:
         """Levels of the pins that are not solved: nothing loads them."""
-        out, nodes = {}, self.ext.pin_to_node
+        out, nodes, units = {}, self.ext.pin_to_node, self.units
         for ref, pins in self._hidden.items():
-            if ref not in self.cores:
+            if ref not in units or not pins:
                 continue
-            vdd, vss = (self._volts.get(nodes[f"{ref}.{name}"], 0.0) for name in self.cores[ref].supply)
+            vdd, vss = (self._volts.get(nodes[f"{ref}.{name}"], 0.0) for name in units[ref].supply)
             states = self._pin_states[ref]
             for pin in pins:
+                net = self.board.net_of.get((ref, pin))
+                if net is not None and len(net.pins) > 1 or net is not None and net.pulls:
+                    out.update(dict.fromkeys(net.nodes, net.volts))
+                    continue
                 up, down = 1 / states[pin].high, 1 / states[pin].low + 1e-7         # with the 10 Mohm of an input
                 out[nodes[f"{ref}.{pin}"]] = vss + up / (up + down) * (vdd - vss)
         return out
@@ -239,6 +274,7 @@ class LiveSession:
         ext = self.compiler.extract(circuit)
         if ext.has_errors:
             raise LiveError("; ".join(d.message for d in ext.diagnostics if d.severity == "error"))
+        self.board.connect(circuit, ext.pin_to_node, self.units)
         return ext, self.compiler.to_spice(circuit, ext, mcu_lines=self._core_lines(ext))
 
     def _command(self, text: str, runs: bool = False) -> str:
@@ -261,12 +297,15 @@ class LiveSession:
         self._resolve_conditions()
         self._deck_lines = deck.splitlines()
         self._hidden = self._find_hidden(self.ext)
-        periods = list(_source_periods(self.circuit))
+        periods = self._periods()
         reactive = any(c.kind in (K.CAPACITOR, K.INDUCTOR, K.TRANSFORMER, K.DC_MOTOR, K.STEPPER_MOTOR, K.NE555, K.LM741)
                        for c in self.circuit.components.values())
-        self.max_step = max(1e-9, min([self._step_limit, 1e-3 if reactive or self.cores else 5e-3, *(p / 40 for p in periods)]))
+        self.max_step = max(1e-9, min([self._step_limit, 1e-3 if reactive or self.cores or self.devices else 5e-3, *(p / 40 for p in periods)]))
         self.interval = self._coupling or (20e-6 if len(self.cores) > 1
                                            else min((core.interval for core in self.cores.values()), default=1e-3))
+        if self.board.listening or self.board.driven_by_wave:
+            # A device listens to parts that only ngspice knows: look at them often enough for their waveforms.
+            self.interval = min(self.interval, max(20e-6, min(_source_periods(self.circuit), default=1.0) / 20))
         hidden = {self.ext.pin_to_node[f"{ref}.{pin}"] for ref, pins in self._hidden.items() for pin in pins}
         nodes = sorted(set(self.ext.pin_to_node.values()) - {"0"} - hidden)
         if not nodes:
@@ -313,6 +352,9 @@ class LiveSession:
         self._vectors: dict[str, tuple[str, str]] = {}
         self._read_from, self._length = int(self._origin > 0), 0     # a restart repeats the last instant
         self._wanted = {*nodes, *extra}
+
+    def _periods(self) -> list[float]:
+        return [*_source_periods(self.circuit), *(p for d in self.devices.values() if (p := getattr(d, "period", None)))]
 
     def _hold_state(self, body: list[str], initial: dict[str, float]) -> tuple[list[str], list[str]]:
         """Fix the charges and coil currents while ngspice solves the operating point.
@@ -441,6 +483,7 @@ class LiveSession:
         except Exception:                       # an unfinished edit: the previous circuit goes on
             self.circuit = previous
             self._make_cores()
+            self.board.connect(previous, self.ext.pin_to_node, self.units)
             self._set_lines()
             raise
         self._set_lines()
@@ -492,7 +535,7 @@ class LiveSession:
                         return None
                     commands.append(f"alter {name} dc = {parse_spice_value(y[4]):.12g}")
                 if wave_a and wave_a[2] != wave_b[2]:
-                    if wave_a[1].upper() == "PWL" or min(_source_periods(self.circuit), default=1) / 20 < self.max_step:
+                    if wave_a[1].upper() == "PWL" or min(self._periods(), default=1) / 20 < self.max_step:
                         return None                         # needs new breakpoints or a finer time step
                     values = " ".join(f"{parse_spice_value(v):.12g}" for v in _WAVEFORM.search(_shift_waveform(b, self._origin))[2].split())
                     commands.append(f"alter @{name}[{wave_a[1].lower()}] = [ {values} ]")
@@ -517,8 +560,8 @@ class LiveSession:
         for pin, state in delta.items():
             old = self._pin_states[ref][pin]
             self._pin_states[ref][pin] = state
-            for side, before, after in (("hi", old.high, state.high), ("lo", old.low, state.low)):
-                if before != after and self._lib.ngSpice_Command(f"alter r{ref}_{pin}_{side} = {after:.9g}".lower().encode()):
+            for command in alterations(ref, pin, old, state):
+                if self._lib.ngSpice_Command(command.encode()):
                     self._edge_error = f"ngspice could not change the pin {ref}.{pin}"
 
     def _connect(self) -> None:
@@ -655,7 +698,7 @@ class LiveSession:
                     self._command(condition.stop_command())
         self._until, self._jump = until, not self._first and not self._conditions
         # Only now: the callback stays installed for every later analysis in this process.
-        LiveSession._current = self if self.cores else None
+        LiveSession._current = self if self.cores or self.devices else None
         try:
             self._command("run" if self._first else "resume", runs=True)
         finally:
@@ -760,7 +803,7 @@ class LiveSession:
         """Advance circuit and controllers by `duration`, or to a breakpoint (`halt`); returns the simulated time."""
         end = self.time + duration
         self.halt = None
-        if not self.cores:
+        if not self.cores and not self.devices:
             self._run_analog(end)
             return self.time
         self._connect()
@@ -770,13 +813,17 @@ class LiveSession:
             start = self.time
             horizon = min(end, start + self.interval)
             changes, reached, stopped, given = self._late, horizon, "", {}
+            before = self._save_devices() if self._conditions else None
             self._late = []
-            volts = {**self._volts, **self._hidden_volts()}
+            volts = self._start_volts = {**self._volts, **self._hidden_volts()}
+            if self.devices:
+                self.board.observe(volts, self._currents, start)
             for ref, core in self.cores.items():
                 vdd_node, vss_node = (self.ext.pin_to_node[f"{ref}.{n}"] for n in core.supply)
                 vss = self._volts.get(vss_node, 0.0)
                 vdd = self._volts.get(vdd_node, 0.0) - vss
                 inputs = {pin: volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
+                inputs.update({pin: unit_volts(core, pin) for pin in core.port.linked})
                 given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
                 stop, events = core.advance(start, reached, inputs, vdd)
                 if core.stopped:                        # earlier than the one before: controllers never pass `reached`
@@ -784,19 +831,40 @@ class LiveSession:
                         self._debuggers[stopped].postpone()
                     stopped = ref
                 reached = min(reached, stop)
-                changes += [(at, ref, delta) for at, delta in events]
+                changes = changes + [(at, ref, delta) for at, delta in events]
+            changes = changes + self._run_devices(reached)
             changes.sort(key=lambda item: item[0])
-            if stopped:                                 # another controller may be ahead of the one that stopped
-                self._late = [item for item in changes if item[0] > reached + 1e-10]
-                changes = changes[:len(changes) - len(self._late)]
+            # A controller may be ahead of the one that stopped, and the edges of a serial byte are planned ahead.
+            self._late = [item for item in changes if item[0] > reached + 1e-10]
+            changes = changes[:len(changes) - len(self._late)]
             if self._conditions:
-                on_the_way = self._replay_watching(changes, start, reached, horizon, given)
+                on_the_way = self._replay_watching(changes, start, reached, horizon, given, before)
             else:
                 on_the_way = self._replay(changes, reached, horizon)
             if on_the_way and stopped:
                 reason = self._debuggers[stopped].take_stop()
                 self.halt = {"reason": reason, "ref": stopped, "net": "", "text": f"{stopped}: {reason}"}
+            if any(device.rewire for device in self.devices.values()):
+                self._rewire()
         return self.time
+
+    def _run_devices(self, until: float) -> list:
+        """Let the devices do what they planned up to `until`; returns all changes of their pins."""
+        if not self.devices:
+            return []
+        self.board.run(until)
+        return [(at, ref, delta) for ref, device in self.devices.items() for at, delta in device.take_changes()]
+
+    def _rewire(self) -> None:
+        """A device changed an element that cannot be altered on the way (the signal of a generator)."""
+        for device in self.devices.values():
+            device.rewire = False
+        pending = [*self._pending, self._collect()]
+        self.update(self.circuit)
+        self._pending = pending
+
+    def _save_devices(self):
+        return self.board.snapshot(), {ref: device.snapshot() for ref, device in self.devices.items()}, list(self._late)
 
     def _replay(self, changes: list, reached: float, horizon: float) -> bool:
         """Solve up to `reached`; ngspice applies the pin changes on its way."""
@@ -809,7 +877,7 @@ class LiveSession:
         # The circuit gets a moment to settle before an input is read.
         return self._run_analog(max(reached, self.time + 1e-9 if reached < horizon else 0.0, last + _EDGE + 1e-9))
 
-    def _replay_watching(self, changes: list, start: float, reached: float, horizon: float, given: dict) -> bool:
+    def _replay_watching(self, changes: list, start: float, reached: float, horizon: float, given: dict, before: tuple) -> bool:
         """The same with net conditions, one pin change after the other. False if a condition was met."""
         met, done = False, {}
         while changes and not met:
@@ -820,28 +888,43 @@ class LiveSession:
                 done[ref] = at
                 self._set_pins(ref, delta)
         if met or not self._run_analog(max(reached, self.time + 1e-9) if reached < horizon else reached):
-            self._go_back(start, given, changes, done)
+            self._go_back(start, given, changes, done, before)
             return False
         return True
 
-    def _go_back(self, start: float, given: dict, changes: list, done: dict[str, float]) -> None:
+    def _go_back(self, start: float, given: dict, changes: list, done: dict[str, float], before: tuple) -> None:
         """A net condition was met while the controllers were already ahead: repeat their run up to the present time.
 
         One that cannot go back stays ahead, and its remaining pin changes follow later."""
         self.cancel_steps()
+        board, devices, planned = before
+        kept = {id(item) for item in planned}               # planned in an earlier interval: nobody repeats these
+        self._late = [item for item in (*changes, *self._late) if given.get(item[1], (None,))[0] is None and item[1] not in self.devices
+                      or id(item) in kept]
+        self.board.restore(board)
+        for ref, state in devices.items():
+            self.devices[ref].restore(state)
+        if self.devices:
+            self.board.observe({**self._start_volts}, self._currents, start)
+        again = []
         for ref, (state, inputs, vdd) in given.items():
             core = self.cores[ref]
             if state is None:
-                self._late += [item for item in changes if item[1] == ref]
                 continue
-            self._late = [item for item in self._late if item[1] != ref]
             core.restore(state)
             # The circuit already has the pin changes up to `done`: the instruction that made the last one is over.
-            core.advance(start, max(self.time, done.get(ref, start) + 1 / core.cycle_hz), inputs, vdd)
+            _, events = core.advance(start, max(self.time, done.get(ref, start) + 1 / core.cycle_hz), inputs, vdd)
+            again += [(at, ref, delta) for at, delta in events]
             if core.stopped:
                 self._debuggers[ref].postpone()
-            now = core.pins()
-            self._set_pins(ref, {pin: state for pin, state in now.items() if state != self._pin_states[ref][pin]})
+        again += self._run_devices(self.time)
+        for at, ref, delta in sorted(again, key=lambda item: item[0]):
+            if at > self.time + 1e-10 and at > done.get(ref, start):
+                self._late.append((at, ref, delta))
+            elif at > done.get(ref, -math.inf):
+                self._set_pins(ref, {pin: state for pin, state in delta.items() if state != self._pin_states[ref][pin]})
+        self._late.sort(key=lambda item: item[0])
+
     def advance_wall(self, duration: float, budget_s: float) -> float:
         """Advance up to `duration`, but return after about `budget_s` of computing."""
         end, started = self.time + duration, time.perf_counter()

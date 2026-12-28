@@ -9,7 +9,8 @@
 - An edit that changes the wiring starts a new analysis from the present node voltages and coil currents. Controllers keep their state. The internal state of logic parts and the charge inside device models start anew. An edit that cannot be simulated yet, such as a circuit without ground, is reported, and the previous circuit goes on.
 - At power-on capacitors are empty and coils carry no current. The operating point is solved under that condition.
 - A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late.
-- Controller pins without a wire, a probe or another part are not solved. The window shows their level; a probe on such a pin starts a new analysis from the present state.
+- Controller pins without a wire, a probe or another part are not solved, and neither are buses that join only controllers, peripheral parts and pull-up resistors. The window shows their level; a probe there starts a new analysis from the present state.
+- Peripheral parts such as sensors, memories and displays answer before the program reads its next input. See [PERIPHERALS.md](PERIPHERALS.md).
 
 - Breakpoints on source lines and on net conditions are evaluated in the worker, so they pause the simulation at the moment itself and not at the next frame. See [SOURCE_DEBUGGING.md](SOURCE_DEBUGGING.md).
 
@@ -36,6 +37,9 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | The same with every PWM edge | 0.4 to 0.5 |
 | StandardFirmata in the same circuit | about 0.6 |
 | The same demo through simavr in WSL | about 0.4 |
+| ATmega328P weather station (BME280, DS3231, OLED on I2C) | 1.1 to 1.4 |
+| ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
+| ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
 A signal of frequency f needs at least 40 time steps per period, about 60 000 to 100 000 steps per second are possible, and that decides the pace of analog circuits.
@@ -45,10 +49,10 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | Part | Runs as | Notes |
 |---|---|---|
 | AT89C51 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART |
-| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1. No DMA, SPI or I2C. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
-| MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, UART, watchdog |
+| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
+| MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI sends as a master but receives nothing, TWI answers as a bus without devices; the messages say so. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |

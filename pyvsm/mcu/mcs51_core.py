@@ -86,6 +86,7 @@ class MCS51Core:
         self.pin_inputs = {"P0": 0xFF, "P1": 0xFF, "P2": 0xFF, "P3": 0xFF}
         self.uart_tx = bytearray()
         self.lockstep = False
+        self.link = None        # the digital nets of a live session (`pyvsm.live.wiring.Port`)
         self.port_events: list[tuple[int, str, int]] = []
         self._ops = self._build_table()
         self.reset()
@@ -857,6 +858,8 @@ class MCS51Core:
             else:
                 limit = min(target, self._tx_done, self._rx_due, self._next_timer_event(),
                             self._tx_edges[0][0] if self._tx_edges else _NEVER)
+                if self.link is not None:
+                    limit = min(limit, self.link.poll(self.cycles))
             if self._irq_check:
                 limit = self.cycles + 1
             self._limit = limit
