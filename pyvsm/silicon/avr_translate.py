@@ -752,6 +752,7 @@ class _Generator:
         for _ in range(12):
             op, a, b, _, words = self.fetch(pc)
             if op == "BRBC" and a == 1 and b == self.head and counter:
+                self.loop_end = pc + 1
                 return counter, cycles + 2
             if op == "NOP":
                 cycles += 1
@@ -774,6 +775,17 @@ class _Generator:
                 return None
             pc += words
         return None
+
+    def in_delay_loop(self) -> bool:
+        """Whether `head` lies within such a loop, but is not its beginning. An exchange with the circuit may end there."""
+        head = self.head
+        try:
+            for self.head in range(max(0, head - 7), head):
+                if self.delay_loop() and self.loop_end > head:
+                    return True
+        finally:
+            self.head = head
+        return False
 
     def source(self) -> str:
         old = self.old
@@ -820,6 +832,8 @@ class _Generator:
 def translate(core, head: int, long: bool = False):
     """The function for the code at word address `head`, or None if there is nothing to gain."""
     info = _Info()
+    if _Generator(core, head, info, *SHORT).in_delay_loop():
+        return None                             # a few single steps lead to the block that skips the passes
     for _ in range(6):
         generator = _Generator(core, head, info, *(LONG if long else SHORT))
         text = generator.source()
