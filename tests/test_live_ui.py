@@ -5,8 +5,7 @@ import json
 import time
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
@@ -34,11 +33,19 @@ def win(app):
     app.processEvents()
 
 
+def pause(ms):
+    # A real event loop, as app.exec() is. QTest.qWait keeps Python's interpreter lock, so threads crawl:
+    # finding ngspice for a capture took 20 s instead of 0.1 s.
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
 def wait(condition, timeout_s=20.0):
     end = time.monotonic() + timeout_s
     while not condition():
         assert time.monotonic() < end, "timeout"
-        QTest.qWait(10)
+        pause(10)
 
 
 def sheet_text(win):
@@ -49,7 +56,7 @@ def test_window_fits_a_laptop_screen(win):
     assert (win.width(), win.height()) == (1366, 768)
     for dock in (win.scope, win.inspector, win.terminal, win.logic_analyser):
         dock.show()
-    QTest.qWait(50)
+    pause(50)
     assert win.minimumSizeHint().width() <= 1366 and win.minimumSizeHint().height() <= 768
     # The drawing stays fitted when panels take room, until the user zooms.
     rect = win.scene.itemsBoundingRect()
@@ -57,7 +64,7 @@ def test_window_fits_a_laptop_screen(win):
     win.view.zoom_in()
     scale = win.view.transform().m11()
     win.scope.hide()
-    QTest.qWait(50)
+    pause(50)
     assert win.view.transform().m11() == scale
 
 
@@ -75,9 +82,9 @@ def test_run_edit_pause_resume_stop(win):
     wait(lambda: win.live.store.time > at + 0.6)
     assert co.probe_voltage(win.circuit, probe) > 4.8            # charged without a restart of time
     win.act_pause.trigger()
-    QTest.qWait(150)
+    pause(150)
     held = win.live.store.time
-    QTest.qWait(150)
+    pause(150)
     assert win.live.store.time == held and win.timeline.isEnabled()
     win.timeline.setValue(5)
     win.act_play.trigger()
@@ -150,7 +157,7 @@ def test_speed_box_slows_the_simulation_down(win):
     win.act_play.trigger()
     wait(lambda: win.live.store.time > 0.005)
     begin, wall = win.live.store.time, time.monotonic()
-    QTest.qWait(1000)
+    pause(1000)
     # Never faster than asked for; a busy computer may make it slower.
     advanced, allowed = win.live.store.time - begin, (time.monotonic() - wall) / 10
     assert 0.2 * allowed < advanced < allowed + 0.015

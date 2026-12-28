@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 
 from ..engine.base import SimulationError, SimulationResult
 from ..engine.capture import CaptureResult, TransientRunner
 from ..model import MCU_KINDS, CircuitGraph, ComponentKind as K
+from ..tempdirs import TemporaryDirectory
 from .client import LiveClient
 from .session import live_support
 
@@ -18,6 +20,9 @@ MAX_SAMPLES = 1_000_000
 
 class LiveCaptureRunner:
     """Same interface as the other runners; the work is done in a process of its own."""
+
+    def __init__(self, note: str = "") -> None:
+        self.note = note                            # why this runner and not another, for the user
 
     def run(self, circuit: CircuitGraph, duration_s=None, max_step_s=None, progress=None, cancelled=None,
             base_dir=".") -> CaptureResult:
@@ -62,8 +67,21 @@ class LiveCaptureRunner:
                 raw_log="\n".join(sorted(notes)))
         finally:
             client.close()
-        return CaptureResult(result, extracted, "ngspice with built-in controller, continuous transient", result.raw_log,
+        backend = "ngspice with built-in controller, continuous transient" + (f" ({self.note})" if self.note else "")
+        return CaptureResult(result, extracted, backend, result.raw_log,
                              {"analysis": "transient", "duration_s": duration, "max_step_s": max_step_s})
+
+
+def simavr_works() -> bool:
+    """Whether captures can use simavr. On Windows it runs in WSL, which most computers do not have."""
+    from ..backends.common import BackendError
+    from ..mcu.avr_build import build_avr_bridge
+    try:
+        with TemporaryDirectory(prefix="pyvsm_bridge_") as directory:
+            build_avr_bridge(Path(directory))
+    except (BackendError, OSError):
+        return False
+    return True
 
 
 def capture_runner(circuit: CircuitGraph):
@@ -72,6 +90,10 @@ def capture_runner(circuit: CircuitGraph):
     firmware = [k for k in kinds if k in MCU_KINDS]
     if any(k in BUILT_IN for k in kinds) or len(firmware) > 1:
         return LiveCaptureRunner()
+    if firmware == [K.ATMEGA328P]:
+        part = next(c for c in circuit.components.values() if c.kind == K.ATMEGA328P)
+        if part.params.get("core") != "simavr" and not simavr_works():
+            return LiveCaptureRunner("simavr is not available")
     if firmware:
         from ..mcu.circuit_runner import CircuitFirmwareRunner
         return CircuitFirmwareRunner()

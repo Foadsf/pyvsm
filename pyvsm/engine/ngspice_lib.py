@@ -72,6 +72,20 @@ def find_library_path() -> str | None:
     return None
 
 
+def _file_name(path: Path) -> bytes:
+    """A path as ngspice can open it. On Windows it takes the code page of the system, not UTF-8 (C:\\Users\\Jörg)."""
+    name = path.resolve().as_posix()
+    if sys.platform != "win32":
+        return os.fsencode(name)
+    try:
+        return name.encode("mbcs", "strict")
+    except UnicodeEncodeError:                      # letters of another alphabet: the short name has none
+        short = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetShortPathNameW(name, short, len(short)):
+            raise SimulationError(f"ngspice cannot open {name}; set NGSPICE_CODE_MODEL_DIR to a folder with a plain name") from None
+        return short.value.replace("\\", "/").encode("mbcs", "replace")
+
+
 def _only_the_time_step(log: str) -> bool:
     """Whether the time step is all that ngspice complains about. Version 46 calls the last one 0, version 42 -1e-19."""
     return len(re.findall("timestep too small", log, re.I)) == 1 and not re.search("fatal error|error on line", log, re.I)
@@ -153,17 +167,12 @@ class LibNgspiceEngine(SimulationEngine):
                     code_models.append(analog.with_name(extra))
             LibNgspiceEngine._code_models = []
             for model in code_models:
-                model_path = str(model.resolve())
-                if " " in model_path and sys.platform == "win32":
-                    short = ctypes.create_unicode_buffer(32768)
-                    if ctypes.windll.kernel32.GetShortPathNameW(model_path, short, len(short)):
-                        model_path = short.value
-                if any(c.isspace() for c in model_path):
-                    raise SimulationError("ngspice codemodel requires a path without spaces; set NGSPICE_CODE_MODEL_DIR")
-                # ngSpice_Command's codemodel handler retains quote characters
-                # literally. It can also return0 after an actual load error.
                 before = len(LibNgspiceEngine._log)
-                code = lib.ngSpice_Command(f"codemodel {model_path}".encode())
+                # `codemodel` splits its argument at spaces and keeps quotes as part of the name,
+                # but the value of a variable stays one word.
+                lib.ngSpice_Command(b'set pyvsm_model="' + _file_name(model) + b'"')
+                code = lib.ngSpice_Command(b"codemodel $pyvsm_model")
+                # It can also return 0 after an actual load error.
                 output = "\n".join(LibNgspiceEngine._log[before:]).lower()
                 if code != 0 or any(t in output for t in ("error opening", "not found", "failed", "unable", "could not")):
                     raise SimulationError(f"ngspice could not load {model.name} code models: " + output)

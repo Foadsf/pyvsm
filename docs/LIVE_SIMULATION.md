@@ -64,7 +64,7 @@ Code that runs often is translated to Python functions, and idle loops and delay
 
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
-The capture, Board Link and the debugger workbench still use simavr.
+Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
 
 ### The other cores
 

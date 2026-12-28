@@ -148,7 +148,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
     ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
                   (*_mcu_params("16e6"),
-                   ParamSpec("core", "built-in", "choice", "Core for Run (Capture always uses simavr)", ("built-in", "simavr")),
+                   ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
                    ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))),
                   category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",

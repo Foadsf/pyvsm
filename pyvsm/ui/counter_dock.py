@@ -35,29 +35,24 @@ def measure_counter_waveform(t: list[float] | np.ndarray, y: list[float] | np.nd
     r_idx = np.flatnonzero(~hi[:-1] & hi[1:])
     f_idx = np.flatnonzero(hi[:-1] & ~hi[1:])
 
-    def _interp_cross(idx_arr):
-        out = []
-        for idx in idx_arr:
-            y0, y1 = float(ya[idx]), float(ya[idx + 1])
-            t0, t1 = float(ta[idx]), float(ta[idx + 1])
-            frac = 0.0 if abs(y1 - y0) <= 1e-15 else (threshold - y0) / (y1 - y0)
-            out.append(t0 + frac * (t1 - t0))
-        return out
+    def crossings(idx):
+        y0, rise = ya[idx], ya[idx + 1] - ya[idx]
+        steep = np.abs(rise) > 1e-15
+        frac = np.divide(threshold - y0, rise, out=np.zeros(len(idx)), where=steep)
+        return ta[idx] + frac * (ta[idx + 1] - ta[idx])
 
-    r_times = _interp_cross(r_idx)
-    f_times = _interp_cross(f_idx)
+    r_times, f_times = crossings(r_idx), crossings(f_idx)
     freq = math.nan
     period = math.nan
     if len(r_times) >= 2 and r_times[-1] > r_times[0]:
-        period = (r_times[-1] - r_times[0]) / (len(r_times) - 1)
+        period = float(r_times[-1] - r_times[0]) / (len(r_times) - 1)
         freq = 1.0 / period if period > 0 else math.nan
 
-    pulse_widths = []
-    for rt in r_times:
-        nxt = next((ft for ft in f_times if ft > rt), None)
-        if nxt is not None:
-            pulse_widths.append(nxt - rt)
-    pw = float(np.mean(pulse_widths)) if pulse_widths else math.nan
+    # Each rising edge ends at the next falling one. This runs at every refresh of a live
+    # simulation, over thousands of edges, so it must not search the list again for each.
+    ends = np.searchsorted(f_times, r_times, side="right")
+    ended = ends < len(f_times)
+    pw = float(np.mean(f_times[ends[ended]] - r_times[ended])) if ended.any() else math.nan
     duty = (100.0 * pw / period) if (math.isfinite(pw) and math.isfinite(period) and period > 0) else (
         100.0 * float(np.mean(hi))
     )

@@ -369,6 +369,7 @@ def stage_portable_runtime(
     env = dict(os.environ)
     env["UV_PYTHON_INSTALL_DIR"] = str(uv_py_dir)
     env["UV_PYTHON_PREFERENCE"] = "only-managed"
+    env["UV_PYTHON_INSTALL_REGISTRY"] = "0"      # a build must not register its Python with Windows
 
     print(f"Installing relocatable standalone Python {PYTHON_VERSION} via uv...")
     subprocess.check_call([uv, "python", "install", PYTHON_VERSION, "--no-bin"], env=env)
@@ -521,7 +522,11 @@ def build_monolith(
     subprocess.check_call([str(out_bin), "--version"])
     subprocess.check_call([str(out_bin), "--verify"])
     if has_ngspice:
-        subprocess.check_call([str(out_bin), "--self-test"])
+        # Unpack below build/, not into the cache of whoever builds.
+        check_dir = build_root / "self-test"
+        rmtree(check_dir)
+        subprocess.check_call([str(out_bin), "--self-test"], env={**os.environ, "PYVSM_CACHE_DIR": str(check_dir)})
+        rmtree(check_dir)
     size_mb = out_bin.stat().st_size / (1024 * 1024)
     print(f"Monolithic portable binary created & verified: {out_bin} ({size_mb:.1f} MB)")
     return out_bin

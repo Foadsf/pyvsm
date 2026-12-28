@@ -192,6 +192,8 @@ func ensureExtracted(expectedHash string) (string, error) {
 		}
 	}()
 
+	// Thousands of files take half a minute on a slow disk, long before a window can open.
+	fmt.Fprintf(os.Stderr, "%s %s: unpacking for the first start, this can take a minute...\n", appName, appVersion)
 	if err := extractTarGz(payloadData, tmpDir); err != nil {
 		return "", err
 	}
@@ -371,15 +373,7 @@ func pythonBinary(cacheDir string) string {
 }
 
 func runSelfTest(cacheDir string) (int, error) {
-	script := `import os, pyvsm, numpy, pyqtgraph, PySide6.QtCore
-from pyvsm.engine.ngspice_lib import LibNgspiceEngine
-eng = LibNgspiceEngine()
-res = eng.run_dc_op("* self-test\nV1 in 0 DC 5\nR1 in mid 1k\nR2 mid 0 1k\n")
-v_mid = res.v("mid")
-assert abs(v_mid - 2.5) < 1e-3, f"expected 2.5V got {v_mid}"
-print(f"SELF-TEST OK: libngspice={eng.path} v_mid={v_mid:.4f}V codemodels={len(LibNgspiceEngine._code_models)}")
-`
-	cmd := exec.Command(pythonBinary(cacheDir), "-I", "-c", script)
+	cmd := exec.Command(pythonBinary(cacheDir), "-I", "-m", "pyvsm.selftest")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
