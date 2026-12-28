@@ -109,11 +109,13 @@ class ThumbGenerator(Generator):
                 return
             if address < PERIPHERALS or self.start.it:
                 raise Refused
-            if address & 0xFFFF03FC == 0x40020010 or address >> 12 == 0x40012:      # may wait for the circuit
+            single = BIT_BAND <= address < BIT_BAND + 0x2000000                     # one bit of another address
+            target = PERIPHERALS + (address - BIT_BAND >> 5 & ~3) if single else address
+            if target & 0xFFFF03FC == 0x40020010 or target >> 12 == 0x40012:        # may wait for the circuit
                 self.flush(path)
             self.emit(path, f"core.at={self.pc};core.cycles=c+{path.k}")
             path.ask = path.polls = True
-            plain = size == 4 and not address & 3 and not BIT_BAND <= address < BIT_BAND + 0x2000000
+            plain = size == 4 and not address & 3 and not single
             apply(path, extended(self.new(path, f"core._bus_read({address})" if plain else f"core.read({address},{size})")))
             return
         self.plain = False

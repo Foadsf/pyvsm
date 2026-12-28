@@ -1,6 +1,7 @@
 """Cortex-M and MSP430 cores: QEMU reference run, arithmetic oracles, peripherals and error behaviour."""
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,3 +187,30 @@ def test_systick_on_the_eighth_of_the_clock(step):
         assert core.read32(SYSTICK_BASE + 8) < 100
     core.run_until(4000 + 8 * 30)
     assert core.read32(SYSTICK_BASE + 8) == 70          # 500 counts are five periods
+
+
+def test_msp430_i2c_goes_on_after_a_missing_acknowledge():
+    """A start condition clears UCNACKIFG: firmware polls an EEPROM that is busy, or tries the next address."""
+    sent = []
+
+    class Bus:
+        def written(self, value, cycle):
+            sent.append(value)
+            return value >> 1 != 0x22
+
+    core = MSP430Core()
+    core.load_code(b"\xB2\x40\x80\x5A\x20\x01\xFF\x3F")                    # stop the watchdog, JMP $
+    core.link = SimpleNamespace(i2c=lambda scl, sda, bus=Bus(): bus, level=lambda name: 1, moved=lambda *a: None, poll=lambda now: 1 << 62)
+    core.run_until(100)
+    for address, value in ((0x26, 0xC0), (0x41, 0xC0), (0x69, 0x81), (0x68, 0x0F), (0x69, 0x80), (0x6A, 10)):
+        core.write8(address, value)                                       # P1.6 and P1.7 as SCL and SDA, I2C master
+    flags = []
+    for address in (0x22, 0x50):
+        core.write8(0x11A, address)
+        core.write8(0x69, 0x92)                                           # transmitter, start
+        core.write8(0x6F, 0xAB)
+        core.run_until(core.cycles + 2000)
+        flags.append(core.read8(0x6D) >> 3 & 1)
+        core.write8(0x69, 0x94)                                           # stop
+        core.run_until(core.cycles + 2000)
+    assert sent == [0x44, 0xA0, 0xAB] and flags == [1, 0]

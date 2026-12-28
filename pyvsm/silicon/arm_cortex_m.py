@@ -309,6 +309,9 @@ class CortexMCore(Translator):
         self._dirty = True
         self._due = 0
         self.other_sp = 0
+        self._code.clear()          # whether the FPU is on was asked when an instruction was decoded
+        self._code_it.clear()
+        self.forget()
         self.regs[:] = [0] * 16
         sp, pc = struct.unpack_from("<II", self.flash, 0)
         self.regs[13] = (sp or SRAM_BASE + len(self.sram)) & ~3

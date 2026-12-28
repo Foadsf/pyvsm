@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from pyvsm.live.cores import _CycleCore
-from pyvsm.silicon.arm_cortex_m import CortexMCore
+from pyvsm.silicon.arm_cortex_m import CortexMCore, CortexMFault
 from pyvsm.silicon.msp430_core import MSP430Core
 from pyvsm.silicon.thumb_decode import decode
 
@@ -740,6 +740,52 @@ def test_floating_point_with_every_kind_of_number(control):
             core.run_until(core.cycles + 2111)
         assert thumb_state(cores[0]) == thumb_state(cores[1])
         assert cores[0].sram == cores[1].sram
+
+
+@pytest.mark.parametrize("register, bit", [(0x40020010, 0), (0x40020014, 2), (0x4001204C, 0)])
+def test_a_single_bit_of_a_peripheral(register, bit):
+    """Bit banding. An input may wait for the circuit in the middle of a block: nothing gets lost."""
+    p, port = ThumbProgram(random.Random(0)), 0x40020014
+    p.constant(4, 0x40023830)
+    for opcode in (0x2001, 0x6020, 0x2100, 0x2200, 0x2700):     # clock of port A; R1 = R2 = R7 = 0
+        p(opcode)
+    p.label("loop")
+    p.constant(5, port)
+    p.constant(6, 0x42000000 + (register - 0x40000000) * 32 + 4 * bit)
+    for opcode in (0x3101, 0x6029, 0x3701, 0x6833, 0x18D2):     # R1 += 1; port = R1; R7 += 1; R3 = the bit; R2 += R3
+        p(opcode)
+    p.jump("loop")
+    image = struct.pack("<II", 0x20002000, 0x08000101) + bytes(248) + p.link()
+    cores = [thumb_core(image, translate) for translate in (False, True)]
+    for i in range(60):
+        for core in cores:
+            core.pin_events.clear()
+            core.gpio["GPIOA"].ext_in = i // 7 & 1
+            core.run_until(core.cycles + 500)
+        assert thumb_state(cores[0]) == thumb_state(cores[1])
+    assert any(cores[1].blocks.values()) and cores[1].regs[7] > 50
+
+
+def test_reset_switches_the_fpu_off_for_translated_code_too():
+    p = ThumbProgram(random.Random(0))
+    p.constant(4, 0x2000_0000)
+    p(0x6820)                                                   # R0 = mark: 0 after power-on, then 1
+    p(0x2800)
+    p.jump("ready", 1)                                          # the second time the firmware forgets the FPU
+    p.constant(5, 0xE000ED88)
+    p.constant(6, 0xF << 20)
+    p(0x602E)
+    p(0x2001)
+    p(0x6020)
+    p.label("ready")
+    p(0xEE30, 0x0A00)                                           # VADD.F32 S0, S0, S0
+    p.jump("ready")
+    core = thumb_core(struct.pack("<II", 0x20002000, 0x08000101) + bytes(248) + p.link(), True)
+    core.run_until(5000)
+    assert any(core.blocks.values())
+    core.reset()
+    with pytest.raises(CortexMFault):
+        core.run_until(5000)
 
 
 @pytest.mark.parametrize("kind", ["msp430", "thumb"])

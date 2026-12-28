@@ -215,6 +215,7 @@ class UsciB0(UsciSpi):
                 self.phase, self.end = "wait", at + 200 * half
                 return
             self.core.notes.pop("B0", None)
+            mem[self.STAT] &= ~self.NACKIFG                 # a start condition clears it
             address = (mem[self.SA] & 0x7F) << 1 | (not control & self.TR)
             if control & self.TR:
                 mem[IFG2] |= self.TXIFG                     # the first byte may be written already
