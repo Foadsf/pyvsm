@@ -29,6 +29,7 @@ from ..netlist import NetlistCompiler
 from .cores import CORES, LiveCore, PinState, alterations, make_core, unit_volts
 from .debugger import CoreDebugger, DebugError, NetCondition
 from .devices import Device, make_device
+from .uart import SerialLine
 from .wiring import Board
 
 # Stored doubles after which the analysis restarts from its own state, to bound the memory (32 MB).
@@ -147,6 +148,9 @@ class LiveSession:
         self.board = Board()                    # the digital nets between controllers and devices
         self.time = 0.0
         self.rebuilds = 0
+        self._starts = 0                        # of the analysis: the vectors of ngspice begin anew
+        self._serial: dict[tuple[str, str], SerialLine] = {}
+        self._listened = 0, 0                   # start of the analysis and number of samples at the last look
         self.log: list[str] = []
         self._coupling, self._step_limit = coupling_s, max_step or math.inf
         self._volts: dict[str, float] = {}
@@ -374,6 +378,7 @@ class LiveSession:
         self._first = True
         self._running = True
         self._vectors: dict[str, tuple[str, str]] = {}
+        self._starts += 1
         self._read_from, self._length = int(self._origin > 0), 0     # a restart repeats the last instant
         self._wanted = {*nodes, *extra}
 
@@ -827,6 +832,7 @@ class LiveSession:
         if self._digital:
             raise LiveError("the stored waveforms used up their memory. Logic parts cannot be restarted without losing "
                             "their state; press Stop and Run to go on from the beginning")
+        self._listen()
         self._pending.append(self._collect())
         self._start({n: v for n, v in self._volts.items() if n in self._wanted})
 
@@ -900,9 +906,35 @@ class LiveSession:
             if on_the_way and stopped:
                 reason = self._debuggers[stopped].take_stop()
                 self.halt = {"reason": reason, "ref": stopped, "net": "", "text": f"{stopped}: {reason}"}
+            self._listen()
             if any(device.rewire for device in self.devices.values()):
                 self._rewire()
         return self.time
+
+    def _listen(self) -> None:
+        """Hardware receivers get the bytes that the waveform of their line carries: from another controller, through
+        an optocoupler, a transceiver ... Lines with a peripheral part work without this, by whole bytes."""
+        for ref, core in self.cores.items():
+            for pin in core.receivers:
+                baud = core.receiver_baud(pin)
+                node = self.ext.pin_to_node[f"{ref}.{pin}"]
+                raw = self._vectors.get(node, ("", ""))[0]
+                if not baud or not raw or pin in core.port.linked or pin in self._hidden.get(ref, ()):
+                    self._serial.pop((ref, pin), None)
+                    continue
+                line = self._serial.get((ref, pin))
+                if line is None or line.node != node:
+                    line = self._serial[ref, pin] = SerialLine(node, *self._listened)     # switched on in this piece of time
+                begin = line.read if line.start == self._starts else 0
+                if self._length > begin:
+                    t, v = (np.array(np.ctypeslib.as_array(self._info(name).v_realdata, (self._length,))[begin:])
+                            for name in (self._vectors["time"][0], raw))
+                    high, low = (self._volts.get(self.ext.pin_to_node[f"{ref}.{name}"], 0.0) for name in core.supply)
+                    line.decoder.bit, line.decoder.threshold = 1 / baud, (high + low) / 2
+                    for value in line.decoder.feed(self._origin + t, v):
+                        core.deliver(pin, value)
+                line.start, line.read = self._starts, self._length
+        self._listened = self._starts, self._length
 
     def _run_devices(self, until: float) -> list:
         """Let the devices do what they planned up to `until`; returns all changes of their pins."""

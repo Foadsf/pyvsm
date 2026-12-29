@@ -10,7 +10,8 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPaint
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject, QGraphicsPathItem,
                                QStyleOptionGraphicsItem, QWidget)
 
-from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si, hierarchy
+from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, chip_name,
+                     format_si, hierarchy)
 from .device_symbols import WARNING, draw_device, summary, symbol_rect
 from .sheet_symbol import draw_sheet_symbol
 from .themes import THEMES, readable, theme_color, tint
@@ -207,7 +208,7 @@ class ComponentItem(QGraphicsObject):
             self._rect = symbol_rect(comp)
         elif comp.kind == K.PYBOARD:
             self._rect = QRectF(-86, -118, 172, 236)
-        elif comp.kind in (K.AT89C51, K.STM32F407, K.MSP430G2553):
+        elif comp.kind in BUILT_IN_MCUS:
             self._rect = QRectF(-86, min(ys) - 18, 172, max(ys) - min(ys) + 36)
         elif comp.kind == K.CAN_TRANSCEIVER:
             self._rect = QRectF(-86, -56, 172, 112)
@@ -1207,6 +1208,16 @@ class ComponentItem(QGraphicsObject):
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "MSP430\n16-bit RISC")
 
+    def _draw_atmega1284p(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.save()                                            # between the pin names there is no room for a line of text
+        p.rotate(-90)
+        p.drawText(QRectF(-80, -9, 160, 18), Qt.AlignCenter, f"{chip_name(self.comp)}  megaAVR")
+        p.restore()
+
+    _draw_atmega2560 = _draw_atmega1284p
+
     def _draw_can_transceiver(self, p, col):
         self._draw_logic_box(p, col)
         p.setFont(QFont("Consolas", 8, QFont.Bold))
@@ -1349,7 +1360,7 @@ class ComponentItem(QGraphicsObject):
         # Device identity stays in a dedicated strip above the pin rows.
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.drawText(QRectF(-half_width - 20, top - 18, half_width * 2 + 40, 16),
-                   Qt.AlignCenter, self.comp.kind.value)
+                   Qt.AlignCenter, chip_name(self.comp).upper())
 
     # --------------------------------------------------- live interaction
     def mousePressEvent(self, ev):

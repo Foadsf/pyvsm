@@ -60,11 +60,11 @@ def checksum(core: AvrCore, cycles: int) -> tuple[int, int]:
 
 @pytest.mark.parametrize("program", json.loads(REFERENCE.read_text())["programs"], ids=lambda p: f"{p['crc32']:08x}")
 def test_every_instruction_gives_the_state_and_the_cycle_of_simavr(program):
-    core = AvrCore()
+    core = AvrCore(chip=program["chip"])
     core.load_flash(bytes.fromhex(program["code"]))
     assert checksum(core, program["cycles"]) == (program["instructions"], program["crc32"])
     assert bytes(core.mem[:32]).hex() == program["registers"]
-    assert zlib.crc32(bytes(core.mem[0x100:])) == program["sram_crc32"]
+    assert zlib.crc32(bytes(core.mem[core.ram_start:])) == program["sram_crc32"]
 
 
 def test_the_comparison_with_simavr_notices_a_wrong_flag(monkeypatch):

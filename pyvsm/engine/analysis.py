@@ -16,7 +16,7 @@ import numpy as np
 from ..live.capture import capture_runner
 from ..live.client import LiveClient
 from ..live.session import live_support
-from ..model import DEVICE_KINDS, MCU_KINDS, CircuitGraph, ComponentKind as K, parse_spice_value
+from ..model import BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, CircuitGraph, ComponentKind as K, parse_spice_value
 from ..netlist import NetlistCompiler, element_name, sense_name
 from . import best_engine
 from .base import SimulationError
@@ -26,7 +26,7 @@ from ..model.buses import is_bus_label
 from .foreign_code import without_scripts
 
 # Controllers and parts whose behaviour only a live simulation has.
-PROGRAMMED = MCU_KINDS | DEVICE_KINDS | {K.AT89C51, K.STM32F407, K.MSP430G2553, K.PYBOARD}
+PROGRAMMED = MCU_KINDS | DEVICE_KINDS | BUILT_IN_MCUS
 MAX_LIVE_SAMPLES = 2_000_000
 _SENSE = {K.AMMETER: "vsense_am_", K.WATTMETER: "vsense_wm_", K.DC_MOTOR: "vsense_mot_", K.OPTOCOUPLER: "vsense_ok_"}
 
