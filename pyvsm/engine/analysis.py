@@ -22,6 +22,7 @@ from . import best_engine
 from .base import SimulationError
 from .capture import TransientRunner
 from .coordinator import SimulationCoordinator
+from .foreign_code import without_scripts
 
 # Controllers and parts whose behaviour only a live simulation has.
 PROGRAMMED = MCU_KINDS | DEVICE_KINDS | {K.AT89C51, K.STM32F407, K.MSP430G2553, K.PYBOARD}
@@ -253,7 +254,8 @@ def run(circuit: CircuitGraph, analysis: dict | None = None, base_dir=".") -> Ca
 
 
 def check_compiles(circuit: CircuitGraph) -> str:
-    """The SPICE deck of a circuit; controllers appear as comments, they are not run."""
+    """The SPICE deck of a circuit; controllers appear as comments, neither they nor Python parts are run."""
+    circuit = without_scripts(circuit)
     stubs = {c.ref: [f"* {c.ref}: firmware controller, simulated outside of SPICE"]
              for c in circuit.components.values() if c.kind in MCU_KINDS}
     compiler = NetlistCompiler()

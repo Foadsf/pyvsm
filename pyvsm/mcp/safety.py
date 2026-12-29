@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import re
 
+from ..engine.foreign_code import unsafe_deck_line
 from ..model import SPECS, CircuitGraph, ComponentKind as K
 
 
@@ -53,38 +53,6 @@ class Workspace:
                         comp.params[spec.name] = str(self.resolve(value, base))
                     except Refused as exc:
                         raise Refused(f"{comp.ref}.{spec.name}: {exc}") from None
-
-
-# ngspice runs commands from a netlist (".control", "*#"), includes files, and some code models start
-# programs or read files. A deck may only hold plain circuit lines.
-_DIRECTIVES = {".model", ".subckt", ".ends", ".param", ".func", ".global", ".end", ".ic", ".options", ".tran",
-               ".temp", ".nodeset"}
-_FILE_MODELS = re.compile(r"\b(filesource|d_source|d_state|d_process|d_cosim|table2d|table3d|xfer)\b")
-_FILE_ARGUMENT = re.compile(r"file\s*=")
-
-
-def unsafe_deck_line(deck: str) -> str:
-    """The first line of a SPICE deck that could do more than describe a circuit, or an empty string."""
-    joined: list[str] = []
-    for line in deck.splitlines():                  # as the engines split it, also at unusual line breaks
-        text = line.strip()
-        if text.lower().startswith(("*#", "*ng_")):
-            return text
-        if text.startswith("*") or not text:        # a comment may stand between a line and its continuation
-            continue
-        if text.startswith("+") and joined:
-            joined[-1] += " " + text[1:]
-        else:
-            joined.append(text)
-    for line in joined:
-        lower = line.lower()
-        if lower.startswith("."):
-            if lower.split()[0] not in _DIRECTIVES or (lower.startswith(".model") and _FILE_MODELS.search(lower)) \
-                    or _FILE_ARGUMENT.search(lower):
-                return line
-        elif not lower[0].isalpha() or _FILE_ARGUMENT.search(lower):
-            return line
-    return ""
 
 
 def check_code(circuit: CircuitGraph, allow_scripts: bool) -> None:

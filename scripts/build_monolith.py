@@ -489,30 +489,70 @@ def carry_xcb_libraries(runtime_dir: Path) -> None:
             shutil.copy2(where, qt_lib / name)
 
 
+def remove(folder: Path, *patterns: str) -> list[str]:
+    """Delete what matches in a folder, files and folders alike. Returns the names."""
+    names = []
+    for pattern in patterns:
+        for p in list(folder.glob(pattern)):
+            if p.is_dir() and not p.is_symlink():
+                rmtree(p)
+            else:
+                p.unlink(missing_ok=True)
+            names.append(p.name)
+    return names
+
+
+# PyVSM draws with Qt's widgets. Qt's other user interface (QML), its designer, help and databases are never loaded.
+QT_UNUSED = ("Qml", "Quick", "Labs", "Designer", "Help", "Lottie", "Sql", "UiTools", "VirtualKeyboard",
+             "WaylandCompositor", "WaylandEglCompositor")
+
+
+def trim_qt(pyside: Path) -> None:
+    """Take away what no window of PyVSM loads, two thirds of the files; stop when a kept file needs a removed one."""
+    for sub in ("examples", "include", "typesystems", "translations", "metatypes", "resources", "qml", "glue", "scripts", "doc",
+                "Qt/translations", "Qt/metatypes", "Qt/resources", "Qt/qml", "Qt/libexec"):
+        rmtree(pyside / sub)
+    remove(pyside, "*.pyi", "*.pdb", "*.lib", "*.exe", "*.app", "Assistant*", "Designer*", "Linguist*", "assistant", "balsam*",
+           "designer", "linguist", "lrelease", "lupdate", "qmlcachegen", "qmlformat", "qmlimportscanner", "qmllint", "qmlls",
+           "qmltyperegistrar", "qsb", "rcc", "svgtoqml", "uic", "opengl32sw.dll")
+    for plugins in (pyside / "plugins", pyside / "Qt" / "plugins"):
+        remove(plugins, "designer", "qmltooling", "qmllint", "qmlls", "scxmldatamodel", "sqldrivers", "vectorimageformats",
+               "wayland-graphics-integration-server", "imageformats/*qpdf.*", "platforminputcontexts/*virtualkeyboard*")
+    gone = []
+    for part in QT_UNUSED:
+        gone += remove(pyside, f"Qt6{part}*", f"Qt{part}*") + remove(pyside / "Qt" / "lib", f"libQt6{part}*", f"Qt{part}*")
+    gone += remove(pyside, "*pyside6qml*")
+
+    names = sorted({n.split(".framework")[0] + ".framework/" if ".framework" in n else n for n in gone if not n.endswith(".prl")})
+    for p in pyside.rglob("*"):
+        if p.is_file() and not p.is_symlink() and (p.suffix in (".dll", ".pyd", ".dylib") or ".so" in p.name or ".framework" in str(p)):
+            data = p.read_bytes()
+            needs = [n for n in names if n.encode() in data]
+            if needs:
+                raise SystemExit(f"{p.relative_to(pyside)} needs {', '.join(needs)}, which trim_qt removes")
+
+
 def trim_runtime(runtime_dir: Path) -> None:
     """Strip dev headers, test suites, bytecode caches, and unused Qt tools to keep binary lean."""
     is_win = platform.system().lower() == "windows"
     stdlib_dir = runtime_dir / ("Lib" if is_win else "lib/python3.12")
     site_dir = stdlib_dir / "site-packages"
 
-    for rel in ("test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_data"):
+    for rel in ("test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_data", "lib2to3"):
         rmtree(stdlib_dir / rel)
     rmtree(runtime_dir / "include")
     rmtree(runtime_dir / "share")
     if is_win:
-        rmtree(runtime_dir / "tcl")
-        rmtree(runtime_dir / "libs")
+        for rel in ("tcl", "libs", "Scripts"):
+            rmtree(runtime_dir / rel)
+        remove(runtime_dir / "DLLs", "tcl8*", "tk8*", "_tkinter*", "_test*", "_ctypes_test*")
+    else:
+        remove(runtime_dir / "lib", "tcl*", "tk*", "itcl*", "thread*", "libtcl*", "libtk*")
+        remove(stdlib_dir / "lib-dynload", "_tkinter*", "_test*", "_ctypes_test*", "xxlimited*")
+    remove(site_dir, "pip", "pip-*.dist-info")
 
-    pyside = site_dir / "PySide6"
-    if pyside.is_dir():
-        for sub in ("examples", "include", "typesystems", "translations", "Qt/translations", "Qt/qml", "Qt/libexec"):
-            rmtree(pyside / sub)
-        for pattern in ("*.pyi", "*.pdb", "designer*", "linguist*", "lrelease*", "lupdate*", "assistant*", "qmllint*", "qmlformat*"):
-            for p in pyside.glob(pattern):
-                if p.is_file() or p.is_symlink():
-                    p.unlink(missing_ok=True)
-                elif p.is_dir():
-                    rmtree(p)
+    if (site_dir / "PySide6").is_dir():
+        trim_qt(site_dir / "PySide6")
 
     for p in list(runtime_dir.rglob("__pycache__")):
         if p.is_dir():

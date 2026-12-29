@@ -100,14 +100,15 @@ def test_go_monolith_launcher_is_static_and_vets_cleanly(tmp_path):
         shutil.copytree(src, copy_dir)
         (copy_dir / "payload.tar.gz").write_bytes(b"")
         (copy_dir / "payload.sha256").write_text("0" * 64 + "\n", encoding="utf-8")
-        proc = subprocess.run(
-            [go, "vet", "./..."],
-            cwd=str(copy_dir),
-            env={**subprocess.os.environ, "CGO_ENABLED": "0"},
-            capture_output=True,
-            text=True,
-        )
-        assert proc.returncode == 0, proc.stderr + proc.stdout
+        for task in ("vet", "test"):          # packaging/monolith/main_test.go
+            proc = subprocess.run(
+                [go, task, "./..."],
+                cwd=str(copy_dir),
+                env={**subprocess.os.environ, "CGO_ENABLED": "0"},
+                capture_output=True,
+                text=True,
+            )
+            assert proc.returncode == 0, proc.stderr + proc.stdout
 
 
 def _mach_o(version: int, command: int = 0x32) -> bytes:

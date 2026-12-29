@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, Q
 from .. import __version__
 from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
                       run_monte_carlo, run_parametric_sweep, run_temperature_sweep)
+from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
@@ -109,8 +110,8 @@ class MainWindow(LayoutMixin, QMainWindow):
         self._live_shown: dict[str, float] = {}
         self._lcd_text: dict[str, bytearray] = {}
         self._view_cache = (None, None, None)
-        self._opened_scripts: set[str] = set()      # of a file, not written in this session
-        self._trusted_scripts: set[str] = set()
+        self._opened_code: set[str] = set()         # of a file, not written in this session
+        self._trusted_code: set[str] = set()
         self._close_after_capture = False
         self.last_capture = None
 
@@ -552,6 +553,7 @@ class MainWindow(LayoutMixin, QMainWindow):
     def _adopt(self, sheets: list[tuple[str, dict]], name: str, path: Path | None = None, notes: str = "") -> None:
         """Replace the project. Everything that opens something ends here."""
         self.stop()
+        self._opened_code = set()
         self.debugger.clear_breakpoints()
         self.select_mode()
         sheets, renamed = unique_refs(sheets)
@@ -622,11 +624,10 @@ class MainWindow(LayoutMixin, QMainWindow):
             load_project(p)                     # checks the schema
             sheets = load_sheets(p)
             notes = str(json.loads(p.read_text(encoding="utf-8")).get("project_notes", ""))
-        if not self._confirm_discard():
+        if not self._network_files_allowed(p, sheets) or not self._confirm_discard():
             return
         self._adopt(sheets, p.name, p if ext == ".json" else None, notes)
-        self._opened_scripts = {str(c["params"].get("script", "")) for _name, sheet in sheets
-                                for c in sheet["components"] if c["kind"] == ComponentKind.PYBOARD.value}
+        self._opened_code = set(program_code(self.project_circuit()))
         self._record_recent_project(p)
 
     def _load_example(self, path: Path, name: str) -> None:
@@ -704,6 +705,8 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.statusBar().showMessage(f"Saved {path}", 4000)
 
     def export_spice(self, path: str | Path) -> None:
+        if not self._code_allowed():
+            return
         ext = self.compiler.extract(self.project_circuit())
         Path(path).write_text(self.compiler.to_spice(self.project_circuit(), ext, ".op"), encoding="utf-8")
         self.statusBar().showMessage(f"Exported {path}", 4000)
@@ -758,6 +761,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         loaded = load_kicad_schematic(path)
         if self._confirm_discard():
             self._adopt([("ROOT SHEET 1", loaded.to_dict())], Path(path).name)
+            self._opened_code = set(program_code(self.project_circuit()))
 
     def import_kicad_dialog(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Import KiCad Schematic", "", "KiCad Schematic (*.kicad_sch)")
@@ -859,7 +863,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         if self.project_path is None or (save and self.is_dirty):
             self._set_hint("Save the project first; its reference results are stored in the same file.")
             return
-        if not self._ensure_engine() or not self._scripts_allowed():
+        if not self._ensure_engine():
             return
         self.stop()
         self._set_hint("Simulating for the reference results...")
@@ -917,7 +921,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         deck = self.coordinator.last_deck if self.coordinator else ""
         if not deck:
             try:
-                deck = self.compiler.to_spice(self.project_circuit(), ext)
+                deck = self.compiler.to_spice(without_scripts(self.project_circuit()), ext)
             except Exception as exc:
                 deck = f"(Could not generate static SPICE deck: {exc})"
         log = self.coordinator.last_log if self.coordinator else ""
@@ -1255,7 +1259,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         if self.engine is None:
             self.show_install_help()
             return False
-        return True
+        return self._code_allowed()
 
     def play(self) -> None:
         if not self._ensure_engine():
@@ -1286,30 +1290,45 @@ class MainWindow(LayoutMixin, QMainWindow):
         if not self._ensure_engine():
             return
         self.stop()
-        if self._scripts_allowed():
-            self._start_mcu_capture()
+        self._start_mcu_capture()
 
     def _may_start(self) -> bool:
-        return self._scripts_allowed() and self.show_erc(errors_only=True)
+        return self._code_allowed() and self.show_erc(errors_only=True)
 
-    def _scripts_allowed(self) -> bool:
-        """Python parts of an opened file run with the rights of the user, so ask once per file."""
-        scripts = {str(c.params.get("script", "")) for c in self.project_circuit().components.values()
-                   if c.kind == ComponentKind.PYBOARD}
-        unknown = (scripts & self._opened_scripts) - self._trusted_scripts
-        if not unknown or self.suppress_dialogs:
+    def _network_files_allowed(self, path: Path, sheets: list) -> bool:
+        """Windows logs on to another computer as soon as a file there is looked at, so ask before that."""
+        def computer(name) -> str:
+            return str(name).replace("/", "\\").lstrip("\\").split("\\")[0].lower() if str(name)[:1] in "\\/" else ""
+
+        others = sorted({computer(name) for _title, sheet in sheets for name in network_files(sheet)} - {computer(path)})
+        if not others or self.suppress_dialogs:
             return True
+        return QMessageBox.question(
+            self, "Files on another computer",
+            f"{path.name} uses files on {', '.join(others)}. Opening them tells that computer your user name. "
+            "Go on only if you know it.\n\nOpen the project?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def _code_allowed(self) -> bool:
+        """Program code of an opened file runs with the rights of the user, so ask once per file."""
+        if self.suppress_dialogs or not self._opened_code - self._trusted_code:
+            return True
+        code = program_code(self.project_circuit())
+        unknown = (set(code) & self._opened_code) - self._trusted_code
+        if not unknown:
+            return True
+        parts = sorted(code[key] for key in unknown)
+        listed = "\n".join(parts[:8] + ([f"and {len(parts) - 8} more"] if len(parts) > 8 else []))
         answer = QMessageBox.question(
-            self, "Python in this project",
-            f"{self.project_name} contains Python scripts. They can do anything that you can do on this computer. "
-            "Run them only if you trust where the file comes from.\n\nRun the scripts?",
+            self, "Program code in this project",
+            f"{self.project_name} contains program code. It can do anything that you can do on this computer. "
+            f"Run it only if you trust where the file comes from.\n\n{listed}\n\nRun it?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
-            self._set_hint("Not started: the Python scripts of the project were not allowed.")
+            self._set_hint("Not started: the program code of the project was not allowed.")
             return False
-        self._trusted_scripts |= unknown
+        self._trusted_code |= unknown
         return True
-
     def _start_live(self, run: bool) -> None:
         self.scene.clear_results()
         self._clear_plots()
