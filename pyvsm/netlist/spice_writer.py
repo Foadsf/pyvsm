@@ -43,7 +43,7 @@ _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.P
                    K.STM32F407: "V", K.MSP430G2553: "V", K.CAN_TRANSCEIVER: "R",
                    K.CD4518: "X", K.SN7448: "X", K.SEVEN_SEG: "D", K.PNP: "Q", K.NMOS: "M",
                    K.PMOS: "M", K.I_SOURCE: "I", K.NET_LABEL: "N", K.POWER_RAIL: "V", K.AND2: "X",
-                   K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X"}
+                   K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X", K.LOGIC_IC: "X"}
 _LOGIC_PINS = {K.CD4518: ("CLK", "E", "MR", "Q0", "Q1", "Q2", "Q3"),
                K.SN7448: ("A", "B", "C", "D", "BI/RBO", "RBI", "LT", *(f"Q{s}" for s in SEGMENTS)),
                K.AND2: ("A", "B", "Y"), K.OR2: ("A", "B", "Y"), K.NAND2: ("A", "B", "Y"),
@@ -246,6 +246,12 @@ class NetlistCompiler:
                 sub = ("PYVSM_4518" if kind == K.CD4518 else
                        ("PYVSM_7448" if kind == K.SN7448 else f"PYVSM_{kind.value}"))
                 lines.append(f"{name} " + " ".join(node(pin) for pin in _LOGIC_PINS[kind]) + f" {sub}")
+            elif kind == K.LOGIC_IC:
+                from .logic_families import subcircuit
+                sub, text = subcircuit(p["device"], parse_spice_value(p["vcc"]))
+                if text not in lines:
+                    lines.append(text)
+                lines.append(f"{name} " + " ".join(node(pin.name) for pin in comp.pins) + f" {sub}")
             elif kind == K.SEVEN_SEG:
                 for segment in SEGMENTS:
                     lines.append(f"{name}_{segment} {node(segment)} {node('COM')} DLED")

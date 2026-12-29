@@ -35,7 +35,7 @@ from .wiring import Board
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
 MAX_DOUBLES = 4_000_000
 HARD_MAX_DOUBLES = 40_000_000
-STATEFUL = {K.CD4518, K.DFF, K.SN7448}
+STATEFUL = {K.CD4518, K.DFF, K.SN7448, K.LOGIC_IC}
 _ERRORS = ("timestep too small", "fatal error", "error on line", "singular matrix", "no such vector", "aborted",
            "unknown subckt", "can't find model", "unable to find definition")
 

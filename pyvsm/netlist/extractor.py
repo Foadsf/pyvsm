@@ -184,7 +184,7 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
                     ComponentKind.KEYPAD_4X4, ComponentKind.DIP_SWITCH_4,
                     ComponentKind.SPICE_SUBCKT, ComponentKind.AT89C51, ComponentKind.PYBOARD,
                     ComponentKind.STM32F407, ComponentKind.MSP430G2553,
-                    ComponentKind.CAN_TRANSCEIVER):
+                    ComponentKind.CAN_TRANSCEIVER, ComponentKind.LOGIC_IC):      # unused gates and outputs stay open
             continue
         # A peripheral part needs its supply; other pins may stay open.
         if kind in DEVICE_KINDS and pin not in ("VCC", "GND"):

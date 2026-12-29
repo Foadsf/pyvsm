@@ -196,7 +196,7 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-86, -74, 172, 148)
         elif comp.kind == K.SPICE_SUBCKT:
             self._rect = QRectF(-86, -56, 172, 112)
-        elif comp.kind in DEVICE_KINDS:
+        elif comp.kind in DEVICE_KINDS or comp.kind == K.LOGIC_IC:
             self._rect = symbol_rect(comp)
         elif comp.kind == K.PYBOARD:
             self._rect = QRectF(-86, -118, 172, 236)
@@ -296,7 +296,7 @@ class ComponentItem(QGraphicsObject):
         p.setBrush(Qt.NoBrush)
         if self.comp.kind in MCU_KINDS:
             self._draw_real_mcu(p, col)
-        elif self.comp.kind in DEVICE_KINDS:
+        elif self.comp.kind in DEVICE_KINDS or self.comp.kind == K.LOGIC_IC:
             draw_device(p, self.comp, col, self.device)
         else:
             getattr(self, f"_draw_{self.comp.kind.name.lower()}")(p, col)
@@ -407,6 +407,8 @@ class ComponentItem(QGraphicsObject):
             return f"Key: {k}" if k != "NONE" else "4x4 Keypad"
         if c.kind in (K.CD4518, K.SN7448):
             return c.kind.value[-4:]
+        if c.kind == K.LOGIC_IC:
+            return f"{prm['vcc']} V"
         return ""
 
     # --- symbols (all in px, origin = component origin) ---

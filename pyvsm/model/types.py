@@ -125,6 +125,7 @@ class ComponentKind(str, Enum):
     RFID = "RFID"
     DMX512 = "DMX512"
     MCP2515 = "MCP2515"
+    LOGIC_IC = "LOGIC_IC"                   # a 74 or 4000 series package, chosen by the parameter "device"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
@@ -173,7 +174,8 @@ class ComponentInstance:
     def pins(self) -> tuple[Pin, ...]:
         from .catalog import SPECS  # lazy: catalog imports this module
 
-        return SPECS[self.kind].pins
+        spec = SPECS[self.kind]
+        return spec.pins if spec.shape is None else spec.shape(self.params)
 
     def pin_world(self, pin_name: str) -> Point:
         for pin in self.pins:

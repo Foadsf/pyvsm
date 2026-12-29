@@ -11,7 +11,7 @@ import traceback
 import numpy as np
 
 from ..engine import analysis as runs
-from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value
+from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value, pins_of
 from ..model import reference as refs
 from ..model.measure import decimate, measure
 from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
@@ -320,10 +320,11 @@ class Tools:
         saved = circuit.to_dict()
         try:
             joins = {pin: self._pin(circuit, str(target)) for pin, target in (connect or {}).items()}
-            unknown = set(joins) - {pin.name for pin in SPECS[kind].pins}
+            names = [pin.name for pin in pins_of(kind, params)]
+            unknown = set(joins) - set(names)
             if unknown:
                 raise ValueError(f"{kind.value} has no pin {', '.join(sorted(unknown))}; "
-                                 f"its pins: {', '.join(pin.name for pin in SPECS[kind].pins)}")
+                                 f"its pins: {', '.join(names)}")
             ref = editing.add_part(circuit, kind, self._params(kind, params or {}), ref, position, rotation, joins)
             for pin, target in joins.items():
                 editing.connect(circuit, [f"{ref}.{pin}", target])

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QWidget)
 
 from ..model import SPECS, CircuitGraph, ParamSpec, validate_param
+from ..model.library_index import part_entries
 from ..model.types import ComponentKind as K
 from .canvas_scene import PROBE
 from .overview import Overview, symbol_pixmap
@@ -86,6 +87,7 @@ class PaletteDock(QDockWidget):
         self.search.returnPressed.connect(self._pick_first)
         self.list = self._make_list()
         self.headings: list[QListWidgetItem] = []
+        self._numbers: list[QListWidgetItem] = []      # part numbers that the present search found
         category = None
         order = list(dict.fromkeys(spec.category for spec in SPECS.values()))
         for kind, spec in sorted(SPECS.items(), key=lambda item: order.index(item[1].category)):
@@ -224,14 +226,32 @@ class PaletteDock(QDockWidget):
         self.used.setVisible(shown)
         self.used_label.setVisible(shown)
 
+    def _list_part_numbers(self, text: str) -> int:
+        """Part numbers join the list only while a search finds them; there are far too many to scroll through."""
+        for item in self._numbers:
+            self.list.takeItem(self.list.row(item))
+        self._numbers = []
+        needles = text.split()
+        if len(text) < 2:
+            return 0
+        found = [entry for entry in part_entries() if entry.matches(needles)][:60]
+        for entry in found:
+            item = QListWidgetItem(entry.label)
+            item.setData(_WHAT, ("preset", entry.kind, entry.params))
+            item.setData(Qt.UserRole + 1, entry.category)
+            item.setToolTip(entry.label)
+            self.list.addItem(item)
+            self._numbers.append(item)
+        return len(found)
+
     def _filter(self, text: str) -> None:
-        count = 0
         text = text.strip().casefold()
+        count = self._list_part_numbers(text)
         for heading in self.headings:
             heading.setHidden(bool(text))
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if item in self.headings:
+            if item in self.headings or item in self._numbers:
                 continue
             match = text in item.text().casefold() or text in str(item.data(Qt.UserRole + 1)).casefold()
             item.setHidden(not match)
@@ -243,7 +263,7 @@ class PaletteDock(QDockWidget):
             item = self.list.item(i)
             if not item.isHidden() and item not in self.headings:
                 self.list.setCurrentItem(item)
-                self.kind_selected.emit(item.data(_WHAT))
+                self._emit(item.data(_WHAT))
                 break
 
     def clear_selection(self) -> None:

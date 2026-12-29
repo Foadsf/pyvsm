@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any
+from typing import Any, Callable
 
+from . import logic_parts
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
@@ -29,6 +30,7 @@ class ComponentSpec:
     pins: tuple[Pin, ...]
     params: tuple[ParamSpec, ...] = ()
     category: str = "General"
+    shape: Callable[[dict], tuple[Pin, ...]] | None = None     # pins that depend on the parameters
 
 
 def _two(a: str, b: str) -> tuple[Pin, ...]:
@@ -405,6 +407,25 @@ def _spec(kind: K) -> ComponentSpec:
 SPECS.update({kind: _spec(kind) for kind in PARTS})
 
 
+def _logic_pins(params: dict) -> tuple[Pin, ...]:
+    left, right = logic_parts.layout(params.get("device", "74HC00"))
+    top = 1 - max(len(left), len(right))
+    return (*(Pin(name, (-4, top + 2 * i)) for i, name in enumerate(left)),
+            *(Pin(name, (4, top + 2 * i)) for i, name in enumerate(right)))
+
+
+SPECS[K.LOGIC_IC] = ComponentSpec(
+    K.LOGIC_IC, "U", "74 / 4000 series logic IC", _logic_pins({}),
+    (ParamSpec("device", "74HC00", "choice", "Part", tuple(sorted(logic_parts.DEVICES))),
+     ParamSpec("vcc", "5", "number", "Supply voltage (V); the supply pins are hidden", positive=True)),
+    "Digital Logic", _logic_pins)
+
+
+def pins_of(kind: K, params: dict[str, Any] | None = None) -> tuple[Pin, ...]:
+    spec = SPECS[kind]
+    return spec.pins if spec.shape is None else spec.shape(params or {})
+
+
 def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:
     """Values of a saved project that an earlier version accepted. The address of the OLED was free text."""
     if kind == K.OLED_128X64 and "address" in params:
@@ -434,6 +455,8 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
     if merged.keys() - specs.keys():
         raise ValueError(f"unknown parameters for {ref}: {sorted(merged.keys() - specs.keys())}")
     merged = {name: validate_param(specs[name], value) for name, value in merged.items()}
+    if kind == K.LOGIC_IC:
+        logic_parts.check_supply(merged["device"], parse_spice_value(merged["vcc"]))
     if kind in (K.V_SOURCE, K.I_SOURCE):
         if parse_spice_value(merged["delay"]) < 0:
             raise ValueError("Delay (s): must be >= 0")
