@@ -19,6 +19,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -408,6 +409,8 @@ def stage_portable_runtime(
     uv_py_dir: Path,
     ngspice_path: str | None = None,
     require_ngspice: bool = False,
+    cc: str | None = None,
+    require_native: bool = False,
 ) -> tuple[Path, bool]:
     rmtree(portable_dir)
     portable_dir.mkdir(parents=True, exist_ok=True)
@@ -438,6 +441,16 @@ def stage_portable_runtime(
     bundled_py = runtime_dir / ("python.exe" if platform.system().lower() == "windows" else "bin/python3")
     if not bundled_py.exists():
         raise SystemExit(f"Bundled Python missing at {bundled_py}")
+
+    # Into the source folder, so that installing PyVSM takes it along as package data.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_native
+    try:
+        print(f"Built the compiled processor core: {build_native.build(compiler=cc)}")
+    except (RuntimeError, OSError) as exc:
+        if require_native:
+            raise SystemExit(f"The compiled processor core cannot be built: {exc}") from exc
+        print(f"Warning: without the compiled processor core: {exc}")
 
     print("Installing PySide6-Essentials, numpy, pyqtgraph, pygdbmi, and pyvsm...")
     deps = ["PySide6-Essentials>=6.6", "numpy", "pyqtgraph", "pygdbmi"]
@@ -596,6 +609,8 @@ def build_monolith(
     out_dir: Path,
     ngspice_path: str | None = None,
     require_ngspice: bool = False,
+    cc: str | None = None,
+    require_native: bool = False,
 ) -> Path:
     uv = find_uv()
     go = find_go()
@@ -608,7 +623,8 @@ def build_monolith(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     _py, has_ngspice = stage_portable_runtime(
-        uv, portable_dir, uv_py_dir, ngspice_path=ngspice_path, require_ngspice=require_ngspice
+        uv, portable_dir, uv_py_dir, ngspice_path=ngspice_path, require_ngspice=require_ngspice,
+        cc=cc, require_native=require_native,
     )
 
     rmtree(monolith_src)
@@ -663,12 +679,16 @@ def main() -> int:
     parser.add_argument("--out-dir", default=str(ROOT / "build" / "monolith"), help="Output directory")
     parser.add_argument("--ngspice-path", default=None, help="Explicit path to libngspice shared library or directory")
     parser.add_argument("--require-ngspice", action="store_true", help="Fail the build if libngspice cannot be bundled")
+    parser.add_argument("--cc", default=None, help="C compiler for the processor core (default: see scripts/build_native.py)")
+    parser.add_argument("--require-native", action="store_true", help="Fail the build if the processor core cannot be compiled")
     args = parser.parse_args()
     build_monolith(
         args.version,
         Path(args.out_dir),
         ngspice_path=args.ngspice_path,
         require_ngspice=args.require_ngspice,
+        cc=args.cc,
+        require_native=args.require_native,
     )
     return 0
 

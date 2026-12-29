@@ -31,6 +31,8 @@ include = ["pyvsm*"]
            "examples/source_debug/*.elf", "examples/source_debug/*.c", "examples/source_debug/*.ld",
            "examples/peripherals/*.hex", "examples/peripherals/*.c", "examples/peripherals/*.h"]
 "pyvsm.link" = ["boards/*.json", "spec/*.json"]
+# The compiled processor core: its source always, a built library if scripts/build_native.py has made one.
+"pyvsm.silicon.native" = ["*.c", "*.h", "*.dll", "*.so", "*.dylib"]
 "pyvsm.backends" = ["examples/*.S", "examples/*.asm"]
 "pyvsm.mcu" = ["native/*.c", "native/*.asm", "examples/*/*.json", "examples/*/*/*.json", "examples/*/*/*.elf", "examples/*/*/*.hex", "examples/*/*/*.c", "examples/*/*/*.asm", "examples/*/*/README.md", "examples/*/*/LICENSE.txt"]
 

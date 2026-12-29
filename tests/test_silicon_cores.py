@@ -30,6 +30,7 @@ def test_reference_run_detects_a_single_wrong_instruction(monkeypatch):
     reverse = dict(thumb_decode._REVERSE)
     reverse[3] = lambda v: v & 0xFFFF           # REVSH without the swap
     monkeypatch.setattr(thumb_decode, "_REVERSE", reverse)
+    monkeypatch.setattr(CortexMCore, "native", False)   # the compiled library has its own, see test_native.py
     assert run_selftest() != (ARM / "selftest.expected").read_text().split()
 
 

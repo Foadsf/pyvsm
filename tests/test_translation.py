@@ -607,6 +607,7 @@ def thumb_core(image: bytes, translate: bool) -> CortexMCore:
     core = CortexMCore(strict_clock_gate=False)
     core.load_binary(image)
     core.translate, core.hot = translate, 2
+    core.native = False         # the translator is under test; `test_native.py` has the compiled library
     core.lockstep = True
     return core
 
