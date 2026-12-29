@@ -144,7 +144,8 @@ class ComponentItem(QGraphicsObject):
         self.bar_levels: list[bool] = [False, False, False, False]  # LED_BARGRAPH
         self.lcd_lines: tuple[str, str] = ("", "")                  # LCD_16X2 live 2-line display
         self.device: dict | None = None      # peripheral part while it runs: status, display, messages
-        self.servo_angle: float = float(comp.params.get("angle_deg", 90)) if comp.kind == K.SERVO_MOTOR else 90.0
+        self._given_angle = comp.params.get("angle_deg", 90)
+        self.servo_angle: float = float(self._given_angle) if comp.kind == K.SERVO_MOTOR else 90.0
         self.stepper_angle: float = 0.0                             # STEPPER_MOTOR live rotor angle
         self.branch_current: float = 0.0                            # directional branch current (A) for flow arrows
         if comp.kind in MCU_KINDS:
@@ -227,8 +228,9 @@ class ComponentItem(QGraphicsObject):
 
     def adopt(self, comp: ComponentInstance) -> None:
         """Show another state of the same part: moved, or with other values."""
-        if comp is not self.comp and comp.kind == K.SERVO_MOTOR:
-            self.servo_angle = float(comp.params.get("angle_deg", 90))
+        angle = comp.params.get("angle_deg", 90)
+        if comp.kind == K.SERVO_MOTOR and angle != self._given_angle:       # else a run may have turned it
+            self._given_angle, self.servo_angle = angle, float(angle)
         self.comp = comp
         if self.pos() != to_px(comp.grid_pos):
             self.setPos(to_px(comp.grid_pos))

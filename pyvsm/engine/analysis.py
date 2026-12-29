@@ -153,7 +153,9 @@ def normalize(circuit: CircuitGraph, analysis: dict | None) -> dict:
         duration = number("duration_s", circuit.simulation.get("duration_s", 0.01), True)
         if duration > 60:
             raise ValueError("duration_s is limited to 60 s")
-        step = number("max_step_s", circuit.simulation.get("max_step_s", duration / 2000), True)
+        stored = parse_spice_value(circuit.simulation.get("max_step_s", duration / 2000))
+        fits = 0 < stored <= duration <= 200_000 * stored       # it belongs to the duration that is stored with it
+        step = number("max_step_s", stored if fits else duration / 2000, True)
         if step > duration or duration / step > 200_000:
             raise ValueError("max_step_s must be at most duration_s and at least duration_s / 200000")
         if kind == "tran":
@@ -392,14 +394,21 @@ class LiveRun:
 
     def series(self, spec: str, since: float = 0.0) -> tuple[str, np.ndarray, np.ndarray]:
         """(unit, time, values) of one signal over the whole run, also across edits of the circuit."""
-        times, values, unit = [], [], "V"
+        times, values, unit, unknown = [], [], "V", None
         for t, volts, amps, ext, circuit in self.segments:
             if t[-1] < since:
                 continue
-            unit, get = signal(circuit, ext, spec)
+            try:
+                unit, get = signal(circuit, ext, spec)
+                samples = np.broadcast_to(get(volts, amps), len(t))
+            except ValueError as exc:               # a probe or part that was added or removed during the run
+                unknown = exc
+                continue
             keep = t >= since - 1e-12
             times.append(t[keep])
-            values.append(np.broadcast_to(get(volts, amps), len(t))[keep])
+            values.append(samples[keep])
+        if not times and unknown:
+            raise unknown
         if not times:
             raise SimulationError(f"no samples of {spec} yet")
         return unit, np.concatenate(times), np.concatenate(values)

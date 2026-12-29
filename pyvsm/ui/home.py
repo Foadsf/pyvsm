@@ -122,5 +122,8 @@ class HomeDialog(QDialog):
         self.accept()
 
     def run(self) -> None:
-        if self.exec() == QDialog.Accepted and self._open is not None:
+        chosen = self.exec() == QDialog.Accepted
+        self._timer.stop()
+        self.deleteLater()              # it is a child of the window and would stay with all its pictures
+        if chosen and self._open is not None:
             self._open()

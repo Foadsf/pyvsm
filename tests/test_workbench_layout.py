@@ -428,3 +428,22 @@ def test_a_message_of_the_check_leads_to_its_part_on_any_sheet(win, app):
         assert win._messages_dialog is None
     finally:
         win.suppress_dialogs = True
+
+
+def test_a_new_servo_angle_is_drawn_but_a_run_keeps_its_own(win):
+    ref = win.circuit.add_component(K.SERVO_MOTOR, (10, 10))
+    item = win.scene._items[ref]
+    win.circuit.set_param(ref, "angle_deg", "10")
+    assert item.servo_angle == 10
+    item.servo_angle = 55.0                                 # turned by the pulses of a run
+    win.circuit.move_component(ref, (20, 10))
+    assert item.servo_angle == 55
+
+
+def test_the_home_page_goes_when_it_is_closed(win, app):
+    from PySide6.QtCore import QEvent, QTimer
+    for _ in range(3):
+        QTimer.singleShot(50, lambda: win.findChildren(HomeDialog)[-1].reject())
+        HomeDialog(win).run()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not win.findChildren(HomeDialog)

@@ -135,6 +135,7 @@ def test_breakpoint_step_continue_interrupt_detach(name):
         client = Client(server)
         assert "PacketSize=4000" in client.supported
         assert client.ask("?").startswith("T05")
+        assert client.ask("") == "" and server.halted               # an empty packet is no command
         assert client.register(pc) == entry and never is not None
         assert client.ask("qfThreadInfo") == "m1" and client.ask("qsThreadInfo") == "l"
         assert client.ask(f"Z0,{control:x},2") == "OK"

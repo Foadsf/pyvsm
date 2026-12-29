@@ -200,13 +200,13 @@ def main(argv: list[str] | None = None) -> int:
             app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("PyVSM")
     window = MainWindow()
+    window.restore_preferences()            # before a project is opened, which belongs into the list of recent ones
     if args.project:
         try:
             window.open_project(args.project)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             print(f"Cannot open project: {exc}", file=sys.stderr)
             return 2
-    window.restore_preferences()
     window.show()
     if not args.project:
         QTimer.singleShot(0, window.show_home)

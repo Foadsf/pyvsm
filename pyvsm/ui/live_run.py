@@ -19,6 +19,7 @@ class LiveRun(QObject):
     updated = Signal(list)          # the new frames
     failed = Signal(str)
     message = Signal(str)
+    resumed = Signal()              # another debugger has ended the pause
     gdb_ports = Signal(dict)        # controller: TCP port for GDB or LLDB; empty when they are closed
 
     def __init__(self, parent=None) -> None:
@@ -91,6 +92,8 @@ class LiveRun(QObject):
                 return
             elif message[0] == "gdb":
                 self.gdb_ports.emit(message[1])
+            elif message[0] == "resumed":
+                self.resumed.emit()
             else:
                 self.message.emit(message[1] if message[0] == "notice" else f"Edit not applied yet: {message[1]}")
         if frames:

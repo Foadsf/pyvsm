@@ -104,6 +104,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.live.failed.connect(self._on_live_error)
         self.live.message.connect(self._set_hint)
         self.live.gdb_ports.connect(self._show_gdb_ports)
+        self.live.resumed.connect(self._resumed_by_debugger)
         self._revealed: set = set()         # instruments this run has already brought to the front
         self._live_shown: dict[str, float] = {}
         self._lcd_text: dict[str, bytearray] = {}
@@ -1575,6 +1576,12 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.live.set_gdb(on)
         if not self.live.active:
             self._set_hint("Every run opens a port for GDB and LLDB from now on. Press Run." if on else "No port for other debuggers.")
+
+    def _resumed_by_debugger(self) -> None:
+        if self.sim_state == "paused":
+            self.debugger.leave_halt()
+            self.sim_state = "running"
+            self._update_actions()
 
     def _show_gdb_ports(self, ports: dict) -> None:
         if ports:

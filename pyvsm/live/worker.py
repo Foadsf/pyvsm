@@ -86,6 +86,8 @@ class Worker:
             self.running = False
             self.session.cancel_steps()
             self.dirty = True
+            if self.gdb:
+                self.gdb.interrupt()
         elif name == "breakpoints":
             self.set_breakpoints(*args)
         elif name == "source_step":
@@ -93,6 +95,10 @@ class Worker:
         elif name == "speed":
             self.speed = float(args[0])
             self._set_clock()
+        elif name == "step" and self.held:
+            self.steps_done += 1            # the window waits for it
+            self.dirty = True
+            self.send("notice", self._who_holds())
         elif name == "step":
             self.session.cancel_steps()
             self.session.leave_breakpoints()
@@ -125,6 +131,8 @@ class Worker:
         """Run to the next source line. The step ends like a breakpoint."""
         from .debugger import DebugError
         try:
+            if self.held:
+                raise DebugError(self._who_holds())
             self.session.start_source_step(ref, kind)
         except DebugError as exc:
             self.halt = dict(reason="refused", ref=ref, net="", text=str(exc))
@@ -156,6 +164,9 @@ class Worker:
             self.gdb = GdbServer(self.session, dict.fromkeys(refs, 0), wait=False, log=log)
         self.send("gdb", self.gdb.ports)
 
+    def _who_holds(self) -> str:
+        return f"A debugger holds {', '.join(self.held)}, and the circuit with it. Continue or detach there."
+
     def close_gdb(self) -> None:
         if self.gdb:
             self.gdb.close()
@@ -173,7 +184,11 @@ class Worker:
             self.send("gdb", {})
             return True
         if self.gdb.holders != self.held:
+            released = set(self.held) - set(self.gdb.holders)
             self.held, self.dirty = self.gdb.holders, True
+            if not self.held and not self.running and released & set(self.gdb.clients):
+                self.go()                           # a debugger says continue while the window shows a pause
+                self.send("resumed")
         if self.held:
             self._set_clock()                       # time stands still meanwhile, there is nothing to catch up
         return not self.held
@@ -194,6 +209,8 @@ class Worker:
         if self.session.halt:
             self.halt, self.session.halt = self.session.halt, None
             self.running, self.dirty = False, True
+            if self.gdb:
+                self.gdb.interrupt()
 
     def start(self, circuit_dict: dict, base_dir: str, options: dict) -> None:
         from ..model import CircuitGraph

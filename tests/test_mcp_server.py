@@ -189,6 +189,37 @@ def test_deck_filter_and_workspace(tmp_path):
         Workspace(tmp_path).resolve("a/../../b")
 
 
+def test_a_network_path_is_refused_before_windows_contacts_the_computer(tmp_path, monkeypatch):
+    workspace, looked = Workspace(tmp_path), []
+    monkeypatch.setattr("os.path.realpath", lambda path, **_: looked.append(path) or str(path))
+    for text in ("\\\\host\\share\\x", "//host/share/x", "\\/host/share/x", "/\\host/share/x", "//?/UNC/host/share/x"):
+        with pytest.raises(Refused, match="network"):
+            workspace.resolve(text)
+    assert not looked
+
+
+def test_a_probe_that_is_added_during_a_run(client):
+    build_rc(client)
+    client.call("probe_add", pin="R1.B", name="out")
+    client.call("live_start")
+    client.call("live_step", duration_s=1e-3)
+    client.call("probe_add", pin="V1.+", name="input")
+    client.call("live_step", duration_s=1e-3)
+    signals = client.call("live_read", signals=["out", "input"])["signals"]
+    assert signals["input"]["max"] == pytest.approx(5, abs=1e-3) and signals["out"]["max"] > 4
+
+
+def test_a_stored_step_does_not_spoil_a_shorter_analysis():
+    from pyvsm.engine.analysis import normalize
+    from pyvsm.model.demos import voltage_divider
+    circuit = voltage_divider()
+    circuit.simulation = {"duration_s": 0.15, "max_step_s": 1e-3}
+    assert normalize(circuit, {"type": "tran", "duration_s": "100u"})["max_step_s"] == pytest.approx(5e-8)
+    assert normalize(circuit, {"type": "tran"})["max_step_s"] == 1e-3
+    with pytest.raises(ValueError):
+        normalize(circuit, {"type": "tran", "duration_s": "100u", "max_step_s": "1m"})
+
+
 def build_rc(client) -> None:
     client.call("project_new", path="rc.json")
     assert client.call("parts_search", query="resistor")["parts"][0]["kind"] == "RESISTOR"

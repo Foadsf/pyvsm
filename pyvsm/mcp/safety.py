@@ -24,8 +24,9 @@ class Workspace:
         text = str(path).strip()
         if not text or "\0" in text:
             raise Refused("empty or invalid path")
-        # A network path is refused before anything looks at it.
-        if text.startswith(("\\\\", "//")) and not str(self.root).startswith("\\\\"):
+        # A network path is refused before anything looks at it: Windows would log on to the other computer.
+        # Either slash separates there, also mixed.
+        if text.replace("/", "\\").startswith("\\\\") and not str(self.root).startswith("\\\\"):
             raise Refused(f"{text}: network paths are outside of the workspace")
         candidate = Path(text)
         if not candidate.is_absolute():

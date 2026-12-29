@@ -115,7 +115,8 @@ class LiveClient:
 
     # ------------------------------------------------------------------ results
     def poll(self, timeout: float = 0.0) -> list[tuple]:
-        """Messages since the last call: ("frame", dict), ("rejected", text), ("notice", text), ("gdb", ports), ("error", text)."""
+        """Messages since the last call: ("frame", dict), ("rejected", text), ("notice", text), ("gdb", ports), ("resumed",) by another
+        debugger, ("error", text)."""
         out = []
         while True:
             try:

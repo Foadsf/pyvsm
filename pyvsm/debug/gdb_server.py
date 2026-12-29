@@ -278,14 +278,14 @@ class _Port:
             if size:
                 target.write_memory(address, data)
             return "OK"
-        if kind in "cs":
+        if kind in ("c", "s"):
             self.resume(kind == "s", number(rest) if rest else None)
             return None
-        if kind in "CS":                                        # with a signal, which a controller has not
+        if kind in ("C", "S"):                                        # with a signal, which a controller has not
             _, _, address = rest.partition(";")
             self.resume(kind == "S", number(address) if address else None)
             return None
-        if kind in "Zz":
+        if kind in ("Z", "z"):
             return self.point(kind == "Z", rest)
         if kind == "H" or kind == "T":
             return "OK"
@@ -298,7 +298,7 @@ class _Port:
             return None
         if kind == "v":
             return self.verbose(text)
-        if kind in "qQ":
+        if kind in ("q", "Q"):
             return self.query(text)
         return ""
 
@@ -444,6 +444,13 @@ class GdbServer:
         for key, _ in self.selector.select(timeout):
             if key.fileobj.fileno() >= 0:                       # not closed by an earlier one of this round
                 key.data()
+
+    def interrupt(self) -> None:
+        """Stop for all debuggers, as their own Ctrl-C does: somebody else has paused the circuit."""
+        for entry in self._ports.values():
+            if entry.client is not None and not entry.halted:
+                entry.target.cancel_step()
+                entry.stop(SIGINT, "signal")
 
     def report(self) -> None:
         """Tell the client about a breakpoint or step that ended the last advance of the session."""

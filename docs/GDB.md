@@ -12,7 +12,7 @@ The 8051, the PIC controllers, the Python script part and the ATmega328P through
 
 ## Start in the window
 
-Switch on **Debug > Port for GDB or LLDB** and press Run. The status bar names the port of every controller, 3333 for the first one, or other free ports if a program uses these. Only programs on this computer reach them. Connecting halts the circuit, as a debugger expects; the time display then shows who holds it, and the instruments keep their contents. While a debugger is connected, the breakpoints and steps of the window are off for this controller.
+Switch on **Debug > Port for GDB or LLDB** and press Run. The status bar names the port of every controller, 3333 for the first one, or other free ports if a program uses these. Only programs on this computer reach them. Connecting halts the circuit, as a debugger expects; the time display then shows who holds it, and the instruments keep their contents. Pause in the window halts the controller for the debugger too, and *continue* in the debugger ends the pause. While a debugger is connected, the breakpoints and steps of the window are off for this controller.
 
 ## Start without a window
 

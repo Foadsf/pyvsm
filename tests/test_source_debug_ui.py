@@ -204,6 +204,15 @@ def test_another_debugger_holds_and_releases_the_running_circuit(win):
     wait(lambda: win.live.store.time > held + 0.02)         # it goes on, without a jump over the time that it stood still
     assert "HELD" not in win.sim_label.text() and win.live.store.time < held + 5
 
+    win.pause()                                             # the debugger learns that the window has paused
+    assert debugger.receive().startswith("T02")
+    wait(lambda: "HELD" in win.sim_label.text())
+    held = win.live.store.time
+    win.step()                                              # not behind the back of the debugger
+    assert win.live.store.time == held and "holds U1" in win.statusBar().currentMessage()
+    debugger.send("c")
+    wait(lambda: win.live.store.time > held + 0.02 and win.sim_state == "running")
+
     win.act_gdb.trigger()
     wait(lambda: ports[-1] != ports[0] or debugger_gone(debugger))
     now = win.live.store.time
