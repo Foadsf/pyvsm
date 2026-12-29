@@ -95,7 +95,7 @@ def test_run_keeps_real_time_and_pause_stops_it(client):
     time.sleep(0.2)
     c.poll()
     c.step(1e-3)
-    held = frames(c.wait_frame())[-1]["time"]
+    held = frames(c.wait_frame(steps=1))[-1]["time"]
     time.sleep(0.2)
     assert all(f["time"] == held for f in frames(c.poll()))
     t = store.times()
