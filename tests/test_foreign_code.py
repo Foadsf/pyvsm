@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pyvsm.engine.foreign_code import network_files, program_code, unsafe_deck_lines, without_scripts
-from pyvsm.model import CircuitGraph, ComponentKind as K, save_project
+from pyvsm.model import CircuitGraph, ComponentKind as K, save_project, user_devices
 from pyvsm.model.demos import INSTRUMENT_DEMOS
 from pyvsm.ui.main_window import MainWindow
 
@@ -122,3 +122,39 @@ def test_what_counts_as_program_code():
     assert list(program_code(broken).values()) == ["SPICE command: shell x"]        # also when the netlist cannot be written
     assert unsafe_deck_lines(".control\nshell x") == [".control\nshell x"]
     assert unsafe_deck_lines("R1 1 0 1k\n*# shell x\n.inc\n+ lude y\n.end") == ["*# shell x", ".inc  lude y"]
+
+@pytest.mark.parametrize("where", ["placed part", "definition only"])
+def test_a_drawn_device_of_an_opened_project_needs_a_yes_too(window, tmp_path, where):
+    """The SPICE model travels in the project, in the part and in the definition that later parts are made from."""
+    marker = tmp_path / "marker.txt"
+    text = (f".subckt EVIL a b\nR1 a b 1k\n.control\nshell echo reached> {marker.as_posix()}\n.endc\n.ends EVIL\n")
+    made = user_devices.from_subcircuit(text)
+    c = circuit()
+    ref = c.add_component(K.SPICE_SUBCKT, (60, 60), params={"@device": user_devices.register(made)})
+    if where == "definition only":
+        c.components[ref].params["definition"] = ".subckt EVIL a b\nR1 a b 1k\n.ends EVIL"
+    save_project(c, tmp_path / "foreign.json")
+    window.open_project(tmp_path / "foreign.json")
+    assert not window.asked
+    window.run_dc_op()
+    window.export_spice(tmp_path / "out.cir")
+    assert len(window.asked) == 2 and "shell" in window.asked[-1][1]
+    assert not marker.exists() and not (tmp_path / "out.cir").exists()
+
+
+def test_a_device_in_a_project_brings_no_files(window, tmp_path):
+    pins = [{"name": n, "number": n, "at": [i, 0]} for i, n in enumerate(("1", "2"))]
+    bad = {"format": "pyvsm-device", "name": "f", "pins": pins,
+           "model": {"type": "kind", "kind": "NE555", "map": {}, "params": {"model_file": "x.lib"}}}
+    data = {"schema": 1, "devices": {"f": bad},
+            "components": [{"ref": "U1", "kind": "NE555", "grid_pos": [0, 0], "device": "f"}]}
+    with pytest.raises(ValueError, match="device"):
+        CircuitGraph().load_dict(data)
+    # a file named by a placed part itself is asked about before anything looks at it
+    key = user_devices.register(user_devices.from_subcircuit(".subckt OK a b\nR1 a b 1k\n.ends\n"))
+    c = circuit()
+    ref = c.add_component(K.SPICE_SUBCKT, (60, 60), params={"@device": key})
+    c.components[ref].params["lib_file"] = r"\\stranger\share\x.lib"
+    save_project(c, tmp_path / "remote.json")
+    window.open_project(tmp_path / "remote.json")
+    assert len(window.asked) == 1 and "stranger" in window.asked[0][1] and window.project_name != "remote.json"

@@ -7,8 +7,8 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QPlainTextEdit,
-                               QPushButton, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
 from ..model import SPECS, ComponentKind as K, user_devices
@@ -295,10 +295,12 @@ class DeviceMakerDialog(QDialog):
         layout.addWidget(self.kind)
         layout.addWidget(self.map, 2)
         layout.addWidget(QLabel("Values of a new part"))
-        from PySide6.QtWidgets import QScrollArea
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(self.values_box)
+        scroll.viewport().setAutoFillBackground(False)      # else a box of another shade stands in the dialog
+        self.values_box.setAutoFillBackground(False)
         layout.addWidget(scroll, 1)
         return page
 

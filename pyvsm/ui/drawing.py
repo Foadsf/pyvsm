@@ -495,6 +495,7 @@ class GraphicsPanel(QWidget):
         self.symbols = QListWidget()
         self.symbols.setObjectName("userSymbols")
         self.symbols.setToolTip("Your symbols: click one, then the sheet")
+        self.symbols.setMaximumHeight(78)
         self.symbols.itemClicked.connect(lambda item: window.place_symbol(item.text()))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
