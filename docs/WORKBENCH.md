@@ -32,7 +32,7 @@ Not available: buses, subcircuit sheets, 2D graphics, a symbol editor, active po
 
 - **Home** (`Ctrl+H`) shows the samples with pictures and the recent projects.
 - The circuit is checked while you draw. The button in the status bar counts the messages; a click lists them, and a click on a message shows its part.
-- `Ctrl+Space` places the last device again. `Ctrl+F` finds a part on any sheet.
+- `Ctrl+Space` places the last device again. `Ctrl+F` finds a part, also on another sheet.
 - During a run, the keys `1` to `9` operate the switches, buttons and logic inputs of the sheet.
 - `Ctrl+T` changes between light and dark. Sheet, symbols, graphs and instruments follow.
 - **Graph > Save Results as Reference** keeps the results with the project, and `Ctrl+R` compares the circuit with them after a change: [REFERENCE_RESULTS.md](REFERENCE_RESULTS.md).

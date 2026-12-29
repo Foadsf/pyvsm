@@ -72,6 +72,21 @@ A PWM output switches the circuit twice per period, and that takes most of the t
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
 
+### The samples with firmware
+
+`python scripts/measure_live.py` measures the samples in processor time, solved as the window does it. Best of three runs on the same laptop, which was two thirds busy:
+
+| Sample | Simulated seconds per second of processor time |
+|---|---|
+| ATmega328P Weather Station (I2C) | 2.8 |
+| ATmega328P Signal Generator (SPI, with the waveform of the AD9833) | 1.2 |
+| ATmega328P LCD Thermometer | 1.35 |
+| STM32 Source Debugging, 10 000 interrupts per second | 0.7 |
+| MSP430 Source Debugging | 0.95 |
+| Signal generator, RC filter, oscilloscope and counter | 4.3 |
+
+The window needs processor time of its own, but in another process. With `--all-pins` also the nets that nobody looks at are solved, which costs a multiple on a busy bus.
+
 ### The other cores
 
 Code of the STM32F407 and the MSP430 that runs often is translated to Python functions as well; waiting loops and delay loops are skipped in one step. Calculations then run at these speeds, measured in processor time with small test programs (checksum, sorting, filter, matrix product, delay) that a compiler built with and without optimization:
