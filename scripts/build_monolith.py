@@ -42,6 +42,9 @@ _LINUX_CORE_SO_PREFIXES = (
 )
 
 
+MACOS_OLDEST = (14, 0)          # the oldest that Qt and numpy are published for
+
+
 def host_target() -> tuple[str, str, str]:
     sys_name = platform.system().lower()
     machine = platform.machine().lower()
@@ -272,9 +275,8 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
     copied: dict[str, Path] = {}
     queue: list[Path] = []
     for ef in entry_files:
-        dst = dst_dir / ef.name if ef.parent != dst_dir else ef
-        copied[dst.name] = dst
-        queue.append(dst)
+        copied[ef.name] = ef                 # already at its final place; the code models lie in cm/
+        queue.append(ef)
 
     while queue:
         cur = queue.pop(0)
@@ -282,6 +284,7 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
             out = subprocess.check_output(["otool", "-L", str(cur)], text=True)
         except Exception:
             continue
+        to_libraries = "@loader_path/" + ("" if cur.parent == dst_dir else "../")
         for line in out.splitlines()[1:]:
             dep = line.strip().split(" ", 1)[0]
             if not dep or dep.startswith(("/usr/lib/", "/System/", "@loader_path/", "@rpath/")):
@@ -296,11 +299,55 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
                 os.chmod(dst, 0o755)
                 copied[base] = dst
                 queue.append(dst)
-            subprocess.call(["install_name_tool", "-change", dep, f"@loader_path/{base}", str(cur)])
+            subprocess.call(["install_name_tool", "-change", dep, f"{to_libraries}{base}", str(cur)])
 
     for base, dst in copied.items():
         if dst.suffix == ".dylib":
             subprocess.call(["install_name_tool", "-id", f"@loader_path/{base}", str(dst)])
+        subprocess.check_call(["codesign", "--force", "--sign", "-", str(dst)])     # the changes above broke the signature
+
+
+def macos_needed(path: Path, arch: str) -> tuple[int, int]:
+    """Oldest macOS on which a Mach-O file loads, (0, 0) for any other file; `arch` is arm64 or x64."""
+    with path.open("rb") as f:
+        head = f.read(8)
+        start = 0
+        if head[:4] == b"\xca\xfe\xba\xbe":            # one file for several processors
+            wanted = 0x0100000C if arch == "arm64" else 0x01000007
+            slices = struct.iter_unpack(">IIIII", f.read(20 * struct.unpack(">I", head[4:])[0]))
+            start = next((offset for cpu, _sub, offset, _size, _align in slices if cpu == wanted), -1)
+            if start < 0:
+                return 0, 0
+        f.seek(start)
+        header = f.read(32)
+        if header[:4] != b"\xcf\xfa\xed\xfe":
+            return 0, 0
+        count, size = struct.unpack_from("<II", header, 16)
+        commands = f.read(size)
+    at = 0
+    for _ in range(count):
+        command, length = struct.unpack_from("<II", commands, at)
+        if command in (0x32, 0x24):                       # LC_BUILD_VERSION, LC_VERSION_MIN_MACOSX
+            version = struct.unpack_from("<I", commands, at + (12 if command == 0x32 else 8))[0]
+            return version >> 16, version >> 8 & 0xFF
+        at += length
+    return 0, 0
+
+
+def check_macos_needed(portable_dir: Path, arch: str) -> tuple[int, int]:
+    """Stop the build when Python or ngspice was built for a newer macOS.
+
+    The Python packages are left out: Qt marks its files macOS 26 although it publishes them for 14, and they load on 15.
+    For those, uv picks by the macOS their publisher names.
+    """
+    needed = {p: macos_needed(p, arch) for p in portable_dir.rglob("*")
+              if p.is_file() and not p.is_symlink() and "site-packages" not in p.parts}
+    too_new = [f"{p.relative_to(portable_dir)} needs macOS {v[0]}.{v[1]}" for p, v in needed.items() if v > MACOS_OLDEST]
+    if too_new:
+        raise SystemExit(f"Must run on macOS {MACOS_OLDEST[0]}, but: " + "; ".join(too_new[:10]))
+    oldest = max(needed.values(), default=(0, 0))
+    print(f"Python and ngspice are built for macOS {oldest[0]}.{oldest[1]} and later")
+    return oldest
 
 
 def carry_ngspice(portable_dir: Path, ngspice_path: str | None = None, require_ngspice: bool = False) -> bool:
@@ -394,8 +441,12 @@ def stage_portable_runtime(
 
     print("Installing PySide6-Essentials, numpy, pyqtgraph, pygdbmi, and pyvsm...")
     deps = ["PySide6-Essentials>=6.6", "numpy", "pyqtgraph", "pygdbmi"]
+    wheels_for = []
+    if platform.system() == "Darwin":            # not whatever macOS the build machine has
+        env["MACOSX_DEPLOYMENT_TARGET"] = f"{MACOS_OLDEST[0]}.{MACOS_OLDEST[1]}"
+        wheels_for = ["--python-platform", f"{'aarch64' if host_target()[1] == 'arm64' else 'x86_64'}-apple-darwin"]
     subprocess.check_call(
-        [uv, "pip", "install", "--python", str(bundled_py), "--break-system-packages", "--no-cache", *deps],
+        [uv, "pip", "install", "--python", str(bundled_py), "--break-system-packages", "--no-cache", *wheels_for, *deps],
         env=env,
     )
     subprocess.check_call(
@@ -525,6 +576,9 @@ def build_monolith(
 
     go_env = dict(os.environ)
     go_env["CGO_ENABLED"] = "0"
+
+    if os_tag == "macos":
+        check_macos_needed(portable_dir, arch_tag)
 
     print("Packing portable bundle into payload.tar.gz...")
     subprocess.check_call(

@@ -61,11 +61,13 @@ jobs:
             os: ubuntu-22.04-arm
             expected_arch: 'ARM aarch64'
           - target: macos-arm64
-            os: macos-15
+            os: macos-latest
             expected_arch: 'arm64'
+            bottle: arm64_sonoma
           - target: macos-x64
             os: macos-15-intel
             expected_arch: 'x86_64'
+            bottle: sonoma
           - target: windows-x64
             os: windows-latest
             expected_arch: 'amd64'
@@ -102,9 +104,20 @@ jobs:
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
             libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1
 
-      - name: Install native libngspice (macOS)
+      # Not installed: the build then runs on macOS 14 whatever this machine has, and the self-test sees only the bundled copy.
+      - name: Fetch libngspice built for macOS 14 (macOS)
         if: runner.os == 'macOS'
-        run: brew install libngspice
+        run: |
+          # brew itself only fetches what was built for this machine's own macOS. "QQ==" is Homebrew's public anonymous token.
+          curl -fsSL --retry 5 --retry-all-errors https://formulae.brew.sh/api/formula/libngspice.json -o "$RUNNER_TEMP/libngspice.json"
+          URL=$(jq -er '.bottle.stable.files.${{ matrix.bottle }}.url' "$RUNNER_TEMP/libngspice.json")
+          SHA=$(jq -er '.bottle.stable.files.${{ matrix.bottle }}.sha256' "$RUNNER_TEMP/libngspice.json")
+          curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer QQ==" -o "$RUNNER_TEMP/libngspice.tar.gz" "$URL"
+          echo "$SHA  $RUNNER_TEMP/libngspice.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/ngspice"
+          tar -xzf "$RUNNER_TEMP/libngspice.tar.gz" -C "$RUNNER_TEMP/ngspice"
+          LIB=$(ls "$RUNNER_TEMP"/ngspice/libngspice/*/lib/libngspice.dylib)
+          echo "NGSPICE_SRC=$LIB" >> "$GITHUB_ENV"
 
       - name: Install native libngspice (Windows)
         id: msys2
@@ -119,7 +132,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           VER=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
-          python3 scripts/build_monolith.py --version "$VER" --require-ngspice
+          python3 scripts/build_monolith.py --version "$VER" ${NGSPICE_SRC:+--ngspice-path "$NGSPICE_SRC"} --require-ngspice
           BIN=$(ls build/monolith/pyvsm-*-${{ matrix.target }})
           chmod +x "$BIN"
           file "$BIN"
