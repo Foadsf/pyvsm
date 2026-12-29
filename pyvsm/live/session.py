@@ -160,11 +160,13 @@ class LiveSession:
         self._edges: deque[tuple[float, str, dict[str, PinState]]] = deque()
         self._settle = math.inf                 # end of the short step that shows an edge
         self._jump = False                      # the next step may go to the next edge at once
+        self._calm = -math.inf                  # local time before which `_before_step` has nothing to do
         self._long_steps = True
         self._until = 0.0
         self._edge_error = ""
         self.only_connected = only_connected
         self._hidden: dict[str, set[str]] = {}  # the pins left out for `only_connected`
+        self._levels: tuple | None = None       # see `_hidden_volts`
         self._watched: set[str] = set()         # nets that had a breakpoint: their pins stay in the analysis
         self.halt: dict | None = None           # why the last `advance` ended early: a breakpoint or a step
         self._lines: list[tuple[str, str, int]] = []
@@ -253,20 +255,35 @@ class LiveSession:
 
     def _hidden_volts(self) -> dict[str, float]:
         """Levels of the pins that are not solved: nothing loads them."""
-        out, nodes, units = {}, self.ext.pin_to_node, self.units
+        key = self._hidden, self.board.nets, self.ext
+        if self._levels is None or any(a is not b for a, b in zip(self._levels[0], key)):
+            self._levels = key, *self._find_levels()
+        _, shared, alone = self._levels
+        out = {node: net.volts for node, net in shared}
+        for vdd_node, vss_node, states, pins in alone:
+            vdd, vss = self._volts.get(vdd_node, 0.0), self._volts.get(vss_node, 0.0)
+            for pin, node in pins:
+                state = states[pin]
+                up, down = 1 / state.high, 1 / state.low + 1e-7         # with the 10 Mohm of an input
+                out[node] = vss + up / (up + down) * (vdd - vss)
+        return out
+
+    def _find_levels(self) -> tuple[list, list]:
+        """Where `_hidden_volts` finds the levels: nets that know their own, and pins that are alone."""
+        nodes, units = self.ext.pin_to_node, self.units
+        shared, alone = {}, []
         for ref, pins in self._hidden.items():
             if ref not in units or not pins:
                 continue
-            vdd, vss = (self._volts.get(nodes[f"{ref}.{name}"], 0.0) for name in units[ref].supply)
-            states = self._pin_states[ref]
+            single = []
             for pin in pins:
                 net = self.board.net_of.get((ref, pin))
-                if net is not None and len(net.pins) > 1 or net is not None and net.pulls:
-                    out.update(dict.fromkeys(net.nodes, net.volts))
-                    continue
-                up, down = 1 / states[pin].high, 1 / states[pin].low + 1e-7         # with the 10 Mohm of an input
-                out[nodes[f"{ref}.{pin}"]] = vss + up / (up + down) * (vdd - vss)
-        return out
+                if net is not None and (len(net.pins) > 1 or net.pulls):
+                    shared.update(dict.fromkeys(net.nodes, net))
+                else:
+                    single.append((pin, nodes[f"{ref}.{pin}"]))
+            alone.append((*(nodes[f"{ref}.{name}"] for name in units[ref].supply), self._pin_states[ref], single))
+        return list(shared.items()), alone
 
     def _compile(self, circuit: CircuitGraph):
         if not circuit.components:
@@ -281,6 +298,8 @@ class LiveSession:
         log = LibNgspiceEngine._log
         log.clear()
         code = self._lib.ngSpice_Command(text.encode())
+        if not (log or code or runs):
+            return ""
         output = "\n".join(line.removeprefix("stderr ").removeprefix("stdout ") for line in log)
         # An analysis may warn on its way (a floating part makes the matrix singular until ngspice adds a
         # leakage); it is good when it reached the time it was asked for.
@@ -598,7 +617,8 @@ class LiveSession:
         if LiveSession._synchronise is None:
             def callback(time_s, step, _old, _redo, _ident, location, _user):
                 session = LiveSession._current
-                if location or session is None:         # 1, 2: a step was accepted or rejected
+                # 1, 2: a step was accepted or rejected. A step that ends before anything is due stays as it is.
+                if location or session is None or time_s + step[0] < session._calm:
                     return 0
                 try:
                     session._before_step(time_s, step)
@@ -637,6 +657,7 @@ class LiveSession:
         if step[0] > gap or self._jump and self._may_jump and self._long_steps:
             step[0] = min(gap, self.max_step)
         self._jump = False
+        self._calm = target - self._origin - 1e-12
 
     # ----------------------------------------------------------------- advance
     def _run_analog(self, until: float) -> bool:
@@ -726,6 +747,7 @@ class LiveSession:
                 if condition.node and condition.is_high is not None:
                     self._command(condition.stop_command())
         self._until, self._jump = until, not self._first and not self._conditions
+        self._calm = -math.inf
         # Only now: the callback stays installed for every later analysis in this process.
         LiveSession._current = self if self.cores or self.devices else None
         try:

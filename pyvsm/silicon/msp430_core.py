@@ -390,12 +390,17 @@ class MSP430Core(Translator):
                             self._output_event(n, k, "equ0")
 
     def _output_event(self, n: int, i: int, event: str) -> None:
-        mode = self._word(_TIMER_BASE[n] + 2 + 2 * i) >> 5 & 7
+        mode = self.words[(_TIMER_BASE[n] >> 1) + 1 + i] >> 5 & 7
+        if not mode:
+            return
         out = self.timer_out[n]
         if event == "equ":
-            out[i] = {1: 1, 2: out[i] ^ 1, 3: 1, 4: out[i] ^ 1, 5: 0, 6: out[i] ^ 1, 7: 0}.get(mode, out[i])
-        else:
-            out[i] = {2: 0, 3: 0, 6: 1, 7: 1}.get(mode, out[i])
+            if mode in (2, 4, 6):
+                out[i] ^= 1
+            else:
+                out[i] = int(mode in (1, 3))
+        elif mode in (2, 3, 6, 7):
+            out[i] = mode >> 2
 
     def _outputs(self, n: int) -> None:
         for i in range(3):
@@ -427,16 +432,14 @@ class MSP430Core(Translator):
         for unit in self.usci.values():
             if unit.end <= now:
                 unit.run(now)
-        due = [self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER]
-        if not self.mem[IFG2] & 1:
-            due.append(self._rx_due)
-        due += [unit.end for unit in self.usci.values()]
+        due = min(self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER,
+                  _NEVER if self.mem[IFG2] & 1 else self._rx_due, *[unit.end for unit in self.usci.values()])
         if self.link is not None:
-            due.append(self.link.poll(self.cycles))
+            due = min(due, self.link.poll(self.cycles))
         for n in running:
             rate = self._timer_clock(n)
             if rate:
-                due.append(self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
+                due = min(due, self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
         control = self.mem[WDTCTL]
         if not control & 0x80:
             interval = (32768, 8192, 512, 64)[control & 3] * (self.clock_hz / 32768 if control & 4 else 1)
@@ -449,9 +452,9 @@ class MSP430Core(Translator):
                     self._watchdog_reset("expired")
                     return
                 end = self.cycles + int(interval)
-            due.append(end)
+            due = min(due, end)
         self._dirty = False
-        self._due = max(min(due), self.cycles + 1)
+        self._due = max(due, self.cycles + 1)
 
     def set_port_input(self, port: str, value: int) -> None:
         """Levels the circuit puts on P1 or P2; edges selected by PxIES set PxIFG."""

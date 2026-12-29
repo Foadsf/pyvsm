@@ -25,7 +25,7 @@ import shutil
 import struct
 import subprocess
 
-from .block_translate import Translator
+from .block_translate import LOOK, Translator
 from .stm32_serial import I2cUnit, SpiUnit
 from .thumb_fpu import FloatingPoint
 from .thumb_translate import ThumbGenerator
@@ -510,6 +510,7 @@ class CortexMCore(Translator):
         return self.scs.get(addr, 0)
 
     def _bus_write(self, addr: int, value: int) -> None:
+        before = self._dirty
         if 0x40020000 <= addr < 0x40021400 and addr & 0x3FF in (0x14, 0x18):
             self.effects += 1                               # an output moves no event of the peripherals
         else:
@@ -555,6 +556,8 @@ class CortexMCore(Translator):
             if off == 0x08 and value & 1 and value & (1 << 30 | 2):
                 self.adc_result = self._convert()
                 self.adc_eoc = self.cycles + 30 * 2          # 15 ADC clocks at PCLK2 / 2
+            self._due = min(self._due, self.adc_eoc)        # the only event that this can move
+            self._dirty = before or LOOK
 
     def _adc_done(self) -> bool:
         return self.cycles >= self.adc_eoc
@@ -854,7 +857,7 @@ class CortexMCore(Translator):
         r = self.regs
         if not self.active:
             raise CortexMFault(f"exception return outside of a handler (LR 0x{code:08X})")
-        self.active.pop()
+        number = self.active.pop()
         if code & 0xF == 0xD:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control |= 2
@@ -879,7 +882,7 @@ class CortexMCore(Translator):
         self.it = (values[7] >> 25 & 3) | (values[7] >> 10 & 0x3F) << 2
         self.faultmask = 0
         self.cycles += 10
-        self._dirty = True
+        self._dirty = True if number >= 16 else self._dirty or LOOK     # a peripheral may still ask
 
     def _bx(self, target: int) -> None:
         if target >= 0xFFFFFFE0 and self.active:
