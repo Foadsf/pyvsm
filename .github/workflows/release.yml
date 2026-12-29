@@ -61,11 +61,13 @@ jobs:
             os: ubuntu-22.04-arm
             expected_arch: 'ARM aarch64'
           - target: macos-arm64
-            os: macos-15
+            os: macos-latest
             expected_arch: 'arm64'
+            bottle: arm64_sonoma
           - target: macos-x64
             os: macos-15-intel
             expected_arch: 'x86_64'
+            bottle: sonoma
           - target: windows-x64
             os: windows-latest
             expected_arch: 'amd64'
@@ -102,9 +104,14 @@ jobs:
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
             libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1
 
-      - name: Install native libngspice (macOS)
+      # Not installed: the build then runs on macOS 14 whatever this machine has, and the self-test sees only the bundled copy.
+      - name: Fetch libngspice built for macOS 14 (macOS)
         if: runner.os == 'macOS'
-        run: brew install libngspice
+        run: |
+          brew fetch --force --bottle-tag=${{ matrix.bottle }} libngspice
+          mkdir -p "$RUNNER_TEMP/ngspice"
+          tar -xzf "$(brew --cache --bottle-tag=${{ matrix.bottle }} libngspice)" -C "$RUNNER_TEMP/ngspice"
+          echo "NGSPICE_SRC=$(ls "$RUNNER_TEMP"/ngspice/libngspice/*/lib/libngspice.dylib)" >> "$GITHUB_ENV"
 
       - name: Install native libngspice (Windows)
         id: msys2
@@ -119,7 +126,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           VER=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
-          python3 scripts/build_monolith.py --version "$VER" --require-ngspice
+          python3 scripts/build_monolith.py --version "$VER" ${NGSPICE_SRC:+--ngspice-path "$NGSPICE_SRC"} --require-ngspice
           BIN=$(ls build/monolith/pyvsm-*-${{ matrix.target }})
           chmod +x "$BIN"
           file "$BIN"

@@ -42,6 +42,9 @@ _LINUX_CORE_SO_PREFIXES = (
 )
 
 
+MACOS_OLDEST = (14, 0)          # Qt and numpy need this one too
+
+
 def host_target() -> tuple[str, str, str]:
     sys_name = platform.system().lower()
     machine = platform.machine().lower()
@@ -301,6 +304,45 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
     for base, dst in copied.items():
         if dst.suffix == ".dylib":
             subprocess.call(["install_name_tool", "-id", f"@loader_path/{base}", str(dst)])
+        subprocess.check_call(["codesign", "--force", "--sign", "-", str(dst)])     # the changes above broke the signature
+
+
+def macos_needed(path: Path, arch: str) -> tuple[int, int]:
+    """Oldest macOS on which a Mach-O file loads, (0, 0) for any other file; `arch` is arm64 or x64."""
+    with path.open("rb") as f:
+        head = f.read(8)
+        start = 0
+        if head[:4] == b"\xca\xfe\xba\xbe":            # one file for several processors
+            wanted = 0x0100000C if arch == "arm64" else 0x01000007
+            slices = struct.iter_unpack(">IIIII", f.read(20 * struct.unpack(">I", head[4:])[0]))
+            start = next((offset for cpu, _sub, offset, _size, _align in slices if cpu == wanted), -1)
+            if start < 0:
+                return 0, 0
+        f.seek(start)
+        header = f.read(32)
+        if header[:4] != b"\xcf\xfa\xed\xfe":
+            return 0, 0
+        count, size = struct.unpack_from("<II", header, 16)
+        commands = f.read(size)
+    at = 0
+    for _ in range(count):
+        command, length = struct.unpack_from("<II", commands, at)
+        if command in (0x32, 0x24):                       # LC_BUILD_VERSION, LC_VERSION_MIN_MACOSX
+            version = struct.unpack_from("<I", commands, at + (12 if command == 0x32 else 8))[0]
+            return version >> 16, version >> 8 & 0xFF
+        at += length
+    return 0, 0
+
+
+def check_macos_needed(portable_dir: Path, arch: str) -> tuple[int, int]:
+    """Stop the build when a packed file needs a newer macOS than the README promises."""
+    needed = {p: macos_needed(p, arch) for p in portable_dir.rglob("*") if p.is_file() and not p.is_symlink()}
+    too_new = [f"{p.relative_to(portable_dir)} needs macOS {v[0]}.{v[1]}" for p, v in needed.items() if v > MACOS_OLDEST]
+    if too_new:
+        raise SystemExit(f"Must run on macOS {MACOS_OLDEST[0]}, but: " + "; ".join(too_new[:10]))
+    oldest = max(needed.values(), default=(0, 0))
+    print(f"Runs on macOS {oldest[0]}.{oldest[1]} and later")
+    return oldest
 
 
 def carry_ngspice(portable_dir: Path, ngspice_path: str | None = None, require_ngspice: bool = False) -> bool:
@@ -525,6 +567,9 @@ def build_monolith(
 
     go_env = dict(os.environ)
     go_env["CGO_ENABLED"] = "0"
+
+    if os_tag == "macos":
+        check_macos_needed(portable_dir, arch_tag)
 
     print("Packing portable bundle into payload.tar.gz...")
     subprocess.check_call(

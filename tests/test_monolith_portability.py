@@ -5,8 +5,11 @@ from __future__ import annotations
 import importlib.util
 import platform
 import shutil
+import struct
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,3 +108,26 @@ def test_go_monolith_launcher_is_static_and_vets_cleanly(tmp_path):
             text=True,
         )
         assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def _mach_o(version: int, command: int = 0x32) -> bytes:
+    body = struct.pack("<IIIIII", command, 24, 1, version, version, 0) if command == 0x32 else struct.pack("<IIII", command, 16, version, version)
+    return struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 1, len(body), 0, 0) + body
+
+
+def test_build_stops_when_a_file_needs_a_newer_macos(tmp_path):
+    mod = _load_builder()
+    (tmp_path / "notes.txt").write_text("text")
+    (tmp_path / "old.dylib").write_bytes(_mach_o(0x000B0000, 0x24))
+    (tmp_path / "libngspice.dylib").write_bytes(_mach_o(0x000E0000))
+    assert mod.check_macos_needed(tmp_path, "arm64") == (14, 0)
+
+    # A file for both processors counts with the part for the processor being built.
+    intel, arm = _mach_o(0x000D0000), _mach_o(0x001A0000)
+    table = struct.pack(">II", 0xCAFEBABE, 2)
+    table += struct.pack(">IIIII", 0x01000007, 3, 64, len(intel), 0)
+    table += struct.pack(">IIIII", 0x0100000C, 0, 64 + len(intel), len(arm), 0)
+    (tmp_path / "both.so").write_bytes(table.ljust(64, b"\0") + intel + arm)
+    assert mod.check_macos_needed(tmp_path, "x64") == (14, 0)
+    with pytest.raises(SystemExit, match=r"both\.so needs macOS 26\.0"):
+        mod.check_macos_needed(tmp_path, "arm64")
