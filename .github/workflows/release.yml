@@ -108,10 +108,16 @@ jobs:
       - name: Fetch libngspice built for macOS 14 (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew fetch --force --bottle-tag=${{ matrix.bottle }} libngspice
+          # brew itself only fetches what was built for this machine's own macOS. "QQ==" is Homebrew's public anonymous token.
+          curl -fsSL --retry 3 https://formulae.brew.sh/api/formula/libngspice.json -o "$RUNNER_TEMP/libngspice.json"
+          URL=$(jq -er '.bottle.stable.files.${{ matrix.bottle }}.url' "$RUNNER_TEMP/libngspice.json")
+          SHA=$(jq -er '.bottle.stable.files.${{ matrix.bottle }}.sha256' "$RUNNER_TEMP/libngspice.json")
+          curl -fsSL --retry 3 -H "Authorization: Bearer QQ==" -o "$RUNNER_TEMP/libngspice.tar.gz" "$URL"
+          echo "$SHA  $RUNNER_TEMP/libngspice.tar.gz" | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/ngspice"
-          tar -xzf "$(brew --cache --bottle-tag=${{ matrix.bottle }} libngspice)" -C "$RUNNER_TEMP/ngspice"
-          echo "NGSPICE_SRC=$(ls "$RUNNER_TEMP"/ngspice/libngspice/*/lib/libngspice.dylib)" >> "$GITHUB_ENV"
+          tar -xzf "$RUNNER_TEMP/libngspice.tar.gz" -C "$RUNNER_TEMP/ngspice"
+          LIB=$(ls "$RUNNER_TEMP"/ngspice/libngspice/*/lib/libngspice.dylib)
+          echo "NGSPICE_SRC=$LIB" >> "$GITHUB_ENV"
 
       - name: Install native libngspice (Windows)
         id: msys2

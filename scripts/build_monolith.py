@@ -275,9 +275,8 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
     copied: dict[str, Path] = {}
     queue: list[Path] = []
     for ef in entry_files:
-        dst = dst_dir / ef.name if ef.parent != dst_dir else ef
-        copied[dst.name] = dst
-        queue.append(dst)
+        copied[ef.name] = ef                 # already at its final place; the code models lie in cm/
+        queue.append(ef)
 
     while queue:
         cur = queue.pop(0)
@@ -285,6 +284,7 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
             out = subprocess.check_output(["otool", "-L", str(cur)], text=True)
         except Exception:
             continue
+        to_libraries = "@loader_path/" + ("" if cur.parent == dst_dir else "../")
         for line in out.splitlines()[1:]:
             dep = line.strip().split(" ", 1)[0]
             if not dep or dep.startswith(("/usr/lib/", "/System/", "@loader_path/", "@rpath/")):
@@ -299,7 +299,7 @@ def _copy_macos_ngspice_deps(entry_files: list[Path], dst_dir: Path) -> None:
                 os.chmod(dst, 0o755)
                 copied[base] = dst
                 queue.append(dst)
-            subprocess.call(["install_name_tool", "-change", dep, f"@loader_path/{base}", str(cur)])
+            subprocess.call(["install_name_tool", "-change", dep, f"{to_libraries}{base}", str(cur)])
 
     for base, dst in copied.items():
         if dst.suffix == ".dylib":
