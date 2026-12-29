@@ -17,7 +17,7 @@ Every release on [GitHub Releases](https://github.com/Foadsf/pyvsm/releases) shi
 | macOS 15 or later | `arm64` (Apple Silicon) | `pyvsm-<version>-macos-arm64` |
 | macOS 15 or later | `x64` (Intel) | `pyvsm-<version>-macos-x64` |
 
-All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`). The first start unpacks the program and shows its progress. On Windows a double click opens only the PyVSM window; in a terminal the same file is a command-line program. To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
+All binaries include `SHA256SUMS.txt`, built-in `--version`, `--verify`, and `--extract-only` checks, and side-by-side USB portable mode (create an empty `.portable` file next to the binary, or set `PYVSM_CACHE_DIR`; the program unpacks into a subfolder of its own there). The first start unpacks the program and shows its progress. On Windows a double click opens only the PyVSM window; in a terminal the same file is a command-line program. To build locally from source: `python scripts/build_monolith.py` (requires `uv` and Go 1.21+).
 
 Not every release has all six files; the release page lists what was built.
 
@@ -34,7 +34,7 @@ python -m pyvsm
 
 ## What works
 
-- **Run (F12) is one continuous simulation** in its own process: change switches, values or wiring while it runs, and the status bar shows the pace relative to real time. The AT89C51, STM32F407 and MSP430G2553 run their firmware on built-in cores without any other software. See [docs/LIVE_SIMULATION.md](docs/LIVE_SIMULATION.md) for the measured speed and the limits, and [docs/COMPARISON.md](docs/COMPARISON.md) for an honest comparison with Proteus VSM.
+- **Run (F12) is one continuous simulation** in its own process: change switches, values or wiring while it runs, and the status bar shows the pace relative to real time. Eleven ATmega chips, the AT89C51/52 and AT89S51/52, the STM32F407 and the MSP430G2553 run their firmware on built-in cores without any other software, and their serial ports can talk to each other. See [docs/LIVE_SIMULATION.md](docs/LIVE_SIMULATION.md) for the measured speed and the limits, and [docs/COMPARISON.md](docs/COMPARISON.md) for an honest comparison with Proteus VSM.
 - Projects of several sheets that simulate as one circuit, joined by net labels and power rails.
 - A window that Proteus users know their way around: mode column, object selector with pictures, overview and Run/Step/Pause/Stop at the bottom, in light and dark, with a home page of samples and a circuit check while you draw. See [docs/WORKBENCH.md](docs/WORKBENCH.md).
 - **For AI agents**: `python -m pyvsm --mcp --workspace FOLDER` is an MCP server that builds, simulates and measures circuits; see [docs/MCP.md](docs/MCP.md). **For regression tests**: reference results stored with a project, see [docs/REFERENCE_RESULTS.md](docs/REFERENCE_RESULTS.md).

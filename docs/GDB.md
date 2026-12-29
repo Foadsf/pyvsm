@@ -8,7 +8,7 @@ PyVSM can offer the controllers of a circuit to a debugger, with or without its 
 | MSP430G2553 | `gdb-multiarch` 17.1, `lldb` 23.1 |
 | ATmega328P | `avr-gdb` 17.2, `lldb` 23.1 |
 
-The 8051, the PIC controllers, the Python script part and the ATmega328P through libsimavr have no GDB port.
+The 8051, the PIC controllers, the Python script part and the ATmega328P through libsimavr have no GDB port. The larger ATmega chips use the same port as the ATmega328P, but only the latter was tried with `avr-gdb`.
 
 ## Start in the window
 

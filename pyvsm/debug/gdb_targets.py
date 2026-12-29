@@ -416,4 +416,4 @@ def make_target(session, ref: str) -> CoreTarget:
     for kind, target in ((CortexLive, CortexTarget), (Msp430Live, Msp430Target), (AvrLive, AvrTarget)):
         if isinstance(core, kind):
             return target(session, ref)
-    raise ValueError(f"{ref}: the GDB port works with the built-in Cortex-M4, ATmega328P and MSP430 cores, not {core.label}")
+    raise ValueError(f"{ref}: the GDB port works with the built-in Cortex-M4, ATmega and MSP430 cores, not {core.label}")

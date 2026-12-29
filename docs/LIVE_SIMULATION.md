@@ -59,11 +59,12 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
 
-### ATmega328P
+### The ATmega chips
 
 Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
 
 - Against libsimavr, instruction by instruction: program counter, registers, stack pointer, flags and clock cycle are equal over 237 349 instructions of eight random programs. `tests/fixtures/avr/simavr_reference.json` holds the results of simavr, so the test needs no simavr.
+- The ATmega1284P and the ATmega2560 in the same way, over 220 402 and 218 589 instructions of three more programs. They cover the larger memories, the 3-byte return addresses, `ELPM`, the added timers, ports and USARTs. The other chips are the same core with the memory sizes and vectors of their datasheets.
 - `python scripts/compare_simavr.py FIRMWARE` does the same with any firmware. The six example programs show no difference in registers, stack pointer or flags over 64 000 to 328 000 instructions each. For this the core imitates four simplifications of simavr (prescaler phase, ADC start and scale, the ADIF flag), and where a program reads a status flag or counter just when it changes, the reading of simavr is taken over; the script counts these. simavr does not report PWM and TXD levels as port changes, so those pins cannot be compared.
 - The decoder against `avr-objdump`, for all 65 536 opcodes.
 - Timers, PWM, USART, ADC, interrupts, EEPROM, sleep and watchdog against values computed from the datasheet. The core was not compared with a real chip.
@@ -71,6 +72,10 @@ Code that runs often is translated to Python functions, and idle loops and delay
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### Controllers that talk to each other
+
+Join TX of one controller to RX of another. The receiver reads the simulated voltage of its net at its own baud rate, so a wrong rate, a missing ground or a level that is too low gives wrong characters, as on the bench. This works between all built-in cores, and any other part can send too.
 
 ### The samples with firmware
 
