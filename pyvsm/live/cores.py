@@ -167,7 +167,7 @@ class _CycleCore(LiveCore):
     event_list = "pin_events"
     # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
     constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops", "fp",
-                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints"}
+                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints", "_context"}
 
     def __init__(self, comp, base_dir: Path, cpu, cycle_hz: float) -> None:
         super().__init__(comp, base_dir)

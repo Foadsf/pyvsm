@@ -10,7 +10,8 @@ Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX
 with update/compare interrupts and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as
 controllers (`stm32_serial.py`), SysTick, NVIC. DMA is not modelled.
 
-Code that runs often becomes Python functions (`thumb_translate.py`) with the same results.
+Code that runs often becomes Python functions (`thumb_translate.py`) with the same results. With the compiled
+library of `native/` most instructions run in C instead, again with the same results.
 
 `clock_hz` is the SYSCLK the firmware configures (16 MHz HSI after reset); the PLL itself is
 not simulated. Pin changes are recorded with the CPU cycle at which they occur.
@@ -26,6 +27,7 @@ import struct
 import subprocess
 
 from .block_translate import LOOK, Translator
+from .native import cortex as accelerated
 from .stm32_serial import I2cUnit, SpiUnit
 from .thumb_fpu import FloatingPoint
 from .thumb_translate import ThumbGenerator
@@ -246,6 +248,8 @@ class _Usart:
 class CortexMCore(Translator):
     """ARMv7E-M core. Instructions are decoded once per address into closures."""
     generator, PC = ThumbGenerator, 15
+    native = True               # use the compiled library where there is one
+    _context = None             # its view of this core
 
     def __init__(self, variant: str = "STM32F407VG", clock_hz: float = 16e6, strict_clock_gate: bool = True,
                  flash_size: int = 1 << 20, sram_size: int = 128 << 10) -> None:
@@ -948,6 +952,68 @@ class CortexMCore(Translator):
             raise
         self.cycles += cost
 
+    def forget(self) -> None:
+        super().forget()
+        self._context = None
+
+    def accelerator(self):
+        """The compiled core for this one, or None; `translate = False` asks for the interpreter alone."""
+        if not (self.native and self.translate):
+            return None
+        context = self._context
+        if context is None or context is not False and not context.fits(self):
+            context = self._context = accelerated.context(self) or False
+        return context or None
+
+    def run_native(self, context, limit: int) -> None:
+        """``run_blocks`` with the compiled library.
+
+        It runs what it can. For a load or store outside of memory it asks: the registers stay over there meanwhile,
+        only the cycle counter and the PC are brought up to date for the peripheral. The interpreter does the rest."""
+        r, stops, flash = self.regs, self._breakpoints, len(self.flash)
+        go, fresh = context.go, True
+        while self.cycles < limit and not self._dirty:
+            pc = r[15]
+            if not (FLASH_BASE <= pc < FLASH_BASE + flash or pc < flash):
+                return self.run_blocks(limit)           # code in the RAM is for Python alone
+            context.store(self, limit, fresh)
+            why = go()
+            while why >= accelerated.LOAD:
+                address, size, value, after = context.access()
+                self.cycles, r[15] = context.cycles(), after
+                effects = self.effects
+                try:
+                    plain = size == 4 and not address & 3 and address >= 0x40000000 and not 0x42000000 <= address < 0x44000000
+                    if why == accelerated.LOAD:         # a whole peripheral register goes to the bus at once
+                        value, changed = self._bus_read(address) if plain else self.read(address, size), False
+                    else:
+                        if plain:
+                            self._bus_write(address, value)
+                        else:
+                            self.write(address, value, size)
+                        changed = True
+                except _SyncNeeded:
+                    context.load(self)                  # the state is that before the instruction
+                    raise
+                except Exception:
+                    context.load(self)                  # as after a fault in the interpreter
+                    r[15] = after
+                    raise
+                context.reply(value, bool(self._dirty))
+                # A load that changed nothing leaves a waiting loop a waiting loop.
+                context.keep(changed or self.effects != effects)
+                why = go()
+            context.load(self)
+            if why == accelerated.LIMIT:
+                return
+            pc = r[15]
+            if stops and pc in stops and pc != self.skip:
+                self.skip, self.stopped = pc, True
+                return
+            self._execute()
+            if pc == self.skip:
+                self.skip = -1
+            fresh = True
     def step(self) -> int:
         """Execute one instruction, or accept one exception; returns the cycles used."""
         start = self.cycles
@@ -995,7 +1061,11 @@ class CortexMCore(Translator):
                     continue
             try:
                 if watch is None:
-                    self.run_blocks(limit)
+                    context = self.accelerator()
+                    if context is None:
+                        self.run_blocks(limit)
+                    else:
+                        self.run_native(context, limit)
                     continue
                 while self.cycles < limit and not self._dirty:
                     pc = r[15]
