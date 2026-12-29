@@ -135,6 +135,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.sheet_tabs = QTabBar()
         self.sheet_tabs.setObjectName("sheetTabs")
         self.sheet_tabs.setExpanding(False)
+        self.sheet_tabs.setDrawBase(False)
         self.sheet_tabs.setUsesScrollButtons(False)
         self.sheet_tabs.addTab("ROOT SHEET 1")
         self.sheet_tabs.currentChanged.connect(self._switch_sheet)

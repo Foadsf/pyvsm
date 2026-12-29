@@ -3,7 +3,9 @@
 import pytest
 
 from pyvsm.mcp import editing
-from pyvsm.model import CircuitGraph, ComponentKind as K
+from pyvsm.mcp.safety import Workspace
+from pyvsm.mcp.tools import Tools
+from pyvsm.model import CircuitGraph, ComponentKind as K, user_devices
 
 
 def draw(*parts):
@@ -62,3 +64,64 @@ def test_a_given_place_and_rotation_are_kept():
     assert (circuit.components[ref].grid_pos, circuit.components[ref].rotation_deg) == ((30, 4), 90)
     ref = editing.add_part(circuit, K.RESISTOR, {}, None, None, 270, {"A": "V1.+"})
     assert circuit.components[ref].rotation_deg == 270
+
+
+# ------------------------------------------------------------------ devices that the user drew
+DIVIDER = """.subckt DIVIDER top tap low
+R1 top tap 1k
+R2 tap low 3k
+.ends DIVIDER
+"""
+
+
+@pytest.fixture
+def tools(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYVSM_USER_DATA", str(tmp_path / "userdata"))
+    made = Tools(Workspace(tmp_path))
+    yield made
+    made.close()
+
+
+def ask(tools, name, **arguments):
+    answer = tools.call(name, arguments)
+    assert not answer["isError"], answer["content"][0]["text"]
+    return answer["structuredContent"]
+
+
+def test_a_device_of_the_library_is_found_placed_and_simulated(tools):
+    user_devices.save_to_library({**user_devices.from_subcircuit(DIVIDER), "name": "My divider"})
+    assert ask(tools, "parts_search", query="divider")["parts"][0]["kind"] == "device:My divider"
+    assert ask(tools, "parts_search")["categories"]["My Devices"] == ["device:My divider"]
+    assert ask(tools, "part_info", kind="device:my divider")["pins"] == ["top", "tap", "low"]
+    ask(tools, "project_new", path="p.json")
+    ask(tools, "component_add", kind="V_SOURCE", params={"dc": "8"}, connect={"-": "GND"})
+    placed = ask(tools, "component_add", kind="device:My divider", ref="U7", connect={"top": "V1.+", "low": "GND"})
+    assert placed["kind"] == "device:My divider"
+    ask(tools, "component_add", kind="RESISTOR", params={"value": "1G"}, connect={"A": "U7.tap", "B": "GND"})
+    assert ask(tools, "sim_operating_point", signals=["U7.tap"])["signals"]["U7.tap"]["value"] == pytest.approx(6, rel=1e-4)
+    boxes = editing._boxes(tools._sheets()[0][1])
+    assert not any(a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1] for k, a in enumerate(boxes) for b in boxes[k + 1:])
+
+
+def test_a_device_of_the_project_is_found_and_unknown_ones_are_named(tools, monkeypatch):
+    key = user_devices.save_to_library({**user_devices.from_subcircuit(DIVIDER), "name": "Mine"})
+    ask(tools, "project_new", path="p.json")
+    ask(tools, "component_add", kind="device:Mine")
+    ask(tools, "project_save")
+    user_devices.remove_from_library("Mine")
+    monkeypatch.setattr(user_devices, "_known", {})
+    ask(tools, "project_open", path="p.json")
+    ask(tools, "component_add", kind="device:Mine")
+    assert {c.device for c in tools._sheets()[0][1].components.values()} == {key}
+    answer = tools.call("component_add", {"kind": "device:Other"})
+    assert answer["isError"] and "Mine" in answer["content"][0]["text"]
+
+
+def test_a_device_with_a_command_is_not_simulated(tools):
+    user_devices.save_to_library({**user_devices.from_subcircuit(DIVIDER.replace(".ends", ".control\nshell echo x\n.endc\n.ends")),
+                                  "name": "Bad"})
+    ask(tools, "project_new", path="p.json")
+    ask(tools, "component_add", kind="V_SOURCE", connect={"-": "GND"})
+    ask(tools, "component_add", kind="device:Bad", connect={"top": "V1.+", "low": "GND"})
+    answer = tools.call("sim_operating_point", {})
+    assert answer["isError"] and "allow-scripts" in answer["content"][0]["text"]

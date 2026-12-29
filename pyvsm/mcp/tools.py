@@ -11,7 +11,7 @@ import traceback
 import numpy as np
 
 from ..engine import analysis as runs
-from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value
+from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value, user_devices
 from ..model import hierarchy, reference as refs
 from ..model.buses import members
 from ..model.measure import decimate, measure
@@ -21,6 +21,7 @@ from . import editing
 from .safety import Refused, Workspace, check_code
 
 _TOOLS: dict = {}
+DEVICE, MINE = "device:", "My Devices"          # kinds and category of the parts that the user drew
 STRING, NUMBER, INTEGER, BOOLEAN, OBJECT = ({"type": t} for t in ("string", "number", "integer", "boolean", "object"))
 STRINGS = {"type": "array", "items": STRING}
 NUMBERS = {"type": "array", "items": NUMBER}
@@ -199,11 +200,33 @@ class Tools:
         return {name: self.workspace.relative(Path(value)) if name in files and value else value
                 for name, value in comp.params.items() if len(str(value)) <= 400}
 
+    @staticmethod
+    def _kind_name(comp) -> str:
+        return DEVICE + user_devices.definition(comp.device)["name"] if comp.device else comp.kind.value
+
+    def _devices(self) -> dict[str, str]:
+        """Name and key of the devices that the user drew: those of the library, and before them those of the project."""
+        found = {name: made for name, made in user_devices.library().items() if made["model"]["type"] != "symbol"}
+        found = {name: user_devices.register(made) for name, made in found.items()}
+        used = {c.device for _name, circuit in self.sheets or () for c in circuit.components.values() if c.device}
+        return {**found, **{user_devices.definition(key)["name"]: key for key in used}}
+
+    def _device(self, kind: str) -> tuple[K, str]:
+        """The part kind, and the key of the drawn device if `kind` names one."""
+        name = kind.strip()
+        if not name.lower().startswith(DEVICE):
+            return self._kind(name), ""
+        devices = self._devices()
+        key = next((k for n, k in devices.items() if n.lower() == name[len(DEVICE):].strip().lower()), None)
+        if key is None:
+            raise ValueError(f"no device {name[len(DEVICE):]!r}; there are: {', '.join(devices) or 'none'}")
+        return user_devices.kind_of(user_devices.definition(key)), key
+
     def _part(self, circuit: CircuitGraph, ref: str) -> dict:
         comp = circuit.components[ref]
         ext = extract_netlist(circuit)
         ids = {ext.pin_to_node[pins[0]]: name for name, pins in self._nets(circuit).items()}
-        return {"ref": ref, "kind": comp.kind.value, "params": self._shown(comp),
+        return {"ref": ref, "kind": self._kind_name(comp), "params": self._shown(comp),
                 "pins": {p.name: ids.get(ext.pin_to_node.get(f"{ref}.{p.name}")) for p in comp.pins}}
 
     def _info(self) -> dict:
@@ -211,7 +234,7 @@ class Tools:
         for name, circuit in self._sheets():
             sheets.append({"name": name, **({"child": True} if circuit.child else {}),
                            **({"buses": [[list(b.start), list(b.end)] for b in circuit.buses.values()]} if circuit.buses else {}),
-                           "components": [{"ref": c.ref, "kind": c.kind.value, "params": self._shown(c)}
+                           "components": [{"ref": c.ref, "kind": self._kind_name(c), "params": self._shown(c)}
                                           for c in circuit.components.values()],
                            "nets": {n: pins for n, pins in self._nets(circuit).items() if len(pins) > 1},
                            "probes": [p.label for p in [*circuit.probes.values(), *circuit.current_probes.values()]]})
@@ -259,26 +282,32 @@ class Tools:
         return self._info()
 
     # ------------------------------------------------------------ parts
-    @tool("Search the part catalog by words of name, title or category. Without words: the categories.",
+    @tool("Search the part catalog by words of name, title or category. Without words: the categories. "
+          "Parts that the user drew have kinds that begin with device:",
           query=STRING, category=STRING, limit=INTEGER)
     def parts_search(self, query="", category="", limit=30):
         words = query.lower().split()
         found = [s for s in SPECS.values()
                  if all(w in f"{s.kind.value} {s.title} {s.category}".lower() for w in words)
                  and category.lower() in s.category.lower()]
+        mine = [name for name in self._devices() if all(w in f"{name} {MINE}".lower() for w in words) and category.lower() in MINE.lower()]
         if not words and not category:
             categories: dict[str, list[str]] = {}
             for spec in SPECS.values():
                 categories.setdefault(spec.category, []).append(spec.kind.value)
-            return {"categories": categories}
-        return {"matches": len(found), "parts": [{"kind": s.kind.value, "title": s.title, "category": s.category}
-                                                 for s in found[:max(limit, 1)]]}
+            return {"categories": {**categories, **({MINE: [DEVICE + name for name in mine]} if mine else {})}}
+        parts = [{"kind": DEVICE + name, "title": name, "category": MINE} for name in mine]
+        parts += [{"kind": s.kind.value, "title": s.title, "category": s.category} for s in found]
+        return {"matches": len(parts), "parts": parts[:max(limit, 1)]}
 
     @tool("Pins and parameters (name, default, choices) of one part kind.", ("kind",), kind=STRING)
     def part_info(self, kind):
-        spec = SPECS[self._kind(kind)]
-        return {"kind": spec.kind.value, "title": spec.title, "category": spec.category,
-                "pins": [p.name for p in spec.pins],
+        found, device = self._device(kind)
+        spec = SPECS[found]
+        made = user_devices.definition(device) if device else None
+        return {"kind": DEVICE + made["name"] if made else spec.kind.value, "title": made["name"] if made else spec.title,
+                "category": MINE if made else spec.category,
+                "pins": [p.name for p in (user_devices.pins_of(device) if device else spec.pins)],
                 "params": [{"name": p.name, "default": p.default, "type": p.kind, "label": p.label,
                             **({"choices": list(p.choices)} if p.choices else {})} for p in spec.params]}
 
@@ -316,7 +345,8 @@ class Tools:
           rotation={**INTEGER, "description": "0, 90, 180 or 270; chosen if left out"}, sheet=STRING)
     def component_add(self, kind, ref=None, params=None, connect=None, position=None, rotation=None, sheet=None):
         circuit = self._sheet(sheet)
-        kind = self._kind(kind)
+        kind, device = self._device(kind)
+        pins = [pin.name for pin in (user_devices.pins_of(device) if device else SPECS[kind].pins)]
         if kind == K.SHEET_SYMBOL:
             raise ValueError("use sheet_symbol_add for a subcircuit sheet")
         if position is not None and len(position) != 2:
@@ -324,11 +354,12 @@ class Tools:
         saved = circuit.to_dict()
         try:
             joins = {pin: self._pin(circuit, str(target)) for pin, target in (connect or {}).items()}
-            unknown = set(joins) - {pin.name for pin in SPECS[kind].pins}
+            unknown = set(joins) - set(pins)
             if unknown:
                 raise ValueError(f"{kind.value} has no pin {', '.join(sorted(unknown))}; "
-                                 f"its pins: {', '.join(pin.name for pin in SPECS[kind].pins)}")
-            ref = editing.add_part(circuit, kind, self._params(kind, params or {}), ref, position, rotation, joins)
+                                 f"its pins: {', '.join(pins)}")
+            values = {**self._params(kind, params or {}), **({"@device": device} if device else {})}
+            ref = editing.add_part(circuit, kind, values, ref, position, rotation, joins)
             for pin, target in joins.items():
                 editing.connect(circuit, [f"{ref}.{pin}", target])
         except Exception:
