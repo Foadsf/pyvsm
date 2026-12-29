@@ -57,6 +57,8 @@ The source is searched at the recorded path, next to the ELF file, in its parent
 
 `pyvsm/examples/source_debug/build.py` and `tests/fixtures/arm/build.py` rebuild the programs. They refuse to write files that contain paths of the build computer.
 
+To debug with GDB, LLDB or another development environment instead, use the [GDB port](GDB.md).
+
 ## From Python
 
 ```python

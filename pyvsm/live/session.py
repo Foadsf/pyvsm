@@ -432,6 +432,35 @@ class LiveSession:
             raise DebugError(found)
         return found
 
+    def attach_debugger(self, ref: str, debugger) -> None:
+        """Let another debugger (a GDB client) stop this controller. It takes the place of the source debugger."""
+        previous = self._debuggers.get(ref)
+        if isinstance(previous, CoreDebugger):
+            previous.cancel_step()
+            previous.breakpoints = frozenset()
+            previous._arm()
+        self._debuggers[ref] = debugger
+
+    def detach_debugger(self, ref: str, debugger) -> None:
+        if self._debuggers.get(ref) is debugger:
+            del self._debuggers[ref]
+            self._set_lines()                       # the line breakpoints of the source debugger come back
+
+    def sync_pins(self, ref: str, after_reset: bool = False) -> None:
+        """Show the circuit what a debugger changed at the pins of a halted controller."""
+        core = self.cores[ref]
+        if after_reset:                             # edges planned ahead will not happen
+            self._late = [item for item in self._late if item[1] != ref]
+        state = core.pins()
+        delta = {pin: s for pin, s in state.items() if self._pin_states[ref].get(pin) != s}
+        if not delta:
+            return
+        core._last = dict(state)
+        if getattr(core, "_origin", None) is not None:
+            for pin in core.port.linked & delta.keys():
+                core.port.drive(pin, delta[pin], core.cpu.cycles)
+        self._set_pins(ref, delta)
+
     def start_source_step(self, ref: str, kind: str) -> None:
         try:
             self.debugger(ref).start_step(kind)
