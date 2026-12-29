@@ -996,8 +996,8 @@ class CortexMCore(Translator):
                     context.load(self)                  # the state is that before the instruction
                     raise
                 except Exception:
-                    context.load(self)                  # as after a fault in the interpreter
-                    r[15] = after
+                    context.load(self)
+                    self._execute()                     # the fault again, with the state the interpreter leaves
                     raise
                 context.reply(value, bool(self._dirty))
                 # A load that changed nothing leaves a waiting loop a waiting loop.

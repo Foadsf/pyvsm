@@ -179,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
         import json
         from .engine import available_engines
         engines = available_engines()
-        print(json.dumps({"ngspice": [e.name for e in engines], "edit_only": not engines}, indent=2))
+        from .silicon import native
+        print(json.dumps({"ngspice": [e.name for e in engines], "edit_only": not engines,
+                          "processor_cores": native.description()}, indent=2))
         return 0 if engines else 1
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication

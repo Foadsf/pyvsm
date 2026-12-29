@@ -6,10 +6,14 @@ from __future__ import annotations
 import os
 import random
 import struct
+import sys
+from pathlib import Path
 
 import pytest
 
 import test_translation as programs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from pyvsm.silicon import native
 from pyvsm.silicon.arm_cortex_m import CortexMCore
 
@@ -156,7 +160,7 @@ ADDRESSES = (SRAM, SRAM + 1, SRAM + 512, SRAM + 1023, SRAM + 2040, SRAM + 4092, 
              FLASH + 2044, FLASH + 4092, FLASH + 4096, 0, 1, 64, 4095, 0x10000000, 0x1000FFFC, 0x10010000, 0x40020014,
              0x40000000, 0x42000000, 0x22000000, 0xE000E010, 0xFFFFFFF9, 0xFFFFFFFD, 0xFFFFFFFC)
 FLOATS = (0, 1 << 31, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0xFFC12345, 0x7F7FFFFF, 1, 0x807FFFFF, 0x00800000, 0x3F800000,
-          0xBF800000, 0x3F000000, 0x3FC00000, 0x40200000, 0x4B000001, 0x4EFFFFFF, 0x4F000000, 0xCF000000, 0x4F800000, 0x34000000)
+          0xBF800000, 0x3F000000, 0x3FC00000, 0x3F800800, 0x0DA24260, 0x8DA24260, 0x40200000, 0x4B000001, 0x4EFFFFFF, 0x4F000000, 0xCF000000, 0x4F800000, 0x34000000)
 
 
 def random_word(rng) -> int:
@@ -292,3 +296,95 @@ def test_random_blocks(bench, part):
                 if fault:
                     assert len(fault) == 2 and fault[0] == fault[1]
                     break
+
+
+def test_a_loop_that_only_changes_memory():
+    """The registers repeat, the memory does not: no pass may be left out."""
+    p = programs.ThumbProgram(random.Random(0))
+    p.constant(4, 0x20000100)
+    p.label("loop")
+    for word in (0x6820, 0x3001, 0x6020, 0x2000):                   # LDR R0, [R4]; ADDS R0, #1; STR R0, [R4]; MOVS R0, #0
+        p(word)
+    p.jump("loop")
+    cores = thumb_pair(struct.pack("<II", 0x20002000, 0x08000101) + bytes(248) + p.link())
+    for end in (100, 101, 1000, 100_003):
+        assert run_both(cores, end) == [None, None]
+        assert whole_state(cores[0]) == whole_state(cores[1])
+
+
+@pytest.mark.parametrize("address, store", [(0x60000000, False), (0x30000000, True), (0x08000000, True), (0x00000000, True)])
+@pytest.mark.parametrize("in_it", [False, True])
+def test_a_fault_leaves_the_same_state(address, store, in_it):
+    p = programs.ThumbProgram(random.Random(0))
+    p.constant(4, address)
+    p(0x2800)                                                       # CMP R0, #0
+    if in_it:
+        p(0xBF04)                                                   # ITT EQ
+    p(0x6020 if store else 0x6821)                                  # STR R0, [R4] or LDR R1, [R4]
+    p(0x3001)
+    p.label("end")
+    p.jump("end")
+    cores = thumb_pair(struct.pack("<II", 0x20002000, 0x08000101) + bytes(248) + p.link())
+    first, second = run_both(cores, 1000)
+    assert first and first == second
+    assert whole_state(cores[0]) == whole_state(cores[1])
+
+
+def test_fused_multiply_add_decides_ties(bench):
+    """A product that is a tie in single precision, decided by a term far below it."""
+    reference, subject = bench.cores
+    for hw, hw2 in ((0xEEA0, 0x1A20), (0xEEA0, 0x1A60), (0xEE90, 0x1A20), (0xEE90, 0x1A60)):    # VFMA, VFMS, VFNMS, VFNMA
+        for factor in (0x3F800800, 0xBF800800, 0x3F801800):
+            for term in (0x0DA24260, 0x8DA24260, 0, 0x3F800000):
+                bench.load(random.Random(factor ^ term), struct.pack("<HH", hw, hw2))
+                for core in bench.cores:
+                    core.scs[0xE000ED88] = 0xF << 20
+                    core.fpscr = 0
+                    core.s[0], core.s[1], core.s[2] = factor, 0x3F800800, term
+                assert not subject.accelerator().run(subject, 1001, True)
+                reference._execute()
+                assert bench.state(reference) == bench.state(subject), f"{hw:04X} {hw2:04X} {factor:08X} {term:08X}"
+
+
+# ------------------------------------------------------------------ the comparisons notice a deliberate error
+# A copy of the C source with one small mistake is built and loaded instead of the library.
+MISTAKES = {
+    "carry of an addition": ("a->c = (uint32_t)(total >> 32) != 0;", "a->c = (uint32_t)(total >> 32) == 0;"),
+    "cycle of a taken branch": ("            a->cycles++;\n        }\n        return 0;\n    case OP_CBZ:",
+                                "        }\n        return 0;\n    case OP_CBZ:"),
+    "rounding of a fused multiply-add": ("if (!(raw & 1)) {", "if (raw & 1) {"),
+    "writeback of a load": ("            r[i->rn & 15] = base + (uint32_t)i->imm;\n        r[i->rd & 15] = i->rd == 15",
+                            "            r[i->rn & 15] = base;\n        r[i->rd & 15] = i->rd == 15"),
+    "repetition that ignores memory": ("a->changes += (uint64_t)pv_store(to, value, size);", "pv_store(to, value, size);"),
+}
+
+
+@pytest.mark.parametrize("mistake", MISTAKES)
+def test_a_deliberate_error_in_the_library_is_noticed(mistake, tmp_path, monkeypatch):
+    import build_native
+    if not build_native.find_compiler():
+        pytest.skip("no C compiler")
+    right, wrong = MISTAKES[mistake]
+    for path in native.HERE.glob("*.[ch]"):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if path.name == "cortex_m.c":
+            assert text.count(right) == 1, mistake
+            text = text.replace(right, wrong)
+        (tmp_path / path.name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(native, "HERE", tmp_path)
+    library = build_native.build(tmp_path / native.library_name())
+    monkeypatch.setenv("PYVSM_NATIVE_LIB", str(library))
+    monkeypatch.setattr(native, "_loaded", {})
+    assert native.library()._name == str(library)
+
+    def compare() -> None:
+        if mistake == "rounding of a fused multiply-add":
+            test_fused_multiply_add_decides_ties(Bench())
+        elif mistake == "repetition that ignores memory":
+            test_a_loop_that_only_changes_memory()
+        else:
+            for seed in range(60):
+                test_thumb_programs(seed)
+
+    with pytest.raises(AssertionError):
+        compare()
