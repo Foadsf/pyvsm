@@ -93,6 +93,9 @@ def program_code(circuit: CircuitGraph) -> dict[str, str]:
     except Exception:                               # an unfinished circuit; what stands in it can still be judged
         text = "\n".join(str(c.params.get(key, "")).replace("\\n", "\n") for c in circuit.components.values()
                          if c.kind == K.SPICE_SUBCKT for key in ("definition", "subckt_name"))
+    # The models of drawn devices too: a part placed later takes its text from there.
+    from ..model.user_devices import definition
+    text += "".join("\n" + definition(key)["model"].get("text", "") for key in {c.device for c in circuit.components.values() if c.device})
     for entry in unsafe_deck_lines(text):
         shown = "; ".join(ln for ln in entry.splitlines() if ln and not ln.lower().startswith((".control", ".endc")))
         code[entry] = f"SPICE command: {(shown or entry)[:200]}"

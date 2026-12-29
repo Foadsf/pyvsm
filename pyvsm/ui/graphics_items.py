@@ -10,8 +10,9 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject, QGraphicsPathItem,
                                QStyleOptionGraphicsItem, QWidget)
 
-from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si
+from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si, user_devices
 from .device_symbols import WARNING, draw_device, summary, symbol_rect
+from .shapes_paint import paint_shape, path_of, text_rect
 from .themes import THEMES, readable, theme_color, tint
 
 GRID = 20
@@ -110,6 +111,23 @@ class ProbeItem(QGraphicsObject):
 
 def _lead(p: QPainter, a: tuple[float, float], b: tuple[float, float]) -> None:
     p.drawLine(QPointF(*a), QPointF(*b))
+
+
+def drawn_rect(comp: ComponentInstance) -> QRectF:
+    """The space of a drawn symbol, pins included."""
+    rect = QRectF()
+    for shape in user_devices.shapes_of(user_devices.definition(comp.device)):
+        if shape["type"] == "text":
+            area = text_rect(shape)
+        elif shape["type"] == "pin":
+            (x, y), far = shape["pts"][0], shape["length"]
+            d = ((1, 0), (0, 1), (-1, 0), (0, -1))[shape["dir"] // 90]
+            area = QRectF(QPointF(x * GRID, y * GRID), QPointF((x - d[0] * far) * GRID, (y - d[1] * far) * GRID))
+            area = area.normalized().adjusted(-8, -8, 8, 8)
+        else:
+            area = path_of(shape).boundingRect().adjusted(-4, -4, 4, 4)
+        rect = rect.united(area)
+    return rect.adjusted(-6, -6, 6, 6)
 
 
 class ComponentItem(QGraphicsObject):
@@ -224,6 +242,8 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-94, -164, 168, 358)  # the digit body lies right of the segment pins
         elif comp.kind == K.DCLOCK:
             self._rect = QRectF(-56, -22, 110, 44)  # the generator flag lies left of its terminal
+        if comp.device:
+            self._rect = drawn_rect(comp)
         self._drag_pot = False
 
     def adopt(self, comp: ComponentInstance) -> None:
@@ -251,14 +271,16 @@ class ComponentItem(QGraphicsObject):
         return area.adjusted(-6, -6, 6, 6)
 
     def _is_vertical(self) -> bool:
+        if self.comp.device:
+            return False
         return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
 
     def _label_area(self) -> QRectF:
         """Screen-aligned rectangle (component origin) that _draw_labels may paint."""
         center = self._rect.center()
-        if self.comp.kind in MCU_KINDS or self.comp.kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER):
+        if not self.comp.device and (self.comp.kind in MCU_KINDS or self.comp.kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER)):
             return QRectF(-40, self._rect.top() - 30, 240, 30)
-        if self.comp.kind == K.NE555:
+        if self.comp.kind == K.NE555 and not self.comp.device:
             return QRectF(center.x() - 34, self._rect.top() - 28, 240, 18).united(
                 QRectF(56, -80, 120, 20)).united(QRectF(56, self._rect.bottom() - 8, 240, 18))
         if self._is_vertical():
@@ -294,12 +316,26 @@ class ComponentItem(QGraphicsObject):
         col = ACCENT if self.isSelected() else INK
         p.setPen(QPen(col, 2))
         p.setBrush(Qt.NoBrush)
-        if self.comp.kind in MCU_KINDS:
+        if self.comp.device:
+            self._draw_drawn(p)
+        elif self.comp.kind in MCU_KINDS:
             self._draw_real_mcu(p, col)
         elif self.comp.kind in DEVICE_KINDS:
             draw_device(p, self.comp, col, self.device)
         else:
             getattr(self, f"_draw_{self.comp.kind.name.lower()}")(p, col)
+
+    def _draw_drawn(self, p: QPainter) -> None:
+        """The symbol that the user drew, with what a run shows: the glow of an LED under it."""
+        if self.led_level > 0.02:
+            glow = QColor("#ff3b30")
+            glow.setAlphaF(min(0.7, self.led_level * 0.7))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(self._rect.center(), 22, 22)
+        selected = ACCENT if self.isSelected() else None
+        for shape in user_devices.shapes_of(user_devices.definition(self.comp.device)):
+            paint_shape(p, shape, selected, getattr(self._scene_ref, "mono", False))
 
     def _draw_pins(self, p: QPainter) -> None:
         idle, edge = theme_color("pin"), theme_color("canvas_bg")
@@ -332,7 +368,9 @@ class ComponentItem(QGraphicsObject):
             else QPointF(center.x() - 30, self._rect.top() - 14)
         if self.comp.kind == K.POTENTIOMETER and vertical:
             spot = QPointF(center.x() + 14, center.y() - 26)    # above the lead of the wiper
-        if self.comp.kind in MCU_KINDS:
+        if self.comp.device:
+            pass
+        elif self.comp.kind in MCU_KINDS:
             spot = QPointF(-30, min(pin.rel[1] * GRID for pin in self.comp.pins) - 48)
         elif self.comp.kind == K.OSCILLOSCOPE:
             spot = QPointF(-34, -82)
@@ -346,7 +384,7 @@ class ComponentItem(QGraphicsObject):
             room = _LABEL_WIDTH - (48 if self.comp.kind == K.HD44780 else 0)
             val = p.fontMetrics().elidedText(val, Qt.ElideRight, room)
             p.setPen(QPen(WARNING if self.device and self.device["messages"] else LABEL))
-            if self.comp.kind == K.HD44780:         # its pins leave the lower edge
+            if self.comp.kind == K.HD44780 and not self.comp.device:        # its pins leave the lower edge
                 p.drawText(QPointF(spot.x() + 48, spot.y()), val)
             else:
                 p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else self._rect.bottom() + 4), val)
@@ -354,6 +392,10 @@ class ComponentItem(QGraphicsObject):
 
     def _value_text(self) -> str:
         c, prm = self.comp, self.comp.params
+        if c.device:
+            made = user_devices.definition(c.device)
+            own = prm.get("value") or self.meter_text if made["model"]["type"] == "kind" else ""
+            return str(own or made["value"] or made["name"])
         if c.kind in DEVICE_KINDS:
             return summary(c) if self.device is None else (self.device["messages"] or [self.device["status"]])[0]
         if c.kind == K.V_SOURCE:

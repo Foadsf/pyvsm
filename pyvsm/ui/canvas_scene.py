@@ -14,8 +14,10 @@ from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QMenu)
 
 from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
+from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
 from .device_symbols import symbol_rect
+from .drawing import DEFAULT_STYLE, DrawingItem, refresh_drawings
 from .graphics_items import (GRID, ComponentItem, JunctionDot, ProbeItem, WireItem,
                              led_level_from_current, lit_segments, to_px, voltage_color)
 from .themes import readable, theme_color
@@ -53,7 +55,8 @@ class _Connections:
 def _shape_of(comp) -> tuple:
     """What an item takes over from its part only when it is made."""
     room = symbol_rect(comp).getRect() if comp.kind in DEVICE_KINDS else ()
-    return comp.kind, comp.rotation_deg, comp.mirror_x, comp.mirror_y, tuple((p.name, p.rel) for p in comp.pins), room
+    return (comp.kind, comp.rotation_deg, comp.mirror_x, comp.mirror_y, tuple((p.name, p.rel) for p in comp.pins), room,
+            comp.device)
 
 
 class CircuitScene(QGraphicsScene):
@@ -62,6 +65,7 @@ class CircuitScene(QGraphicsScene):
     selection_refs_changed = Signal(list)
     placement_finished = Signal()
     sheet_menu_requested = Signal(object, object, object)       # screen position, grid point, wire id or None
+    drawing_edit_requested = Signal(str)
 
     def __init__(self, circuit: CircuitGraph) -> None:
         super().__init__(-4000, -3000, 8000, 6000)
@@ -89,6 +93,12 @@ class CircuitScene(QGraphicsScene):
         self._junctions: list[JunctionDot] = []
         self._extras: list = []              # dashed lines of differential probes
         self._index: _Connections | None = None
+        self._drawings: dict = {}            # 2D graphics and pins (`drawing.py`)
+        self.tool = None                     # a drawing or block tool that takes over the mouse
+        self.draw_style = dict(DEFAULT_STYLE)
+        self.snap_step = 1.0                 # of graphics, in grid units; parts use whole units
+        self.mono = self.exporting = False   # while printing or exporting
+        self._press_at = None
         self.show_grid = True
         self.grid_style = "dots"             # dots | lines
         self.show_op_annotations = False
@@ -175,6 +185,22 @@ class CircuitScene(QGraphicsScene):
         rect = self.itemsBoundingRect().adjusted(-40, -40, 40, 40)
         if rect.isEmpty():
             rect = QRectF(-200, -150, 400, 300)
+        self.exporting = True               # without the handles of selected graphics
+        try:
+            self._export(out, rect)
+        finally:
+            self.exporting = False
+        return out
+
+    def content_rect(self) -> QRectF:
+        """What is drawn, without the frame and title block."""
+        rect = QRectF()
+        for group in (self._items, self._wires, self._probes, self._drawings, self._note_items):
+            for item in group.values():
+                rect = rect.united(item.sceneBoundingRect())
+        return rect
+
+    def _export(self, out: Path, rect: QRectF) -> None:
         ext = out.suffix.lower()
         if ext == ".svg":
             gen = QSvgGenerator()
@@ -209,7 +235,6 @@ class CircuitScene(QGraphicsScene):
             finally:
                 p.end()
             img.save(str(out))
-        return out
 
     def set_grid_style(self, style: str) -> None:
         self.grid_style = style
@@ -237,6 +262,8 @@ class CircuitScene(QGraphicsScene):
                 out.append(it.wire_id)
             elif isinstance(it, ProbeItem):
                 out.append(it.probe_id)
+            elif isinstance(it, DrawingItem) and it.key:
+                out.append(it.key)
         return out
 
     # ------------------------------------------------------------- rebuilding
@@ -261,6 +288,7 @@ class CircuitScene(QGraphicsScene):
         self._refresh_parts()
         self._refresh_probes()
         self._add_junctions()
+        refresh_drawings(self)
         for nid, note in self.circuit.notes.items():
             item = self.addSimpleText(note.text, QFont("Segoe UI", note.font_size, QFont.Bold))
             item.setBrush(QBrush(readable(note.color, self.backgroundBrush().color())))
@@ -343,15 +371,23 @@ class CircuitScene(QGraphicsScene):
         self._title_block_items.clear()
         if not self.show_title_block:
             return
-        bounds = self.itemsBoundingRect()
-        if bounds.isEmpty():
-            bounds = QRectF(0, 0, 960, 600)
-        frame = bounds.adjusted(-80, -80, 120, 120)
-        if frame.width() < 900:
-            frame.setWidth(900)
-        if frame.height() < 600:
-            frame.setHeight(600)
         pen = QPen(QColor("#5b6e82"), 2)
+        page = sheet_frame(self.circuit.sheet_info)
+        if page:                            # a chosen sheet size: the paper edge, and the frame 10 mm inside
+            paper = QRectF(*(v * GRID for v in page))
+            edge = self.addRect(paper, QPen(QColor("#5b6e82"), 1))
+            edge.setZValue(-2)
+            self._title_block_items.append(edge)
+            frame = paper.adjusted(-1, -1, 1, 1).adjusted(80, 80, -80, -80)
+        else:
+            bounds = self.itemsBoundingRect()
+            if bounds.isEmpty():
+                bounds = QRectF(0, 0, 960, 600)
+            frame = bounds.adjusted(-80, -80, 120, 120)
+            if frame.width() < 900:
+                frame.setWidth(900)
+            if frame.height() < 600:
+                frame.setHeight(600)
         outer = self.addRect(frame, pen)
         outer.setZValue(-2)
         self._title_block_items.append(outer)
@@ -389,7 +425,9 @@ class CircuitScene(QGraphicsScene):
     # --------------------------------------------------------------- results
     def set_interactive(self, on: bool) -> None:
         self.interactive = on
-        for it in self._items.values():
+        if on:
+            self._end_tool()
+        for it in (*self._items.values(), *self._drawings.values()):
             it.setFlag(it.GraphicsItemFlag.ItemIsMovable, not on)
 
     def apply_results(self, extracted, node_voltages: dict[str, float], currents: dict[str, float]) -> None:
@@ -597,7 +635,13 @@ class CircuitScene(QGraphicsScene):
         self._rebuild_flow_arrows()
 
     # ---------------------------------------------------------------- tools
+    def _end_tool(self) -> None:
+        if self.tool is not None:
+            self.tool.clear()
+            self.tool = None
+
     def begin_placement(self, what: ComponentKind | str | None, params: dict | None = None) -> None:
+        self._end_tool()
         self._cancel_wiring()
         self.place_params = dict(params or {})
         if what is not None:
@@ -632,8 +676,8 @@ class CircuitScene(QGraphicsScene):
             self._ghost = self.addPath(path, QPen(theme_color("probe"), 1.5, Qt.DashLine), QBrush(Qt.NoBrush))
         else:
             from ..model import create_component
-            comp = create_component(self.placing, self.circuit.next_ref(self.placing), pt, self.place_rotation,
-                                    self.place_params or None)
+            comp = create_component(self.placing, self.circuit.next_ref(self.placing, self.place_params.get("@device", "")),
+                                    pt, self.place_rotation, self.place_params or None)
             self._ghost = ComponentItem(comp, self)
             self._ghost.setFlags(self._ghost.GraphicsItemFlag(0))
             self._ghost.setAcceptedMouseButtons(Qt.NoButton)
@@ -670,10 +714,25 @@ class CircuitScene(QGraphicsScene):
             self._snap_marker.setVisible(True)
 
     # ----------------------------------------------------------- mouse input
+    def _part_point(self, pos: QPointF) -> Point:
+        """Where a part is set down: on the grid, or on the coarser snap step."""
+        step = max(1, round(self.snap_step))
+        return (round(pos.x() / GRID / step) * step, round(pos.y() / GRID / step) * step)
+
+    def _on_handle(self, pos: QPointF) -> bool:
+        return any(isinstance(it, DrawingItem) and it.handle_at(pos) is not None for it in self.selectedItems())
+
     def mouseMoveEvent(self, ev):
         pt = self.snap(ev.scenePos())
+        if self.tool is not None:
+            self.tool.move(ev.scenePos())
+            ev.accept()
+            return
+        if ev.buttons() & Qt.LeftButton and self.mouseGrabberItem() is not None:
+            super().mouseMoveEvent(ev)      # dragging an item or a handle
+            return
         if self.placing is not None:
-            self._update_ghost(pt)
+            self._update_ghost(self._part_point(ev.scenePos()))
         elif self._wire_start is not None:
             self._update_wire_preview(pt)
             self._show_snap(pt if self._connectable(pt) else None)
@@ -687,7 +746,7 @@ class CircuitScene(QGraphicsScene):
     def mousePressEvent(self, ev):
         pt = self.snap(ev.scenePos())
         if ev.button() == Qt.RightButton:
-            if self.placing is not None or self._wire_start is not None:
+            if self.placing is not None or self._wire_start is not None or self.tool is not None:
                 self.begin_placement(None)
                 self._cancel_wiring()
                 self.placement_finished.emit()
@@ -698,9 +757,17 @@ class CircuitScene(QGraphicsScene):
         if ev.button() != Qt.LeftButton:
             super().mousePressEvent(ev)
             return
-        if self.placing is not None:
-            self._commit_placement(pt)
+        if self.tool is not None:
+            self._press_at = ev.scenePos()
+            self.tool.press(ev.scenePos(), ev.modifiers())
             ev.accept()
+            return
+        if self.placing is not None:
+            self._commit_placement(self._part_point(ev.scenePos()))
+            ev.accept()
+            return
+        if self._on_handle(ev.scenePos()):
+            super().mousePressEvent(ev)
             return
         if self._wire_start is not None:
             self._extend_wire(pt)
@@ -715,15 +782,31 @@ class CircuitScene(QGraphicsScene):
         super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        if self.tool is not None and ev.button() == Qt.LeftButton:
+            dragged = self._press_at is not None and (ev.scenePos() - self._press_at).manhattanLength() > GRID / 2
+            self.tool.release(ev.scenePos(), dragged)
+            ev.accept()
+            return
         super().mouseReleaseEvent(ev)
         if ev.button() == Qt.LeftButton and not self.interactive:
             moves = {ref: it.grid_position() for ref, it in self._items.items()
                      if it.grid_position() != self.circuit.components[ref].grid_pos}
-            if moves:
-                self.circuit.move_components(moves)
+            shapes = {key: moved(it.shape_data, *it.offset()) for key, it in self._drawings.items() if not it.pos().isNull()}
+            if moves or shapes:
+                with self.circuit.edit("move"):
+                    self.circuit.move_components(moves)
+                    self.circuit.update_drawings(shapes)
 
     def mouseDoubleClickEvent(self, ev):
+        if self.tool is not None:
+            self.tool.double(ev.scenePos())
+            ev.accept()
+            return
         item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
+        if isinstance(item, DrawingItem) and item.key and self.placing is None:
+            self.drawing_edit_requested.emit(item.key)
+            ev.accept()
+            return
         if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
             self.edit_properties_requested.emit(item.ref)
             ev.accept()
@@ -763,6 +846,9 @@ class CircuitScene(QGraphicsScene):
     def keyPressEvent(self, ev):
         if self._operate(ev, True):
             return
+        if self.tool is not None and self.tool.key(ev):
+            ev.accept()
+            return
         if ev.key() == Qt.Key_Escape:
             self.begin_placement(None)
             self._cancel_wiring()
@@ -771,7 +857,19 @@ class CircuitScene(QGraphicsScene):
             return
         super().keyPressEvent(ev)
 
+    def _turn_drawings(self, fn) -> None:
+        """Selected graphics turn about their common middle."""
+        shapes = {r: self.circuit.drawings[r] for r in self.selected_refs() if r in self.circuit.drawings}
+        if shapes:
+            middle = centre(shapes.values(), 0.5 if self.snap_step < 1 else 1)
+            self.circuit.update_drawings({key: fn(shape, middle) for key, shape in shapes.items()})
+            for key in shapes:
+                self._drawings[key].setSelected(True)
+
     def rotate_selection(self) -> None:
+        if self.tool is not None and getattr(self.tool, "name", "") == "pin":
+            self.tool.rotate()
+            return
         if self.placing is not None and self.placing != PROBE:
             self.place_rotation = (self.place_rotation + 90) % 360
             self._update_ghost(None)
@@ -780,21 +878,25 @@ class CircuitScene(QGraphicsScene):
         with self.circuit.edit("rotate"):
             for r in refs:
                 self.circuit.rotate_component(r)
+            self._turn_drawings(rotated)
 
     def mirror_selection(self, axis: str = "x") -> None:
         refs = [r for r in self.selected_refs() if r in self.circuit.components]
         with self.circuit.edit("mirror"):
             for r in refs:
                 self.circuit.mirror_component(r, axis)
+            self._turn_drawings(lambda shape, middle: mirrored(shape, axis, middle))
 
     def copy_selection(self) -> int:
         comps = [r for r in self.selected_refs() if r in self.circuit.components]
         wires = [r for r in self.selected_refs() if r in self.circuit.wires]
-        if not comps and not wires:
+        drawings = [r for r in self.selected_refs() if r in self.circuit.drawings]
+        if not comps and not wires and not drawings:
             return 0
-        self._clipboard = self.circuit.copy_selection(comps, wires)
-        self.status_message.emit(f"Copied {len(comps)} component(s) and {len(wires)} wire(s)")
-        return len(comps) + len(wires)
+        self._clipboard = self.circuit.copy_selection(comps, wires, drawings)
+        also = f" and {len(drawings)} graphic(s)" if drawings else ""
+        self.status_message.emit(f"Copied {len(comps)} component(s) and {len(wires)} wire(s){also}")
+        return len(comps) + len(wires) + len(drawings)
 
     def paste_selection(self, offset: Point = (4, 4)) -> list[str]:
         if not self._clipboard:
@@ -807,6 +909,8 @@ class CircuitScene(QGraphicsScene):
         for wid in new_wids:
             if wid in self._wires:
                 self._wires[wid].setSelected(True)
+        for key in self.circuit.pasted_drawings:
+            self._drawings[key].setSelected(True)
         return new_refs
 
     def duplicate_selection(self, offset: Point = (4, 4)) -> list[str]:
@@ -823,13 +927,15 @@ class CircuitScene(QGraphicsScene):
                     self.circuit.remove_wire(r)
                 elif r in self.circuit.probes:
                     self.circuit.remove_probe(r)
+                elif r in self.circuit.drawings:
+                    self.circuit.remove_drawings([r])
 
     def cut_selection(self) -> None:
         if self.copy_selection():
             self.delete_selection()
 
     def select_all(self) -> None:
-        for item in (*self._items.values(), *self._wires.values(), *self._probes.values()):
+        for item in (*self._items.values(), *self._wires.values(), *self._probes.values(), *self._drawings.values()):
             item.setSelected(True)
 
     def select_refs(self, refs) -> None:
@@ -876,7 +982,7 @@ class CircuitScene(QGraphicsScene):
 
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
-        if self.placing is not None:
+        if self.placing is not None or self.tool is not None:
             return
         if not isinstance(item, ComponentItem):
             wire = item.wire_id if isinstance(item, WireItem) else None

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QMessageBox, QPushButton, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout,
                                QWidget)
 
-from ..model import SPECS, CircuitGraph, ParamSpec, validate_param
+from ..model import SPECS, CircuitGraph, ParamSpec, user_devices, validate_param
 from ..model.types import ComponentKind as K
 from .canvas_scene import PROBE
 from .overview import Overview, symbol_pixmap
@@ -53,13 +53,18 @@ class _SymbolDelegate(QStyledItemDelegate):
         if kind is not None:
             option.features |= QStyleOptionViewItem.HasDecoration
             option.decorationSize = QSize(40, 30)
-            option.icon = QIcon(symbol_pixmap(kind, 40, 30))
+            option.icon = QIcon(symbol_pixmap(kind, 40, 30, device=device_of(index.data(_WHAT))))
 
 
 def kind_of(what) -> K | None:
     if isinstance(what, (tuple, list)):
         what = what[1] if what[0] == "preset" else None
     return None if what is None or what == PROBE else K(what)
+
+
+def device_of(what) -> str:
+    """The drawn device of an entry ("preset", kind, {"@device": key}), or an empty string."""
+    return what[2].get("@device", "") if isinstance(what, (tuple, list)) and what[0] == "preset" else ""
 
 
 class PaletteDock(QDockWidget):
@@ -147,7 +152,11 @@ class PaletteDock(QDockWidget):
         lay.addWidget(self.others, 1)
         lay.addWidget(self.hint)
         self.setWidget(box)
+        self._box = lay
+        self.panel = None                       # tools and styles of the 2D graphics
+        self._device_items: list = []
         self._used_kinds: tuple = ()
+        self._picked: list = []
         self.show_used(())
         self._filter("")
         self.set_mode("device")
@@ -186,11 +195,14 @@ class PaletteDock(QDockWidget):
     def _preview(self, item: QListWidgetItem | None) -> None:
         """The overview shows the selected part instead of the sheet until it is placed or dropped."""
         if hasattr(self, "overview"):
-            self.overview.show_part(kind_of(item.data(_WHAT)) if item is not None else None)
+            what = item.data(_WHAT) if item is not None else None
+            self.overview.show_part(kind_of(what), device_of(what))
 
     def set_mode(self, mode: str) -> None:
         title, entries = MODES[mode]
         self.mode = mode
+        if self.panel is not None:
+            self.panel.hide()
         self.title.setText(title)
         whole = entries is None
         for widget in (self.search, self.count, self.list):
@@ -209,18 +221,78 @@ class PaletteDock(QDockWidget):
                 item.setData(_WHAT, what)
                 self.others.addItem(item)
 
-    def show_used(self, kinds) -> None:
-        """Parts that the design contains, in the order in which they were placed."""
-        kinds = tuple(dict.fromkeys(kinds))
-        if kinds == self._used_kinds and self.used.count():
+    # ------------------------------------------------------------- panel of the 2D graphics
+    def set_drawing_panel(self, panel) -> None:
+        self.panel = panel
+        self._box.insertWidget(self._box.count() - 1, panel, 1)
+        panel.hide()
+
+    def drawing_panel_shown(self) -> bool:
+        return self.panel is not None and not self.panel.isHidden()
+
+    def show_drawing_panel(self) -> None:
+        for widget in (self.search, self.count, self.list, self.others, self.used, self.used_label):
+            widget.hide()
+        self.title.setText("2D GRAPHICS")
+        self.hint.setText("Draw, then select graphics and pins to make a device.")
+        self.panel.show()
+
+    # ------------------------------------------------------------- drawn devices and the parts in use
+    def set_user_devices(self, entries) -> None:
+        """`entries` of the user's library: name, kind, key of the definition."""
+        for item in self._device_items:
+            if item in self.headings:
+                self.headings.remove(item)
+            self.list.takeItem(self.list.row(item))
+        self._device_items = []
+        if entries:
+            heading = QListWidgetItem("MY DEVICES")
+            heading.setFlags(Qt.NoItemFlags)
+            font = heading.font()
+            font.setBold(True)
+            heading.setFont(font)
+            self.headings.append(heading)
+            self._device_items.append(heading)
+            for name, kind, key in entries:
+                item = QListWidgetItem(name)
+                item.setData(Qt.UserRole + 1, "my devices")
+                item.setData(_WHAT, ("preset", kind, {"@device": key}))
+                item.setToolTip(f"{name}: select, then click the sheet to place")
+                self._device_items.append(item)
+            for row, item in enumerate(self._device_items):
+                self.list.insertItem(row, item)
+        self._filter(self.search.text())
+
+    def pick(self, kind, device: str = "") -> None:
+        """Keep a picked part in the list of the design, placed or not."""
+        self.show_used((("preset", kind, {"@device": device}) if device else kind,))
+
+    def forget_picks(self) -> None:
+        self._picked = []
+        self.show_used(())
+
+    def tidy(self, used) -> int:
+        before = len(self._picked)
+        self._picked = []
+        self.show_used(used)
+        return before - len(self._picked)
+
+    def show_used(self, entries) -> None:
+        """Add parts to the list of the design; it keeps them until `tidy`, in the order in which they came."""
+        for entry in entries:
+            if entry not in self._picked:
+                self._picked.append(entry)
+        kinds = tuple((kind_of(e), device_of(e)) for e in self._picked)
+        if kinds == self._used_kinds and self.used.count() == len(kinds):
             return
         self._used_kinds = kinds
         self.used.clear()
-        for kind in kinds:
-            item = QListWidgetItem(SPECS[kind].title)
-            item.setData(_WHAT, kind)
+        for entry in self._picked:
+            device = device_of(entry)
+            item = QListWidgetItem(user_devices.definition(device)["name"] if device else SPECS[entry].title)
+            item.setData(_WHAT, entry)
             self.used.addItem(item)
-        shown = self.mode == "device" and bool(kinds)
+        shown = self.mode == "device" and bool(kinds) and not self.drawing_panel_shown()
         self.used.setVisible(shown)
         self.used_label.setVisible(shown)
 
@@ -243,7 +315,7 @@ class PaletteDock(QDockWidget):
             item = self.list.item(i)
             if not item.isHidden() and item not in self.headings:
                 self.list.setCurrentItem(item)
-                self.kind_selected.emit(item.data(_WHAT))
+                self._emit(item.data(_WHAT))
                 break
 
     def clear_selection(self) -> None:
@@ -290,7 +362,8 @@ class PropertyDialog(QDialog):
         super().__init__(parent)
         self.circuit, self.ref = circuit, ref
         comp = circuit.components[ref]
-        self.setWindowTitle(f"{ref} - {SPECS[comp.kind].title}")
+        title = user_devices.definition(comp.device)["name"] if comp.device else SPECS[comp.kind].title
+        self.setWindowTitle(f"{ref} - {title}")
         form = QFormLayout(self)
         self._getters: dict[str, tuple[ParamSpec, object]] = {}
         for spec in SPECS[comp.kind].params:

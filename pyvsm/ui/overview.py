@@ -10,10 +10,10 @@ from .themes import active_theme, theme_color
 _pictures: dict[tuple, QPixmap] = {}
 
 
-def paint_symbol(painter: QPainter, kind, area: QRectF, rotation: int = 0) -> None:
+def paint_symbol(painter: QPainter, kind, area: QRectF, rotation: int = 0, device: str = "") -> None:
     """Draw a new part of `kind` as large as fits into `area`, without its reference and value."""
     from .graphics_items import ComponentItem
-    item = ComponentItem(create_component(kind, "X1", (0, 0), rotation), None)
+    item = ComponentItem(create_component(kind, "X1", (0, 0), rotation, device=device), None)
     picture = QPicture()                    # it knows how far the strokes reach
     recorder = QPainter(picture)
     recorder.setRenderHint(QPainter.Antialiasing)
@@ -31,15 +31,15 @@ def paint_symbol(painter: QPainter, kind, area: QRectF, rotation: int = 0) -> No
     painter.restore()
 
 
-def symbol_pixmap(kind, width: int, height: int, ratio: float = 2.0) -> QPixmap:
-    key = (kind, width, height, active_theme().name)
+def symbol_pixmap(kind, width: int, height: int, ratio: float = 2.0, device: str = "") -> QPixmap:
+    key = (kind, width, height, active_theme().name, device)
     pix = _pictures.get(key)
     if pix is None:
         pix = QPixmap(round(width * ratio), round(height * ratio))
         pix.setDevicePixelRatio(ratio)
         pix.fill(Qt.transparent)
         painter = QPainter(pix)
-        paint_symbol(painter, kind, QRectF(1, 1, width - 2, height - 2))
+        paint_symbol(painter, kind, QRectF(1, 1, width - 2, height - 2), device=device)
         painter.end()
         _pictures[key] = pix
     return pix
@@ -65,9 +65,10 @@ class Overview(QWidget):
         self._sheet = None
         self.update()
 
-    def show_part(self, kind) -> None:
-        if kind != self._part:
-            self._part = kind
+    def show_part(self, kind, device: str = "") -> None:
+        part = None if kind is None else (kind, device)
+        if part != self._part:
+            self._part = part
             self.update()
 
     def _picture(self, scene, content: QRectF, scale: float) -> QPixmap:
@@ -97,7 +98,8 @@ class Overview(QWidget):
         painter.fillRect(self.rect(), scene.backgroundBrush().color())
         if self._part is not None:
             self._target = QRectF()
-            paint_symbol(painter, self._part, QRectF(self.rect()).adjusted(14, 14, -14, -14), scene.place_rotation)
+            kind, device = self._part
+            paint_symbol(painter, kind, QRectF(self.rect()).adjusted(14, 14, -14, -14), scene.place_rotation, device)
         else:
             self._paint_sheet(painter, scene)
         painter.setPen(QPen(theme_color("border"), 1))

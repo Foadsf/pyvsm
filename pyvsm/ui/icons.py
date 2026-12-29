@@ -64,6 +64,16 @@ _SHAPES: dict[str, str] = {
     "generator": '<circle cx="12" cy="12" r="8.4"/><path d="M7 12c1.2-5 3.8-5 5 0s3.8 5 5 0" stroke="{a}"/>',
     "probe": '<path d="M4 20l6-6"/><path d="M9 11l4 4 6.5-6.5-4-4z"/><path d="M3 21l2.4-.8-1.6-1.6z" fill="{a}" stroke="{a}"/>',
     "instrument": '<rect x="3" y="4.5" width="18" height="15" rx="1.8"/><path d="M5.5 11.5h2V8.5h2.6v6h2.6v-3h1.4" stroke="{a}"/><path d="M17.6 8.5v.3M17.6 12v.3M17.6 15.5v.3" stroke-width="2.4"/>',
+    # 2D graphics and printing
+    "line": '<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.6" fill="{a}" stroke="{a}"/><circle cx="19" cy="5" r="1.6" fill="{a}" stroke="{a}"/>',
+    "box": '<rect x="4" y="6" width="16" height="12"/>',
+    "circle": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1" fill="{a}" stroke="{a}"/>',
+    "arc": '<path d="M4 17a9 9 0 0 1 16 0"/><circle cx="4" cy="17" r="1.6" fill="{a}" stroke="{a}"/><circle cx="20" cy="17" r="1.6" fill="{a}" stroke="{a}"/>',
+    "path": '<path d="M4 19L6 7l8-3c6 2 8 9 5 14z"/><circle cx="6" cy="7" r="1.5" fill="{a}" stroke="{a}"/>',
+    "text2d": '<path d="M5 7V5h14v2M12 5v14M9 19h6"/><path d="M4 21.5h16" stroke="{a}"/>',
+    "image": '<rect x="3.5" y="5" width="17" height="14" rx="1"/><path d="M4 17l5-5 4 4 3-3 4 4" stroke="{a}"/><circle cx="16" cy="9" r="1.4"/>',
+    "pin": '<path d="M3 12h12" stroke="{a}" stroke-width="2"/><rect x="1.8" y="10.5" width="3" height="3" fill="{a}" stroke="{a}"/><path d="M15 4v16h6"/>',
+    "print": '<path d="M7 8V4h10v4"/><path d="M7 17H4V8h16v9h-3"/><rect x="7" y="14" width="10" height="6" stroke="{a}"/>',
 }
 _FIXED = {False: {"g": "#238a45", "r": "#c43d35", "y": "#c78a12"}, True: {"g": "#4cc38a", "r": "#f0736a", "y": "#e9b949"}}
 

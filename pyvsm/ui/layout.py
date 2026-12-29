@@ -140,6 +140,7 @@ class LayoutMixin:
         self._build_modes()
         self._build_menus()
         self._build_tool_bars()
+        self._build_drawing()
 
     # ----------------------------------------------------------------- modes
     def _build_modes(self) -> None:
@@ -467,6 +468,7 @@ class LayoutMixin:
         saved = str(QSettings("PyVSM", "PyVSMWorkbench").value("theme", ""))
         self._keep_preferences = True
         self._load_recent_projects()
+        self.restore_shortcuts()
         name = OLD_NAMES.get(saved, saved)
         if name in THEMES and name != self.current_theme:
             self.set_theme(name)
