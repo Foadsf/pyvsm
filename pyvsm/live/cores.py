@@ -242,8 +242,16 @@ class _CycleCore(LiveCore):
         self.deliver(pin, value)
 
     def deliver(self, pin: str, value: int) -> None:
-        """A byte has arrived at a receiver pin."""
-        self.send_uart(bytes([value]))
+        """A byte of a peripheral part has arrived at a receiver pin."""
+        self.send_uart([value])
+
+    def receiver_bits(self, pin: str) -> int:
+        """Bits between start and stop that this receiver is set to, its parity bit included."""
+        return 8
+
+    def arrived(self, pin: str, value: int) -> None:
+        """The receiver pin has just seen a whole frame with these bits: unlike a byte of `deliver`, it takes no more time."""
+        self.deliver(pin, value)
 
     baud_note = ""
 
@@ -332,8 +340,17 @@ class Mcs51Live(_CycleCore):
         self.cpu._irq_check = True
 
     def receiver_baud(self, pin):
-        bit = self.cpu._bit_cycles(0x20) if pin == "P3_0" and self.cpu.sfr[0x98 - 0x80] & 0x10 else 0
+        control = self.cpu.sfr[0x98 - 0x80]                 # SCON; mode 0 is synchronous
+        bit = self.cpu._bit_cycles(0x20) if pin == "P3_0" and control & 0x10 and control >> 6 else 0
         return self.cycle_hz / bit if bit else 0.0
+
+    def receiver_bits(self, pin):
+        return self.cpu._frame_bits() - 2
+
+    def arrived(self, pin, value):
+        cpu = self.cpu
+        cpu.send_uart([value & 0xFF], value >> 8 & 1)
+        cpu._rx_due = min(cpu._rx_due, cpu.cycles)
 
     def messages(self):
         return [*self.cpu.notes.values(), *([self.baud_note] if self.baud_note else [])]
@@ -406,6 +423,14 @@ class CortexLive(_CycleCore):
             return 0.0
         return self.cycle_hz / self.cpu._bit_cycles(usart)
 
+    def receiver_bits(self, pin):
+        return self.cpu.usarts[self._tx_unit].data_bits()
+
+    def arrived(self, pin, value):
+        usart = self.cpu.usarts[self._tx_unit]
+        self.cpu.send_uart([value | usart.parity_error(value) << 9], self._tx_unit)
+        usart.rx_due = min(usart.rx_due, self.cpu.cycles)
+
     def send_uart(self, data):
         self.cpu.send_uart(data, self._tx_unit)
 
@@ -461,6 +486,16 @@ class Msp430Live(_CycleCore):
     def receiver_baud(self, pin):
         mem = self.cpu.mem                                  # UCA0CTL1 (reset), UCA0CTL0 (synchronous)
         return 0.0 if pin != "RXD" or mem[0x61] & 1 or mem[0x60] & 1 else self.cycle_hz / self.cpu._bit_cycles()
+
+    def receiver_bits(self, pin):
+        data, parity, _ = self.cpu.uart_format()
+        return data + (parity is not None)
+
+    def arrived(self, pin, value):
+        data, parity, _ = self.cpu.uart_format()
+        wrong = parity is not None and value.bit_count() & 1 != parity
+        self.cpu.send_uart([value & (1 << data) - 1 | wrong << 9])
+        self.cpu._rx_due = min(self.cpu._rx_due, self.cpu.cycles)
 
     def memory(self):
         return bytes(self.cpu.mem[0x200:0x400])
@@ -525,7 +560,20 @@ class AvrLive(_CycleCore):
         return 0.0
 
     def deliver(self, pin, value):
-        self.cpu.send_uart(bytes([value]), [receiver for _, receiver, _ in self.cpu.chip.usarts].index(pin))
+        self.cpu.send_uart([value], [receiver for _, receiver, _ in self.cpu.chip.usarts].index(pin))
+
+    def receiver_bits(self, pin):
+        base = next(base for base, receiver, _ in self.cpu.chip.usarts if receiver == pin)
+        return self.cpu._data_bits(base) + (self.cpu.mem[base + 2] >> 5 & 1)
+
+    def arrived(self, pin, value):
+        cpu = self.cpu
+        n, base = next((n, base) for n, (base, receiver, _) in enumerate(cpu.chip.usarts) if receiver == pin)
+        data, control = cpu._data_bits(base), cpu.mem[base + 2]
+        wrong = control & 0x20 and value.bit_count() & 1 != control >> 4 & 1
+        cpu.send_uart([value & (1 << data) - 1 | bool(wrong) << 9], n)
+        if not cpu.mem[base] & 0x80:                        # else it waits until the program has read the last one
+            cpu._rx_at[n] = cpu.cycles
 
     def set_inputs(self, volts, vdd):
         """Schmitt trigger inputs: a level counts as changed beyond 40 % or 60 % of the supply."""

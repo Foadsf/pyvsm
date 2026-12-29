@@ -230,7 +230,7 @@ class _Usart:
 
     def reset(self) -> None:
         self.cr1 = self.cr2 = self.cr3 = self.brr = 0
-        self.txe, self.tc, self.rxne, self.dr = True, True, False, 0
+        self.txe, self.tc, self.rxne, self.wrong, self.dr = True, True, False, False, 0
         self.shift_end = _NEVER
         self.holding: int | None = None
         self.level = 1
@@ -239,10 +239,17 @@ class _Usart:
         self.rx_due = _NEVER
 
     def status(self) -> int:
-        return self.txe << 7 | self.tc << 6 | self.rxne << 5
+        return self.txe << 7 | self.tc << 6 | self.rxne << 5 | self.wrong
 
     def frame_bits(self) -> int:
-        return 10 + (self.cr1 >> 12 & 1)
+        return 2 + self.data_bits() + (self.cr2 >> 13 & 1)
+
+    def data_bits(self) -> int:
+        """Between start and stop; with PCE the last one is the parity."""
+        return 8 + (self.cr1 >> 12 & 1)
+
+    def parity_error(self, value: int) -> bool:
+        return bool(self.cr1 & 0x400) and value.bit_count() & 1 != self.cr1 >> 9 & 1
 
 
 class CortexMCore(Translator):
@@ -477,7 +484,7 @@ class CortexMCore(Translator):
         if isinstance(obj, _Usart):
             self._run_usart(name, obj)
             if off == 0x04 and not peek:
-                obj.rxne = False
+                obj.rxne = obj.wrong = False
                 self._dirty = True
             return {0x00: obj.status(), 0x04: obj.dr, 0x08: obj.brr, 0x0C: obj.cr1, 0x10: obj.cr2,
                     0x14: obj.cr3}.get(off, 0)
@@ -546,7 +553,7 @@ class CortexMCore(Translator):
         elif isinstance(obj, _Usart):
             self._run_usart(name, obj)
             if off == 0x04:
-                self._usart_send(obj, value & 0xFF)
+                self._usart_send(obj, value & 0x1FF)
             elif off == 0x00:
                 obj.tc, obj.rxne = obj.tc and bool(value & 0x40), obj.rxne and bool(value & 0x20)
             elif off in (0x08, 0x0C, 0x10, 0x14):
@@ -593,16 +600,19 @@ class CortexMCore(Translator):
             u.rx_due = self.cycles + u.frame_bits() * self._bit_cycles(u)
 
     def _usart_start(self, u: _Usart, value: int, at: int) -> None:
-        bit = self._bit_cycles(u)
-        for i, level in enumerate((0, *(value >> k & 1 for k in range(8)), 1)):
+        bit, count, parity = self._bit_cycles(u), u.data_bits(), u.cr1 >> 10 & 1
+        value &= (1 << count - parity) - 1
+        self.uart_tx.append(value & 0xFF)
+        if parity:
+            value |= (value.bit_count() + (u.cr1 >> 9 & 1) & 1) << count - 1
+        for i, level in enumerate((0, *(value >> k & 1 for k in range(count)), 1)):
             u.edges.append((at + i * bit, level))
         u.shift_end = at + u.frame_bits() * bit
-        self.uart_tx.append(value)
 
     def _usart_send(self, u: _Usart, value: int) -> None:
         u.tc = False
         if not u.cr1 & 0x2008 == 0x2008:
-            self.uart_tx.append(value)              # transmitter not enabled: visible, but no waveform
+            self.uart_tx.append(value & 0xFF)       # transmitter not enabled: visible, but no waveform
             u.tc = True
             return
         if u.shift_end == _NEVER:
@@ -628,7 +638,8 @@ class CortexMCore(Translator):
         if u.rx_due <= now:
             u.rx_due = _NEVER
             if u.rx and not u.rxne:
-                u.dr, u.rxne = u.rx.popleft(), True
+                value = u.rx.popleft()
+                u.dr, u.wrong, u.rxne = value & 0x1FF, bool(value >> 9), True
                 self._dirty = True
             if u.rx:
                 u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and not u.holding else 64)

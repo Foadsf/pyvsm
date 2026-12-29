@@ -751,7 +751,7 @@ class AvrCore:
         self.sent[n].append(value & 0xFF)
 
     def send_uart(self, data: bytes, n: int = 0) -> int:
-        """Bytes from outside for the receiver of a USART."""
+        """Bytes from outside for the receiver of a USART. Bit 8 is the ninth data bit, bit 9 a wrong parity."""
         if not self.arriving[n]:
             self._rx_from[n] = max(self._rx_from[n], self.cycles)
         self.arriving[n].extend(data)
@@ -1053,8 +1053,10 @@ class AvrCore:
                 else:
                     m[base] |= 0x40
             if self._rx_at[n] <= now:
-                m[base + UDR], self._rx_from[n], self._rx_at[n] = self.arriving[n].popleft(), self._rx_at[n], NEVER
-                m[base] |= 0x80
+                value, self._rx_from[n], self._rx_at[n] = self.arriving[n].popleft(), self._rx_at[n], NEVER
+                m[base + UDR] = value & 0xFF
+                m[base] = m[base] & ~4 | 0x80 | (value >> 9 & 1) << 2
+                m[base + UCSRB] = m[base + UCSRB] & ~2 | (value >> 8 & 1) << 1
                 self.effects += 1
         if self._ee_done <= now:
             self._ee_done = NEVER

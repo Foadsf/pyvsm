@@ -5,7 +5,7 @@ symbol with that circuit name is one instance of it. For simulation each instanc
 
 * its parts get the names of the sheet symbols on the way as a suffix (R1 in AMP of STAGE1 is R1_STAGE1_AMP);
 * its net labels and probes are local to the instance (`STAGE1/OUT`), but ground symbols, power rails and labels
-  that carry the name of a power rail are global;
+  that carry the name of a power rail are global, unless a port of the circuit has that name;
 * a net label with the name of a port connects to the wire at that port of the sheet symbol; a port with a bus name
   connects member by member to the bus that ends at it.
 """
@@ -166,7 +166,11 @@ def reaches(sheets, start: str, target: str) -> bool:
 def _global_names(sheets) -> set[str]:
     rails = {str(c.get("params", {}).get("rail", "")).strip() for _n, data in sheets for c in data.get("components", [])
              if c.get("kind") == K.POWER_RAIL.value}
-    return rails | {"GND", "gnd", "0"}
+    return rails
+
+
+def _is_global(name: str, global_names: set[str]) -> bool:
+    return name in global_names or name.upper() in ("GND", "0")
 
 
 def scoped(label: str, scope: str, global_names: set[str]) -> str:
@@ -174,9 +178,9 @@ def scoped(label: str, scope: str, global_names: set[str]) -> str:
     if not scope:
         return label
     if not is_bus_label(label):
-        return label if label.strip() in global_names else scope + label.strip()
+        return label if _is_global(label.strip(), global_names) else scope + label.strip()
     try:
-        return ",".join(name if name in global_names else scope + name for name in members(label))
+        return ",".join(name if _is_global(name, global_names) else scope + name for name in members(label))
     except ValueError:
         return scope + label             # the bus check reports it
 
@@ -189,14 +193,14 @@ def expand(sheets):
     for index, (name, data) in enumerate(sheets):
         if is_child(data):
             children.setdefault(name, (index, data))
-    global_names = _global_names(sheets)
+    rails = _global_names(sheets)
     flat: list = []
     places: dict = {}
     problems: list = []
     reached: set[str] = set()
     count = 0
 
-    def visit(index, name, data, path, chain):
+    def visit(index, name, data, path, chain, global_names):
         nonlocal count
         suffix = "".join("_" + part for part in path)
         scope = "".join(part + "/" for part in path)
@@ -236,18 +240,27 @@ def expand(sheets):
             else:
                 reached.add(circuit)
                 symbol = ComponentInstance.from_dict(c)
+                # A port is a name of its own, also where another sheet has a rail of that name. A rail on the
+                # child sheet itself wins, because it stands on the same wires.
+                ports = {name for pin in symbol.world_pins() for name in _members(pin)}
+                own_rails = _global_names([("", child[1])])
+                inner = rails - (ports - own_rails)
+                if shared := sorted(ports & own_rails):
+                    problems.append(["warning", "ERC_PORT_IS_RAIL",
+                                     f"{ref}{suffix}: circuit {circuit} has a port and a power terminal named {', '.join(shared)}; "
+                                     "the port is joined to that supply of the whole project.", [ref + suffix]])
                 labels = {str(x.get("params", {}).get("label", "")).strip() for x in child[1].get("components", [])
                           if x.get("kind") == K.NET_LABEL.value}
                 for pin, (x, y) in symbol.world_pins().items():
-                    out["tags"].append([x, y, scoped(pin, scope + ref + "/", global_names)])
+                    out["tags"].append([x, y, scoped(pin, scope + ref + "/", inner)])
                     if pin not in labels and not (is_bus_label(pin) and set(_members(pin)) <= labels):
                         problems.append(["warning", "ERC_PORT_NO_TERMINAL",
                                          f"{ref}{suffix}: circuit {circuit} has no terminal named {pin}.", [ref + suffix]])
-                visit(child[0], circuit, child[1], (*path, ref), (*chain, circuit))
+                visit(child[0], circuit, child[1], (*path, ref), (*chain, circuit), inner)
 
     for index, (name, data) in enumerate(sheets):
         if not is_child(data):
-            visit(index, name, data, (), ())
+            visit(index, name, data, (), (), rails)
     for name, (_index, data) in children.items():
         if name not in reached and data.get("components"):
             problems.append(["warning", "ERC_UNUSED_CIRCUIT", f"No sheet symbol uses circuit {name}; its parts are not simulated.", []])

@@ -187,3 +187,132 @@ def test_a_mega_talks_to_an_atmega1284p(tmp_path, fast):
             s.advance(1e-3)
             assert bytes(s.cores[other].uart_out) == wanted
             assert s.cores[other].label == "built-in ATmega1284P"
+
+
+# ------------------------------------------------------------------ serial formats between controllers
+def _start_stm32(cpu, control):
+    cpu.usarts["USART1"].cr1, cpu.usarts["USART1"].brr = 0x200C | control, 1667
+
+
+def _send_stm32(cpu, value):
+    cpu._usart_send(cpu.usarts["USART1"], value)
+    cpu._dirty = True
+
+
+def _take_stm32(cpu):
+    unit = cpu.usarts["USART1"]
+    return unit.rxne, unit.dr, unit.wrong
+
+
+def _start_msp430(cpu, control):
+    cpu.mem[0x60:0x64] = bytes([control, 0x80, 104, 0])
+
+
+def _send_msp430(cpu, value):
+    cpu._send(value)
+    cpu._dirty = True
+
+
+def _take_msp430(cpu):
+    return bool(cpu.mem[3] & 1), cpu.mem[0x66], bool(cpu.mem[0x65] & 0x10)
+
+
+def _start_8051(cpu, control):
+    for address, value in ((0x89, 0x20), (0x8D, 0xFD), (0x88, 0x40), (0x98, control)):
+        cpu.write_direct(address, value)
+
+
+def _send_8051(cpu, value):
+    cpu.write_direct(0x98, cpu.read_direct(0x98) & ~8 | (value >> 8) << 3)
+    cpu.write_direct(0x99, value & 0xFF)
+
+
+def _take_8051(cpu):
+    control = cpu.read_direct(0x98)
+    return bool(control & 1), cpu.read_direct(0x99) | (control >> 2 & 1) << 8, False
+
+
+STM32 = K.STM32F407, {"VDD": "VCC", "VSS": "GND", "TX": "A", "RX": "B"}, _start_stm32, _send_stm32, _take_stm32
+MSP430 = K.MSP430G2553, {"VCC": "VCC", "GND": "GND", "TXD": "A", "RXD": "B"}, _start_msp430, _send_msp430, _take_msp430
+MCS51 = K.AT89S52, {"VCC": "VCC", "GND": "GND", "P3_1": "A", "P3_0": "B"}, _start_8051, _send_8051, _take_8051
+
+
+@live
+@pytest.mark.parametrize("other, control, ucsrc, nine, given, taken", [
+    (STM32, 0x0000, 0x06, 0, 0x41, 0x41),           # 8N1
+    (STM32, 0x1400, 0x26, 0, 0x41, 0x41),           # 8E1, the parity bit of 0x41 is 0
+    (STM32, 0x1400, 0x26, 0, 0x43, 0x143),          # and of 0x43 it is 1, which the STM32 shows as bit 8
+    (STM32, 0x0600, 0x34, 0, 0x43, 0x43),           # 7O1
+    (STM32, 0x1000, 0x06, 1, 0x155, 0x155),         # 9N1
+    (STM32, 0x1000, 0x06, 1, 0x055, 0x055),
+    (MSP430, 0xD0, 0x24, 0, 0x41, 0x41),            # 7E1
+    (MSP430, 0x88, 0x3E, 0, 0x80, 0x80),            # 8O2
+    (MCS51, 0x50, 0x06, 0, 0x5A, 0x15A),            # mode 1: RB8 is the stop bit
+    (MCS51, 0xD0, 0x06, 1, 0x05A, 0x05A),           # mode 3
+    (MCS51, 0xD0, 0x06, 1, 0x15A, 0x15A)])
+def test_controllers_understand_each_other_in_every_format(tmp_path, other, control, ucsrc, nine, given, taken):
+    kind, pins, start, send, take = other
+    receive = [item for at in (0x200,) for item in (
+        "wait:", ("LDS", 16, 0xC0), ("SBRS", 16, 7), ("RJMP", "wait"), ("STS", at, 16), ("LDS", 16, 0xC1), ("STS", at + 1, 16),
+        ("LDS", 16, 0xC6), ("STS", at + 2, 16))]
+    program = assemble(("RJMP", MAIN), MAIN, *store((0xC4, 103), (0xC2, ucsrc), (0xC1, 0x18 | nine << 2 | given >> 8), (0xC6, given & 0xFF)),
+                       *receive, "end:", ("RJMP", "end"))
+    (tmp_path / "a.hex").write_text(intel_hex(program))
+    b = Bench()
+    b.supply(3.3)
+    avr = b.part(K.ATMEGA1284P, {"VCC": "VCC", "GND": "GND", "PD0": "A", "PD1": "B"}, firmware=str(tmp_path / "a.hex"))
+    ref = b.part(kind, pins, **({"clock_hz": "11.0592e6"} if kind == K.AT89S52 else {}))
+    with b.session() as s:
+        cpu = s.cores[ref].cpu
+        start(cpu, control)
+        s.advance(1.6e-3)
+        assert take(cpu) == (True, taken, False), s.cores[ref].messages()
+        send(cpu, given)
+        s.advance(3.2e-3)
+        flags, more, data = s.cores[avr].cpu.mem[0x200:0x203]
+        assert flags & 0x9C == 0x80 and data | (more >> 1 & 1) << 8 == given
+
+
+@live
+def test_a_wrong_parity_is_flagged_and_a_wrong_format_gets_a_message(tmp_path):
+    program = assemble(("RJMP", MAIN), MAIN, *store((0xC4, 103), (0xC2, 0x26), (0xC1, 8)), ("LDI", 17, 0x41),
+                       "loop:", ("LDS", 16, 0xC0), ("SBRS", 16, 5), ("RJMP", "loop"), ("STS", 0xC6, 17), ("RJMP", "loop"))
+    (tmp_path / "a.hex").write_text(intel_hex(program))
+    b = Bench()
+    b.supply(3.3)
+    b.part(K.ATMEGA1284P, {"VCC": "VCC", "GND": "GND", "PD1": "B"}, firmware=str(tmp_path / "a.hex"))
+    odd, plain = (b.part(STM32[0], {"VDD": "VCC", "VSS": "GND", "RX": "B"}) for _ in range(2))
+    with b.session() as s:
+        _start_stm32(s.cores[odd].cpu, 0x1600)
+        _start_stm32(s.cores[plain].cpu, 0)
+        s.advance(12e-3)
+        assert _take_stm32(s.cores[odd].cpu)[2]
+        assert any("without a stop bit" in text for text in s.cores[plain].messages())
+
+
+@live
+@pytest.mark.parametrize("fast", [True, False])
+def test_a_listening_part_on_the_line_does_not_cut_two_controllers_off(tmp_path, fast):
+    program = assemble(("RJMP", MAIN), MAIN, *store((0xC4, 103), (0xC2, 6), (0xC1, 8), (0xC6, 0x4B)), "end:", ("RJMP", "end"))
+    (tmp_path / "a.hex").write_text(intel_hex(program))
+    b = Bench()
+    b.supply(3.3)
+    b.part(K.ATMEGA1284P, {"VCC": "VCC", "GND": "GND", "PD1": "B"}, firmware=str(tmp_path / "a.hex"))
+    other = b.part(STM32[0], {"VDD": "VCC", "VSS": "GND", "RX": "B"})
+    b.part(K.DMX512, {"VCC": "VCC", "GND": "GND", "RXD": "B"})
+    with b.session(only_connected=fast) as s:
+        assert "RX" in s.cores[other].port.linked           # the case in question
+        _start_stm32(s.cores[other].cpu, 0)
+        s.advance(1.6e-3)
+        assert _take_stm32(s.cores[other].cpu) == (True, 0x4B, False)
+
+
+def test_a_frame_does_not_overwrite_a_byte_that_was_not_read(tmp_path):
+    (tmp_path / "a.hex").write_text(intel_hex(assemble(("RJMP", MAIN), MAIN, *store((0xC4, 103), (0xC2, 6), (0xC1, 0x10)), "end:", ("RJMP", "end"))))
+    comp = create_component(K.ATMEGA1284P, "U1", (0, 0), params={"firmware": "a.hex"})
+    core = make_core(comp, tmp_path)
+    core.cpu.run_until(100)
+    for value in (0x31, 0x32):
+        core.arrived("PD0", value)
+        core.cpu.run_until(core.cpu.cycles + 100)
+    assert core.cpu.mem[0xC6] == 0x31 and list(core.cpu.arriving[0]) == [0x32]

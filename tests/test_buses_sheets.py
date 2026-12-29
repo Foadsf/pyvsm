@@ -656,3 +656,78 @@ def test_block_commands_take_buses_along_and_leave_sheet_symbols_upright(win):
     assert c.components["S1"].rotation_deg == 0
     transform(c, ["S1"], "move", (5, 5))
     assert c.components["S1"].grid_pos == (205, 5)
+
+
+# ------------------------------------------------------------------ names of ports, rails and circuits
+def powered_child(rail: bool) -> CircuitGraph:
+    """A load from the port VCC to ground, optionally with a power terminal VCC on the same sheet."""
+    child = CircuitGraph()
+    child.child = True
+    child.add_component(K.RESISTOR, (6, 0), ref="R1")
+    label(child, (4, 0), "VCC")
+    child.add_component(K.GND, (8, 0), ref="GND1")
+    if rail:
+        child.add_component(K.POWER_RAIL, (4, 0), params={"rail": "VCC", "drive_dc": False}, ref="PWR1")
+    return child
+
+
+def switched_supply(rail=False):
+    """The port VCC of a child is fed with 3 V while the project has a rail VCC of 5 V."""
+    root = CircuitGraph()
+    root.add_component(K.V_SOURCE, (0, 4), params={"dc": "3"}, ref="V1")
+    root.add_component(K.GND, (0, 6), ref="GND2")
+    symbol(root, (6, 0), "LOAD", "VCC:in:L:2", ref="S1")
+    root.add_wire_path([(0, 2), (6, 2)])
+    label(root, (2, 2), "SWITCHED")
+    root.add_component(K.POWER_RAIL, (40, 0), params={"rail": "VCC", "voltage": "5", "drive_dc": True}, ref="PWR9")
+    return flatten([("ROOT SHEET 1", root.to_dict()), ("LOAD", powered_child(rail).to_dict())])
+
+
+def test_a_port_with_the_name_of_a_rail_belongs_to_its_symbol():
+    nodes = NetlistCompiler().extract(switched_supply()).pin_to_node
+    assert nodes["R1_S1.A"] == nodes["V1.+"] != nodes["PWR9.P"]
+    assert "ERC_PORT_IS_RAIL" not in codes(switched_supply())
+    joined = NetlistCompiler().extract(switched_supply(rail=True)).pin_to_node     # a power terminal on the child itself
+    assert joined["R1_S1.A"] == joined["PWR9.P"] and "ERC_PORT_IS_RAIL" in codes(switched_supply(rail=True))
+
+
+@pytest.mark.parametrize("name", ["GND", "Gnd", "gnd", "0"])
+def test_ground_labels_are_ground_on_a_child_sheet_too(name):
+    child = divider_child()
+    child.components["R2"].params["value"] = "1k"
+    child.remove_component("GND1")
+    label(child, (16, 0), name)
+    flat = flatten([two_dividers()[0], ("DIV", child.to_dict())])
+    assert voltages(flat, "Y1", "Y2") == pytest.approx([5, 2], abs=1e-6)
+
+
+def test_undo_after_renaming_a_child_keeps_it_attached(win):
+    win._adopt(two_dividers(), "test")
+    win.circuit.add_component(K.RESISTOR, (60, 60))
+    win.switch_sheet(1) if hasattr(win, "switch_sheet") else win.sheet_tabs.setCurrentIndex(1)
+    win.rename_sheet(1, "FILTER")
+    win.sheet_tabs.setCurrentIndex(0)
+    for _ in range(2):
+        assert {hierarchy.circuit_of(c.params) for c in win.circuit.components.values() if c.kind == K.SHEET_SYMBOL} == {"FILTER"}
+        assert "R1_AMP1" in win.project_circuit().components
+        win.circuit.undo()
+    win.rename_sheet(1, "AMPLIFIER")                       # while the symbols are on the shown sheet
+    win.circuit.redo()
+    assert {hierarchy.circuit_of(c.params) for c in win.circuit.components.values() if c.kind == K.SHEET_SYMBOL} == {"AMPLIFIER"}
+
+
+@pytest.mark.parametrize("fill", [lambda c: c.add_drawings([{"type": "box", "pts": [[0, 0], [4, 4]]}]),
+                                  lambda c: c.add_bus_path([(0, 0), (0, 8)]), lambda c: c.add_note("text", (2, 2)), None])
+def test_a_sheet_is_not_removed_with_its_drawings_without_a_question(win, monkeypatch, fill):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.No)
+    sheet = CircuitGraph()
+    if fill:
+        fill(sheet)
+    win._adopt([("ROOT SHEET 1", CircuitGraph().to_dict()), ("NOTES", sheet.to_dict())], "test")
+    win.suppress_dialogs = False
+    try:
+        win.remove_sheet(1)
+    finally:
+        win.suppress_dialogs = True
+    assert (len(win._sheets), len(asked)) == ((2, 1) if fill else (1, 0))

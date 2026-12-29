@@ -75,7 +75,7 @@ Captures use simavr where it works, and otherwise this core; the result names th
 
 ### Controllers that talk to each other
 
-Join TX of one controller to RX of another. The receiver reads the simulated voltage of its net at its own baud rate, so a wrong rate, a missing ground or a level that is too low gives wrong characters, as on the bench. This works between all built-in cores, and any other part can send too.
+Join TX of one controller to RX of another. The receiver reads the simulated voltage of its net at its own baud rate, so a wrong rate, a missing ground or a level that is too low gives wrong characters, as on the bench. Seven to nine data bits and parity work; a wrong parity sets the error flag of the receiver, and frames without a stop bit give a message. This works between all built-in cores, and any other part can send too.
 
 ### The samples with firmware
 

@@ -318,9 +318,11 @@ class MCS51Core:
                     self.sfr[SFR_TCON - 0x80] |= 0x20 << 2 * n
         self._irq_check = True
 
-    def send_uart(self, data: bytes) -> int:
-        """Deliver bytes to the receiver, spaced by the configured frame time."""
-        self.uart_rx.extend(data)
+    def send_uart(self, data: bytes, ninth: int = 1) -> int:
+        """Deliver bytes to the receiver, spaced by the configured frame time.
+
+        Modes 2 and 3 take `ninth` as bit RB8; a sender of eight bits has its stop bit there."""
+        self.uart_rx.extend(value | ninth << 8 for value in data)
         if self._rx_due == _NEVER:
             self._schedule_rx()
         return len(data)
@@ -367,9 +369,12 @@ class MCS51Core:
         if self._rx_due <= self.cycles:
             scon = self.sfr[SFR_SCON - 0x80]
             if scon & 0x10 and not scon & 1 and self.uart_rx:
-                self._rx_sbuf = self.uart_rx.popleft()
-                self.sfr[SFR_SCON - 0x80] = scon | 1 | (4 if scon >> 6 == 1 else 0)
-                self._irq_check = True
+                value = self.uart_rx.popleft()
+                ninth = scon >> 6 == 1 or value >> 8 and scon >> 6
+                if ninth or not scon >> 7 or not scon & 0x20:      # SM2: only frames with the ninth bit count
+                    self._rx_sbuf = value & 0xFF
+                    self.sfr[SFR_SCON - 0x80] = scon & ~4 | 1 | (4 if ninth else 0)
+                    self._irq_check = True
                 self._schedule_rx()
             else:                   # receiver busy: the sender waits for RI, nothing is lost
                 self._rx_due = self.cycles + 16 if self.uart_rx else _NEVER

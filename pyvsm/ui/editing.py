@@ -237,12 +237,12 @@ class DrawingMixin:
     def store_device(self, made: dict, ask: bool = True) -> str | None:
         """Put a device or symbol into the library; placed parts of that name can take over the new version."""
         name = made["name"]
-        old = user_devices.library().get(name)
+        old = user_devices.in_library(name)
         new_code = set(user_devices.unsafe_lines(made)) - set(user_devices.unsafe_lines(old) if old else ())
         if new_code and not self._code_accepted(made, name):   # also text that was pasted or loaded in the maker
             return None
         if ask and old and not self._confirm(
-                "Replace device", f"Your library has a device called {name}. Replace it?", True):
+                "Replace device", f"Your library has a device called {old['name']}. Replace it?", True):
             return None
         try:
             key = user_devices.save_to_library(made)
@@ -403,13 +403,11 @@ class DrawingMixin:
                 self.scene._drawings[key].setSelected(True)
 
     def keep_project_devices(self) -> None:
-        known = user_devices.library()
         kept = 0
         for _title, data in self._project_sheets():
             for made in data.get("devices", {}).values():
-                if made["name"] not in known and self._code_accepted(made, made["name"]):
+                if not user_devices.in_library(made["name"]) and self._code_accepted(made, made["name"]):
                     user_devices.save_to_library(made)
-                    known[made["name"]] = made
                     kept += 1
         self.refresh_library()
         self._set_hint(f"{kept} device(s) of this project added to your library.")

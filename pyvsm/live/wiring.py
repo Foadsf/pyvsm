@@ -271,10 +271,20 @@ class Board:
         self._partners = {}
         out: set[str] = set()
         for net in self.nets:
-            net.unseen = net.pure and net.quiet and not net.nodes & nodes
+            net.unseen = net.pure and net.quiet and not net.nodes & nodes and not self._joins_controllers(net)
             if net.unseen:
                 out |= net.nodes
         return out
+
+    def _joins_controllers(self, net) -> bool:
+        """The receiver of one controller may listen to another one, which takes the waveform."""
+        refs = {unit.ref for unit, _, _ in net.pins if not unit.is_device}
+        return len(refs) > 1 and any(pin in unit.receivers for unit, pin, _ in net.pins if not unit.is_device)
+
+    def fed(self, ref: str, pin: str) -> bool:
+        """Whether a peripheral part sends to this receiver: it hands over whole bytes (`serial`)."""
+        net = self.net_of.get((ref, pin))
+        return net is not None and any(getattr(unit, "talks", "") == other for unit, other, _ in net.pins)
 
     def partners(self, unit, kind: type, *pins: str) -> list | None:
         """The devices of one kind behind these pins of a controller, if whole bytes can replace the edges.

@@ -458,8 +458,10 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         if len(self._sheets) < 2 or not 0 <= index < len(self._sheets) or self._removal_refused(index):
             return
         name = self._sheets[index][0]
-        if self._project_sheets()[index][1].get("components") and not self.suppress_dialogs and QMessageBox.question(
-                self, "Remove sheet", f"Remove {name} with all its parts? This cannot be undone.") != QMessageBox.Yes:
+        data = self._project_sheets()[index][1]
+        filled = any(data.get(key) for key in ("components", "wires", "buses", "drawings", "notes", "probes", "current_probes"))
+        if filled and not self.suppress_dialogs and QMessageBox.question(
+                self, "Remove sheet", f"Remove {name} with everything on it? This cannot be undone.") != QMessageBox.Yes:
             return
         self.stop()
         if index == self._active_sheet_idx:

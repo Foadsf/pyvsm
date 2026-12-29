@@ -346,13 +346,12 @@ class HierarchyMixin:
         for index, (title, data) in enumerate(self._project_sheets()):
             parts = [c for c in data["components"]
                      if c["kind"] == K.SHEET_SYMBOL.value and hierarchy.circuit_of(c["params"]) == old]
-            if index == self._active_sheet_idx:
-                for c in parts:
-                    self.circuit.set_param(c["ref"], "circuit", new)
-            elif parts:
+            if parts and index != self._active_sheet_idx:
                 for c in parts:
                     c["params"] = {**c["params"], "circuit": new}
                 self._sheets[index] = (title, data)
+        self.circuit.rename_circuit(old, new, [steps for index, pair in self._histories.items() if index != self._active_sheet_idx
+                                               for steps in pair])
         self._flat = (None, None)
 
     def _removal_refused(self, index: int) -> bool:

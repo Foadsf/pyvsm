@@ -215,6 +215,19 @@ class CircuitGraph:
         self._notify()
         return True
 
+    def rename_circuit(self, old: str, new: str, histories=()) -> None:
+        """Sheet symbols follow the new name of their circuit, now and in every undo step, since a sheet's name has none."""
+        def follow(comps: list[dict]) -> list[dict]:
+            return [{**c, "params": {**c["params"], "circuit": new}} if c["kind"] == ComponentKind.SHEET_SYMBOL.value
+                    and str(c["params"].get("circuit", "")).strip() == old else c for c in comps]
+        for steps in (self._undo, self._redo, *histories):
+            for _label, snap in steps:
+                snap["components"] = follow(snap["components"])
+        for comp in self.components.values():
+            if comp.kind == ComponentKind.SHEET_SYMBOL and str(comp.params.get("circuit", "")).strip() == old:
+                comp.params["circuit"] = new
+        self._notify()
+
     def clear_history(self) -> None:
         self._undo.clear()
         self._redo.clear()

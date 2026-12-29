@@ -385,6 +385,11 @@ def library() -> dict[str, dict]:
     return dict(sorted(found.items(), key=lambda item: item[0].lower()))
 
 
+def in_library(name: str) -> dict | None:
+    """The device that `save_to_library` would replace: case makes no difference, as in file names on Windows."""
+    return next((made for other, made in library().items() if other.lower() == name.lower()), None)
+
+
 def save_to_library(made: dict) -> str:
     """Store it under its name, replacing an earlier one of that name, and return its key."""
     made = clean_definition(made)
@@ -405,6 +410,6 @@ def remove_from_library(name: str) -> None:
 
 
 __all__ = ["FORMAT", "SUFFIX", "base_kinds", "box_symbol", "clean_definition", "data_dir", "decomposed",
-           "default_params", "definition", "from_subcircuit", "kind_of", "library", "library_dir",
+           "default_params", "definition", "from_subcircuit", "in_library", "kind_of", "library", "library_dir",
            "make_definition", "netlist_lines", "pin_keys", "pins_of", "read_file", "register", "remove_from_library",
            "save_to_library", "shapes_of", "subcircuits", "unsafe_lines", "write_file"]

@@ -507,3 +507,16 @@ def test_shortcuts_are_changed_checked_and_kept(win, library):
     again.restore_defaults()
     again.accept()
     assert win.act_rotate.shortcut().toString() == "R"
+
+
+def test_a_device_whose_name_differs_only_in_case_is_not_replaced_silently(win, monkeypatch):
+    mine = user_devices.from_subcircuit(SIXPIN)
+    user_devices.save_to_library({**mine, "name": "relay", "value": "mine"})
+    theirs = user_devices.register({**mine, "name": "Relay", "value": "theirs"})
+    win.circuit.add_component(K.SPICE_SUBCKT, (20, 10), params={"@device": theirs})
+    win.keep_project_devices()
+    assert {n: d["value"] for n, d in user_devices.library().items()} == {"relay": "mine"}
+    asked = []
+    monkeypatch.setattr(win, "_confirm", lambda title, text, default: asked.append(text) and False)
+    assert win.store_device({**mine, "name": "RELAY", "value": "new"}) is None
+    assert "relay" in asked[0] and list(user_devices.library()) == ["relay"]

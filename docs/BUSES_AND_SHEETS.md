@@ -33,7 +33,7 @@ A sheet symbol is a rectangle with ports that stands for a child sheet.
 Symbols with the same circuit name share one child sheet: a change in it changes all of them. Each symbol is its own instance in the simulation:
 
 - A part `R1` on the child sheet is `R1_AMP1` in the instance `AMP1`, and `R1_STAGE_AMP1` when `AMP1` sits on the child sheet of `STAGE`. These names appear in the netlist, the bill of materials, the messages and the MCP server.
-- Net labels and probes of a child sheet are local to the instance: the net `OUT` of `AMP1` is `AMP1/OUT`. Ground symbols, power terminals, and net labels that carry the name of a power terminal are global.
+- Net labels and probes of a child sheet are local to the instance: the net `OUT` of `AMP1` is `AMP1/OUT`. Ground symbols, power terminals, and net labels that carry the name of a power terminal are global. A port is an exception: a port `VCC` belongs to its symbol, whatever else is called `VCC` in the project, unless the child sheet has a power terminal of that name itself; the circuit check then points it out.
 - A bus port connects member by member to the bus that ends at it, so a port `D[0..3]` can be fed by a bus `A[0..3]`.
 
 The child sheet shows the voltages and probe readings of the instance you came from. Clicking its tab shows the instance seen last.

@@ -913,13 +913,13 @@ class LiveSession:
 
     def _listen(self) -> None:
         """Hardware receivers get the bytes that the waveform of their line carries: from another controller, through
-        an optocoupler, a transceiver ... Lines with a peripheral part work without this, by whole bytes."""
+        an optocoupler, a transceiver ... The bytes of a peripheral part arrive without this, see `Board.serial`."""
         for ref, core in self.cores.items():
             for pin in core.receivers:
                 baud = core.receiver_baud(pin)
                 node = self.ext.pin_to_node[f"{ref}.{pin}"]
                 raw = self._vectors.get(node, ("", ""))[0]
-                if not baud or not raw or pin in core.port.linked or pin in self._hidden.get(ref, ()):
+                if not baud or not raw or self.board.fed(ref, pin) or pin in self._hidden.get(ref, ()):
                     self._serial.pop((ref, pin), None)
                     continue
                 line = self._serial.get((ref, pin))
@@ -930,9 +930,16 @@ class LiveSession:
                     t, v = (np.array(np.ctypeslib.as_array(self._info(name).v_realdata, (self._length,))[begin:])
                             for name in (self._vectors["time"][0], raw))
                     high, low = (self._volts.get(self.ext.pin_to_node[f"{ref}.{name}"], 0.0) for name in core.supply)
-                    line.decoder.bit, line.decoder.threshold = 1 / baud, (high + low) / 2
-                    for value in line.decoder.feed(self._origin + t, v):
-                        core.deliver(pin, value)
+                    decoder = line.decoder
+                    decoder.bit, decoder.bits, decoder.threshold = 1 / baud, core.receiver_bits(pin), (high + low) / 2
+                    failed = decoder.framing_errors
+                    frames = decoder.frames(self._origin + t, v)
+                    for value in frames:
+                        core.arrived(pin, value)
+                    if decoder.framing_errors > max(failed, 2):     # one or two may come from switching on
+                        core.baud_note = f"{pin}: {decoder.framing_errors} serial frames without a stop bit; compare baud rate and format of both ends"
+                    elif frames:
+                        core.baud_note = ""
                 line.start, line.read = self._starts, self._length
         self._listened = self._starts, self._length
 

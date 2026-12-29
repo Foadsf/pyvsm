@@ -1399,7 +1399,7 @@ class LcdPart(Device):
 # ------------------------------------------------------------------------- serial lines
 class SerialPart(Device):
     """Sends bytes from its pin TXD, with 8 data bits and no parity."""
-    digital, outputs = "TXD", "TXD"
+    digital, outputs, talks = "TXD", "TXD", "TXD"
 
     def start(self, time):
         self._queue: deque[int] = deque()
