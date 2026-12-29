@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import logic_parts
-from .catalog import SPECS
+from .catalog import AVR_CHIPS, SPECS
+from .part_numbers import TABLES, figures, parts_of
 from .types import ComponentKind as K
 
 
@@ -36,9 +37,38 @@ _FAMILY_WORDS = {"74HC": "74xx hc cmos logic", "74HCT": "74xx hct cmos ttl level
 @lru_cache(maxsize=None)
 def part_entries() -> tuple[Entry, ...]:
     """One entry for every part number."""
-    return tuple(Entry(name, logic_parts.title(name), "Digital Logic", K.LOGIC_IC, {"device": name},
+    return (*_logic_entries(), *_analog_entries(), *_chip_entries())
+
+
+def _analog_entries():
+    for name in TABLES:
+        kind = K(name)
+        for part, row in parts_of(name).items():
+            colour = part.replace("_", " ")
+            label, text = (f"LED {colour}", row["text"]) if kind == K.LED else (part, row["text"])
+            yield Entry(label, text, SPECS[kind].category, kind, {"part": part}, _other_names(name, part), figures(name, part))
+
+
+def _other_names(kind: str, part: str) -> str:
+    """What else people type for a part."""
+    if kind == "REGULATOR" and part[0] in "78":
+        return f"LM{part} L{part} MC{part} 78xx 79xx"
+    if kind == "OPAMP":
+        return "op-amp opamp operational amplifier"
+    if kind == "DIAC" or kind == "SCR" or kind == "TRIAC":
+        return "thyristor"
+    return TABLES[kind][0][0][part]["type"] if "type" in TABLES[kind][0][0].get(part, {}) else ""
+
+
+def _chip_entries():
+    return (Entry(chip, "AVR microcontroller (built-in core)", "Microcontrollers", kind, {"chip": chip}, "avr atmega arduino")
+            for kind, chips in AVR_CHIPS.items() for chip in chips)
+
+
+def _logic_entries():
+    return (Entry(name, logic_parts.title(name), "Digital Logic", K.LOGIC_IC, {"device": name},
                        _FAMILY_WORDS[family] + " " + name.removeprefix(family))
-                 for name, (family, _key) in sorted(logic_parts.DEVICES.items()))
+            for name, (family, _key) in sorted(logic_parts.DEVICES.items()))
 
 
 @lru_cache(maxsize=None)

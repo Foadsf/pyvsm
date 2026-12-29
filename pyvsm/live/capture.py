@@ -9,12 +9,11 @@ import numpy as np
 
 from ..engine.base import SimulationError, SimulationResult
 from ..engine.capture import CaptureResult, TransientRunner
-from ..model import DEVICE_KINDS, MCU_KINDS, CircuitGraph, ComponentKind as K
+from ..model import BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, CircuitGraph, ComponentKind as K, chip_name
 from ..tempdirs import TemporaryDirectory
 from .client import LiveClient
 from .session import live_support
 
-BUILT_IN = (K.AT89C51, K.STM32F407, K.MSP430G2553, K.PYBOARD)
 MAX_SAMPLES = 1_000_000
 
 
@@ -88,10 +87,12 @@ def capture_runner(circuit: CircuitGraph):
     """The runner that simulates every controller of the circuit."""
     kinds = [c.kind for c in circuit.components.values()]
     firmware = [k for k in kinds if k in MCU_KINDS]
-    if any(k in BUILT_IN or k in DEVICE_KINDS for k in kinds) or len(firmware) > 1:
+    if any(k in BUILT_IN_MCUS or k in DEVICE_KINDS for k in kinds) or len(firmware) > 1:
         return LiveCaptureRunner()
     if firmware == [K.ATMEGA328P]:
         part = next(c for c in circuit.components.values() if c.kind == K.ATMEGA328P)
+        if chip_name(part) != "ATmega328P":
+            return LiveCaptureRunner()
         if part.params.get("core") != "simavr" and not simavr_works():
             return LiveCaptureRunner("simavr is not available")
     if firmware:

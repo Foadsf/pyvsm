@@ -5,6 +5,7 @@ import random
 
 from avr_asm import assemble
 
+from pyvsm.silicon.avr_chips import ATMEGA328P, Chip
 from pyvsm.silicon.avr_core import AvrCore
 
 _PAIRS = ("ADD", "ADC", "SUB", "SBC", "AND", "OR", "EOR", "MOV", "CP", "CPC", "MUL")
@@ -32,10 +33,11 @@ def _arithmetic(rng: random.Random, free: range = range(26)):
     return name, rng.randrange(16, top), rng.randrange(16, top)
 
 
-def _memory(rng: random.Random):
+def _memory(rng: random.Random, above: int = 0):
+    """`above`: distance of the SRAM from 0x100."""
     pointer, low = rng.choice((("X", 26), ("Y", 28), ("Z", 30)))
     yield "LDI", low, rng.randrange(256)
-    yield "LDI", low + 1, rng.randrange(2, 7)
+    yield "LDI", low + 1, rng.randrange(2, 7) + above // 256
     for _ in range(rng.randrange(1, 5)):
         r = rng.randrange(26)
         kind = rng.randrange(6)
@@ -45,7 +47,7 @@ def _memory(rng: random.Random):
             yield ("LDD", r, form, q) if kind < 3 else ("STD", form, q, r)
         else:
             yield ("LD", r, form) if kind < 3 else ("ST", form, r)
-    yield rng.choice((("LDS", rng.randrange(26), rng.randrange(0x100, 0x800)), ("STS", rng.randrange(0x100, 0x800), rng.randrange(26)),
+    yield rng.choice((("LDS", rng.randrange(26), rng.randrange(0x100, 0x800) + above), ("STS", rng.randrange(0x100, 0x800) + above, rng.randrange(26)),
                       ("IN", rng.randrange(26), 0x3E), ("OUT", 0x3E, rng.randrange(26)), ("IN", rng.randrange(26), 0x5F),
                       ("LPM Z+", rng.randrange(26)) if pointer == "Z" else ("NOP",)))
 
@@ -97,9 +99,9 @@ def _ends(loop: list) -> bool:
     return 2 * core.pc == len(code) - 2
 
 
-def random_program(seed: int, size: int = 90) -> bytes:
-    rng = random.Random(seed)
-    code: list = [("LDI", 16, 0xFF), ("OUT", 0x5D, 16), ("LDI", 16, 0x08), ("OUT", 0x5E, 16)]
+def random_program(seed: int, size: int = 90, chip: Chip = ATMEGA328P) -> bytes:
+    rng, above = random.Random(seed), chip.ram_start - 0x100
+    code: list = [("LDI", 16, 0xFF), ("OUT", 0x5D, 16), ("LDI", 16, 0x08 + above // 256), ("OUT", 0x5E, 16)]
     code += [("LDI", 16 + r % 8, rng.randrange(256)) if r % 2 else ("MOV", rng.randrange(16), 16 + r % 8) for r in range(24)]
     code.append("start:")
     for i in range(size):
@@ -107,10 +109,10 @@ def random_program(seed: int, size: int = 90) -> bytes:
         if kind < 9:
             code.append(_arithmetic(rng))
         elif kind < 11:
-            code += _memory(rng)
+            code += _memory(rng, above)
         elif kind == 11:
             skip = rng.choice(("SBRC", "SBRS", "CPSE"))
-            code += [(skip, rng.randrange(26), rng.randrange(26 if skip == "CPSE" else 8)), rng.choice((_arithmetic(rng), ("STS", 0x180, 3), ("LDS", 7, 0x181)))]
+            code += [(skip, rng.randrange(26), rng.randrange(26 if skip == "CPSE" else 8)), rng.choice((_arithmetic(rng), ("STS", 0x180 + above, 3), ("LDS", 7, 0x181 + above)))]
         elif kind == 12:
             code.append((rng.choice(_BRANCHES), f"ahead{i}"))
             code += [_arithmetic(rng) for _ in range(rng.randrange(1, 6))]

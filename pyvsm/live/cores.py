@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from ..model import ComponentKind as K, parse_spice_value
+from ..model import ComponentKind as K, chip_name, parse_spice_value
 from ..mcu.common import Drive, MCUError
 
 R_DRIVE, R_PULL, R_OFF = 100.0, 20e3, 1e9
@@ -70,6 +70,7 @@ def element_id(pin: str) -> str:
 class LiveCore:
     is_device = False       # as opposed to `devices.Device`
     supply = ("VCC", "GND")
+    receivers: tuple[str, ...] = ()         # the inputs of hardware UARTs
     digital_pins: tuple[str, ...] = ()      # those that take part in the digital nets
     vdd = vss = 0.0
     label = ""
@@ -234,6 +235,10 @@ class _CycleCore(LiveCore):
             self.baud_note = f"{pin} receives {baud:.0f} baud, but the UART is set to {mine:.0f}: the data is lost"
             return
         self.baud_note = ""
+        self.deliver(pin, value)
+
+    def deliver(self, pin: str, value: int) -> None:
+        """A byte has arrived at a receiver pin."""
         self.send_uart(bytes([value]))
 
     baud_note = ""
@@ -284,6 +289,7 @@ class _CycleCore(LiveCore):
 
 class Mcs51Live(_CycleCore):
     label = "built-in MCS-51"
+    receivers = ("P3_0",)
     event_list = "port_events"
 
     def __init__(self, comp, base_dir):
@@ -334,6 +340,7 @@ class Mcs51Live(_CycleCore):
 class CortexLive(_CycleCore):
     supply = ("VDD", "VSS")
     label = "built-in Cortex-M4F"
+    receivers = ("RX",)
     source_level = True
 
     def __init__(self, comp, base_dir):
@@ -400,6 +407,7 @@ class CortexLive(_CycleCore):
 
 class Msp430Live(_CycleCore):
     label = "built-in MSP430"
+    receivers = ("RXD",)
     source_level = True
 
     def __init__(self, comp, base_dir):
@@ -453,9 +461,10 @@ class Msp430Live(_CycleCore):
 
 
 class AvrLive(_CycleCore):
-    label = "built-in ATmega328P"
     # Flash, decoded and translated code stay; the timers hold the CPU and are saved on their own.
-    constant = _CycleCore.constant | {"_decoded", "_handlers", "_writers", "_heat", "blocks", "timers", "_timer_of_pin"}
+    constant = _CycleCore.constant | {"_decoded", "_handlers", "_writers", "_heat", "blocks", "timers", "_timer_of_pin", "_timer_at",
+                                      "_listeners", "chip", "names", "_place", "_pin_at", "_port_bit", "pin_registers", "flag_registers",
+                                      "volatile", "_requests", "_numbers", "_usarts", "_rx_pins", "_tx_pins"}
     _STATES = {2: HIGH, 1: PULL_UP, 0: FLOATING, -2: LOW}
 
     def state_of(self, code) -> PinState:
@@ -463,17 +472,19 @@ class AvrLive(_CycleCore):
         return self._STATES.get(code) or PinState(high=R_DRIVE / code, low=R_DRIVE / (1 - code))
 
     def __init__(self, comp, base_dir):
-        from ..silicon.avr_core import PIN_NAMES, AvrCore
+        from ..silicon.avr_core import AvrCore
         clock = parse_spice_value(comp.params["clock_hz"])
-        super().__init__(comp, base_dir, AvrCore(clock_hz=clock), clock)
+        super().__init__(comp, base_dir, AvrCore(clock, chip_name(comp)), clock)
+        self.label = f"built-in {self.cpu.chip.name}"
         firmware = self.firmware()
         if firmware is None:
             raise MCUError(f"{self.ref}: no firmware file is set (double-click the part to choose one)")
         if comp.params.get("pwm") == "average":
             self.cpu.average_above = 2000.0
         self.cpu.load_file(firmware)
-        self.names = PIN_NAMES
-        self.digital_pins = tuple(PIN_NAMES)
+        self.names = self.digital_pins = self.cpu.names
+        self.receivers = tuple(receiver for _, receiver, _ in self.cpu.chip.usarts)
+        self._places = {name: self.cpu.chip.place[k] for k, name in enumerate(self.names)}
         self.cpu.take_events()
 
     def link_up(self):
@@ -482,8 +493,7 @@ class AvrLive(_CycleCore):
         cpu.linked, cpu.prompt = (frozenset(names.index(pin) for pin in pins) for pins in (self.port.linked, self.port.prompt))
 
     def input_moved(self, pin, volts):
-        cpu, bit = self.cpu, int(pin[2])
-        base = {"B": 0x23, "C": 0x26, "D": 0x29}[pin[1]]
+        cpu, (base, bit) = self.cpu, self._places[pin]
         old = cpu.external[base]
         level = volts - self.vss > (0.4 if old >> bit & 1 else 0.6) * (self.vdd - self.vss)
         if level != old >> bit & 1:
@@ -493,23 +503,31 @@ class AvrLive(_CycleCore):
         self.cpu.state[1] = 1
 
     def receiver_baud(self, pin):
-        return self.cycle_hz / self.cpu._bit_cycles() if pin == "PD0" and self.cpu.mem[0xC1] & 0x10 else 0.0
+        for n, (base, receiver, _) in enumerate(self.cpu.chip.usarts):
+            if receiver == pin and self.cpu.mem[base + 1] & 0x10:
+                return self.cycle_hz / self.cpu._bit_cycles(n)
+        return 0.0
+
+    def deliver(self, pin, value):
+        self.cpu.send_uart(bytes([value]), [receiver for _, receiver, _ in self.cpu.chip.usarts].index(pin))
 
     def set_inputs(self, volts, vdd):
         """Schmitt trigger inputs: a level counts as changed beyond 40 % or 60 % of the supply."""
-        cpu = self.cpu
+        cpu, chip = self.cpu, self.cpu.chip
         if vdd > 6:
             raise MCUError(f"{self.ref}: the supply must be within 1.8..5.5 V, measured {vdd:.3g} V")
-        cpu.hold_reset(vdd < 1.8 or volts.get("PC6", vdd) < 0.2 * vdd)
-        cpu.set_analog([volts.get(f"PC{i}", 0.0) for i in range(6)], vdd)
+        cpu.hold_reset(vdd < 1.8 or volts.get(chip.reset or "RESET", vdd) < 0.2 * vdd)
+        cpu.set_analog([volts.get(pin, 0.0) for pin in chip.adc], vdd)
         low, high = 0.4 * vdd, 0.6 * vdd
-        for port, base in (("B", 0x23), ("C", 0x26), ("D", 0x29)):
-            value, before = 0, cpu.external[base]
-            for bit in range(7 if port == "C" else 8):
-                level = volts.get(f"P{port}{bit}", 0.0)
-                value |= (level > (low if before >> bit & 1 else high)) << bit
-            cpu.set_input(port, value)
-        cpu.set_comparator(volts.get("PD6", 0.0) > volts.get("PD7", 0.0))
+        before, values, places = cpu.external, dict.fromkeys(cpu.external, 0), self._places
+        for name, level in volts.items():
+            if name in places:
+                base, bit = places[name]
+                if level > (low if before[base] >> bit & 1 else high):
+                    values[base] |= 1 << bit
+        for port, (base, _) in chip.ports.items():
+            cpu.set_input(port, values[base])
+        cpu.set_comparator(volts.get(chip.comparator[0], 0.0) > volts.get(chip.comparator[1], 0.0))
 
     def advance(self, start, end, volts, vdd):
         cpu, hz = self.cpu, self.cycle_hz
@@ -523,7 +541,8 @@ class AvrLive(_CycleCore):
         self.stopped = cpu.stopped
         if cpu.uart_tx:
             self.uart_out += cpu.uart_tx
-            cpu.uart_tx.clear()
+        for sent in cpu.sent:
+            sent.clear()
         names, states = self.names, self.state_of
         changes = []
         for cycle, pin, code in cpu.take_events():
@@ -543,10 +562,13 @@ class AvrLive(_CycleCore):
                 setattr(timer, name, _put_back(getattr(timer, name), value))
 
     def pins(self):
-        return {name: self.state_of(code) for name, code in zip(self.names, self.cpu.pin_codes)}
+        out = {name: self.state_of(code) for name, code in zip(self.names, self.cpu.pin_codes)}
+        if not self.cpu.chip.reset:
+            out["RESET"] = PULL_UP
+        return out
 
     def memory(self):
-        return bytes(self.cpu.mem[0x100:])
+        return bytes(self.cpu.mem[self.cpu.ram_start:])
 
     def messages(self):
         count = self.cpu.watchdog_resets
@@ -759,10 +781,12 @@ def unit_volts(unit, pin: str) -> float | None:
 
 
 CORES = {K.AT89C51: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
-         K.ATMEGA328P: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+         K.ATMEGA328P: AvrLive, K.ATMEGA1284P: AvrLive, K.ATMEGA2560: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
 
 
 def make_core(comp, base_dir: Path) -> LiveCore:
     if comp.kind == K.ATMEGA328P and comp.params.get("core") == "simavr":
+        if chip_name(comp) != "ATmega328P":
+            raise MCUError(f"{comp.ref}: simavr is used for the ATmega328P only; choose the built-in core for the {chip_name(comp)}")
         return ExternalLive(comp, base_dir)
     return CORES[comp.kind](comp, base_dir)

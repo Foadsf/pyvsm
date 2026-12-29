@@ -356,7 +356,7 @@ class AvrTarget(CoreTarget):
         elif n == 33:
             cpu.flags[3] = value & 0xFFFF
         else:
-            cpu.pc = value >> 1 & 0x3FFF
+            cpu.pc = value >> 1 & cpu.word_mask
         cpu.state[1] = 1
 
     def _space(self, address: int, size: int) -> tuple[int, int]:
@@ -373,12 +373,13 @@ class AvrTarget(CoreTarget):
             return bytes((cpu.flash if space == 0 else cpu.eeprom)[offset:offset + size])
         data = bytearray(cpu.mem[offset:offset + size])
         computed = {0x5D: lambda: cpu.sp & 0xFF, 0x5E: lambda: cpu.sp >> 8 & 0xFF, 0x5F: lambda: cpu.sreg}
-        for number, at in enumerate((0x46, 0x84, 0xB2)):
+        for timer in cpu.timers:
+            at = timer.control + (4 if timer.wide else 2)
             if offset <= at + 1 and offset + size > at:
                 cpu.now = cpu.cycles
-                value = cpu.timers[number].read(cpu.now)
+                value = timer.read(cpu.now)
                 computed[at] = lambda value=value: value & 0xFF
-                if at == 0x84:
+                if timer.wide:
                     computed[at + 1] = lambda value=value: value >> 8
         for at, read in computed.items():
             if offset <= at < offset + size:
@@ -395,7 +396,7 @@ class AvrTarget(CoreTarget):
             cpu.eeprom[offset:offset + len(data)] = data
         else:
             for at, value in enumerate(data, offset):
-                if at < 0x20 or at >= 0x100:
+                if at < 0x20 or at >= cpu.ram_start:
                     cpu.mem[at] = value
                 else:                           # as the program writes it: ports, timers and so on react
                     cpu.now = cpu.cycles

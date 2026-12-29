@@ -50,11 +50,40 @@ def _mcu_params(clock: str) -> tuple[ParamSpec, ...]:
             ParamSpec("clock_hz", clock, "number", "Clock (Hz)", positive=True))
 
 
-def _port_pins(supply: tuple[str, str], ports: tuple[tuple[str, int], ...]) -> tuple[Pin, ...]:
+def _port_pins(supply: tuple[str, ...], ports: tuple[tuple[str, int], ...], pitch: int = 2) -> tuple[Pin, ...]:
     names = [*supply, *(f"{port}{i}" for port, count in ports for i in range(count))]
     rows = (len(names) + 1) // 2
-    return tuple(Pin(name, (-4 if index < rows else 4, 2 * (index % rows) - rows + 1))
+    return tuple(Pin(name, (-4 if index < rows else 4, pitch * (index % rows) - pitch * (rows - 1) // 2))
                  for index, name in enumerate(names))
+
+
+# The megaAVR chips of each part; they differ in their memories, and those of the Mega in nothing else.
+AVR_CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
+              K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
+              K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560")}
+
+
+def _chip(kind: K) -> ParamSpec:
+    return ParamSpec("chip", AVR_CHIPS[kind][-1], "choice", "Chip", AVR_CHIPS[kind])
+
+
+def chip_name(comp) -> str:
+    """The chip a microcontroller part stands for."""
+    return str(comp.params.get("chip") or (AVR_CHIPS[comp.kind][-1] if comp.kind in AVR_CHIPS else comp.kind.value))
+
+
+def avr_part(text: str) -> tuple[K, dict[str, str]] | None:
+    """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
+    found = re.search(r"ATMEGA(\d+)", text.upper())
+    for kind, chips in AVR_CHIPS.items():
+        for chip in chips:
+            if found and re.sub(r"\D", "", chip) == found[1]:
+                return kind, {"chip": chip}
+    return None
+
+
+
+_PWM = ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))
 
 SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
     ComponentSpec(K.V_SOURCE, "V", "Voltage Source (DC / SIN / PULSE)", (Pin("+", (0, -2)), Pin("-", (0, 2))),
@@ -151,10 +180,16 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                   category="Microcontrollers"),
     ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
-                  (*_mcu_params("16e6"),
+                  (*_mcu_params("16e6"), _chip(K.ATMEGA328P),
                    ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
-                   ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))),
+                   _PWM),
                   category="Microcontrollers"),
+    ComponentSpec(K.ATMEGA1284P, "U", "ATmega164P / 324P / 644P / 1284P (built-in core)",
+                  _port_pins(("VCC", "GND", "RESET"), (("PA", 8), ("PB", 8), ("PC", 8), ("PD", 8))),
+                  (*_mcu_params("16e6"), _chip(K.ATMEGA1284P), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATMEGA2560, "U", "ATmega640 / 1280 / 2560, as in the Arduino Mega (built-in core)",
+                  _port_pins(("VCC", "GND", "RESET"), tuple((f"P{port}", 6 if port == "G" else 8) for port in "ABCDEFGHJKL"), 1),
+                  (*_mcu_params("16e6"), _chip(K.ATMEGA2560), _PWM), category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",
                   _port_pins(("VDD", "VSS"), (("RA", 6), ("RB", 8), ("RC", 8),
                                                ("RD", 8), ("RE", 3))), _mcu_params("4e6"),

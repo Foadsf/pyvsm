@@ -1,8 +1,10 @@
-"""Compare the built-in ATmega328P core with libsimavr, instruction by instruction.
+"""Compare the built-in megaAVR core with libsimavr, instruction by instruction.
 
-    python scripts/compare_simavr.py FIRMWARE [--ms 20] [--adc 2.5] [--pind 4] [--uart TEXT --uart-ms 5]
+    python scripts/compare_simavr.py FIRMWARE [--chip ATmega2560] [--ms 20] [--adc 2.5] [--pind 4] [--uart TEXT --uart-ms 5]
 
     python scripts/compare_simavr.py --record tests/fixtures/avr/simavr_reference.json
+    python scripts/compare_simavr.py --build-chips        (tests/fixtures/avr/mega_check.*, needs avr-gcc)
+    python scripts/compare_simavr.py --check-chips        (the same program on the larger chips against simavr)
 
 Both run the same firmware with the same constant inputs. The script compares the program counter,
 all registers, the stack pointer and SREG before every instruction, then the data space and the pin
@@ -33,7 +35,8 @@ import subprocess                                                               
 
 from pyvsm.backends.common import WslRuntime, to_wsl                            # noqa: E402
 from pyvsm.mcu.avr_build import _compile                                        # noqa: E402
-from pyvsm.silicon.avr_core import PIN_NAMES, AvrCore                           # noqa: E402
+from pyvsm.silicon.avr_chips import CHIPS                                       # noqa: E402
+from pyvsm.silicon.avr_core import AvrCore                                      # noqa: E402
 
 RECORD = struct.Struct("<IIBxH32s")
 SOURCE = ROOT / "tests/fixtures/avr/simavr_trace.c"
@@ -69,7 +72,7 @@ class SimavrTiming(AvrCore):
         return super().io_read(address)
 
     def read_data(self, address, cycles=1):
-        if 0x20 <= address < 0x5D or 0x60 <= address < 0x100:
+        if 0x20 <= address < 0x5D or 0x60 <= address < self.ram_start:
             self.peripheral_read = True
         return super().read_data(address, cycles)
 
@@ -89,11 +92,12 @@ def reference_command(workdir: Path) -> tuple[list[str], dict]:
     return [str(program)], environment
 
 
-def reference_trace(firmware: Path, cycles: int, clock: int, adc_v: float, pins, uart: bytes, uart_cycle: int):
+def reference_trace(firmware: Path, cycles: int, clock: int, adc_v: float, pins, uart: bytes, uart_cycle: int,
+                    chip: str = "ATmega328P"):
     with tempfile.TemporaryDirectory() as folder:
         command, environment = reference_command(Path(folder))
         path = to_wsl(firmware) if os.name == "nt" else str(firmware)
-        arguments = [path, str(clock), str(cycles), str(round(adc_v * 1000)), *map(str, pins)]
+        arguments = [chip.lower(), path, str(clock), str(cycles), str(round(adc_v * 1000)), *map(str, pins)]
         if uart:
             arguments += [str(uart_cycle), uart.hex()]
         result = subprocess.run(command + arguments, capture_output=True, env=environment, timeout=300)
@@ -103,9 +107,10 @@ def reference_trace(firmware: Path, cycles: int, clock: int, adc_v: float, pins,
 
 
 def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float = 2.5, pins=(0, 0, 0), uart: bytes = b"",
-            uart_cycle: int = 0, limit: int = 5, quiet: bool = False) -> dict:
-    data = reference_trace(firmware, cycles, clock, adc_v, pins, uart, uart_cycle)
-    core = SimavrTiming(clock)
+            uart_cycle: int = 0, limit: int = 5, quiet: bool = False, chip: str = "ATmega328P") -> dict:
+    data = reference_trace(firmware, cycles, clock, adc_v, pins, uart, uart_cycle, chip)
+    core = SimavrTiming(clock, chip)
+    size = core.chip.ram_end + 1
     core.load_file(firmware)
     core.set_analog([adc_v] + [0.0] * 5, 5.0)
     for port, value in zip("BCD", pins):
@@ -126,9 +131,9 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
         # simavr decides when an interrupt is taken; here it only has to be pending at that moment.
         # The chip executes one more instruction after the I flag was set, simavr sometimes not.
         waiting = waiting + 1 if core.irq and core.iflag else 0
-        if waiting and pc == 4 * core.irq and pc != 2 * core.pc:
+        if waiting and pc == 2 * core.chip.vector_words * core.irq and pc != 2 * core.pc:
             core._enter_interrupt()
-            core.cycles -= 4                                # simavr does not count the interrupt response
+            core.cycles -= 5 if core.chip.big else 4                                # simavr does not count the interrupt response
             core._refresh()
             latency, waiting = max(latency, waiting - 1), 0
         core.defer = True
@@ -158,7 +163,7 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
            "uart": bytes(core.uart_tx), "interrupts": core.interrupt_count}
     if not differences:
         # The same firmware on its own, translated and with the timing of the chip.
-        core, end = AvrCore(clock), position
+        core, end = AvrCore(clock, chip), position
         core.load_file(firmware)
         core.set_analog([adc_v * 1023 / 1024 + 1e-4] + [0.0] * 5, 5.0)
         for port, value in zip("BCD", pins):
@@ -169,13 +174,13 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
             core.send_uart(uart)
         core.run_until(cycles)
         out["free_uart"], out["free_interrupts"] = bytes(core.uart_tx), core.interrupt_count
-        memory = data[end + 4:end + 4 + 0x900]
-        out["memory"] = {f"0x{a:03X}": (core.mem[a], memory[a]) for a in range(0x20, 0x900)
+        memory = data[end + 4:end + 4 + size]
+        out["memory"] = {f"0x{a:03X}": (core.mem[a], memory[a]) for a in range(0x20, size)
                          if a not in NOT_COMPARED and core.mem[a] != memory[a]}
-        number, = struct.unpack_from("<I", data, end + 4 + 0x900)
-        theirs = [struct.unpack_from("<IBBB", data, end + 8 + 0x900 + 8 * k) for k in range(number)]
-        out["reference_edges"] = _edges((cycle, f"P{'BCD'[port]}{bit}", level) for cycle, port, bit, level in theirs)
-        out["edges"] = _edges((cycle, PIN_NAMES[pin], int(code > 0)) for cycle, pin, code in core.take_events() if code in (2, -2))
+        number, = struct.unpack_from("<I", data, end + 4 + size)
+        theirs = [struct.unpack_from("<IBBB", data, end + 8 + size + 8 * k) for k in range(number)]
+        out["reference_edges"] = _edges((cycle, f"P{chr(65 + port)}{bit}", level) for cycle, port, bit, level in theirs)
+        out["edges"] = _edges((cycle, core.names[pin], int(code > 0)) for cycle, pin, code in core.take_events() if code in (2, -2))
     if not quiet:
         report(firmware, out)
     return out
@@ -190,27 +195,43 @@ def _edges(changes) -> dict[str, list[tuple[int, int]]]:
     return edges
 
 
-def record(target: Path, seeds=range(8), cycles: int = 40_000) -> None:
+def record(target: Path, cycles: int = 40_000) -> None:
     """Results of simavr for random programs: a checksum over every instruction and the final state."""
     sys.path.insert(0, str(ROOT / "tests"))
     from avr_asm import intel_hex
     from avr_random import random_program
     out = []
     with tempfile.TemporaryDirectory() as folder:
-        for seed in seeds:
-            code = random_program(1000 + seed)
+        for seed, chip in [*((k, "ATmega328P") for k in range(8)), (8, "ATmega1284P"), (9, "ATmega2560"), (10, "ATmega2560")]:
+            size = CHIPS[chip].ram_end + 1
+            code = random_program(1000 + seed, chip=CHIPS[chip])
             firmware = Path(folder) / f"random{seed}.hex"
             firmware.write_text(intel_hex(code))
-            data = reference_trace(firmware, cycles, 16_000_000, 0.0, (0, 0, 0), b"", 0)
-            end = data.index(b"\xff\xff\xff\xff" + data[-4 - 0x900:-4]) if data[-4:] == b"\0\0\0\0" else -1
+            data = reference_trace(firmware, cycles, 16_000_000, 0.0, (0, 0, 0), b"", 0, chip)
+            end = data.index(b"\xff\xff\xff\xff" + data[-4 - size:-4]) if data[-4:] == b"\0\0\0\0" else -1
             if end < 0 or end % RECORD.size:
                 raise SystemExit("unexpected pin changes in a random program")
-            memory = data[end + 4:end + 4 + 0x900]
-            out.append({"code": code.hex(), "cycles": cycles, "instructions": end // RECORD.size, "crc32": zlib.crc32(data[:end]),
-                        "registers": memory[:32].hex(), "sram_crc32": zlib.crc32(memory[0x100:])})
+            memory = data[end + 4:end + 4 + size]
+            out.append({"chip": chip, "code": code.hex(), "cycles": cycles, "instructions": end // RECORD.size, "crc32": zlib.crc32(data[:end]),
+                        "registers": memory[:32].hex(), "sram_crc32": zlib.crc32(memory[CHIPS[chip].ram_start:])})
     target.write_text(json.dumps({"source": "libsimavr, recorded by scripts/compare_simavr.py --record", "programs": out}, indent=1) + "\n",
                       encoding="utf-8", newline="\n")
     print(f"{len(out)} programs recorded in {target}")
+
+
+def build_chips(folder: Path | None = None) -> None:
+    """The peripheral check for the larger chips; in a folder of its own the variant for simavr."""
+    source = ROOT / "tests/fixtures/avr/mega_check.c"
+    for chip in ("ATmega1284P", "ATmega2560"):
+        target = (folder or source.parent) / f"mega_check_{chip.lower()}.hex"
+        elf = target.with_suffix(".elf")
+        far = ["-Wl,--section-start=.far_data=0x21000,--section-start=.far_code=0x22000"] if chip == "ATmega2560" else []
+        subprocess.run(["avr-gcc", f"-mmcu={chip.lower()}", "-DF_CPU=16000000UL", "-Os", "-std=gnu11", "-Wall", *(["-DREFERENCE"] if folder else []), *far, "-o", str(elf), str(source)], check=True)
+        subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", str(elf), str(target)], check=True)
+        target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
+        elf.unlink()
+        if folder:
+            compare(target, 400_000, chip=chip)
 
 
 def report(firmware: Path, out: dict) -> None:
@@ -234,6 +255,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("firmware", type=Path, nargs="?")
     parser.add_argument("--record", type=Path, metavar="FILE")
+    parser.add_argument("--build-chips", action="store_true")
+    parser.add_argument("--check-chips", action="store_true")
+    parser.add_argument("--chip", choices=sorted(CHIPS), default="ATmega328P")
     parser.add_argument("--ms", type=float, default=20)
     parser.add_argument("--clock", type=int, default=16_000_000)
     parser.add_argument("--adc", type=float, default=2.5)
@@ -245,10 +269,17 @@ def main() -> int:
     if args.record:
         record(args.record)
         return 0
+    if args.build_chips:
+        build_chips()
+        return 0
+    if args.check_chips:
+        with tempfile.TemporaryDirectory() as folder:
+            build_chips(Path(folder))
+        return 0
     if not args.firmware:
         parser.error("which firmware?")
     out = compare(args.firmware.resolve(), round(args.ms * 1e-3 * args.clock), args.clock, args.adc, (args.pinb, args.pinc, args.pind),
-                  args.uart.encode().decode("unicode_escape").encode("latin-1"), round(args.uart_ms * 1e-3 * args.clock))
+                  args.uart.encode().decode("unicode_escape").encode("latin-1"), round(args.uart_ms * 1e-3 * args.clock), chip=args.chip)
     return bool(out["differences"])
 
 
