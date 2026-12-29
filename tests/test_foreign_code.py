@@ -73,6 +73,19 @@ def test_a_spice_command_of_an_opened_file_needs_a_yes(window, tmp_path, field):
     assert (tmp_path / "out.cir").exists() and len(window.asked) == count       # asked once per file
 
 
+def test_a_part_copied_into_another_project_is_still_asked_about(window, tmp_path):
+    c = circuit(K.SPICE_SUBCKT)
+    part(c, K.SPICE_SUBCKT).params["definition"] += "\n.control\nshell echo reached\n.endc\n"
+    save_project(c, tmp_path / "foreign.json")
+    window.open_project(tmp_path / "foreign.json")
+    for item in window.scene.items():
+        item.setSelected(True)
+    window.scene.copy_selection()
+    window.new_project()
+    assert window.scene.paste_selection()
+    window.export_spice(tmp_path / "out.cir")
+    assert len(window.asked) == 1 and not (tmp_path / "out.cir").exists()
+
 def test_a_script_does_not_run_while_a_netlist_is_shown(window, tmp_path, monkeypatch):
     from pyvsm.mcu import pyboard_core
     ran = []

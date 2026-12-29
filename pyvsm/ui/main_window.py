@@ -111,7 +111,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         self._live_shown: dict[str, float] = {}
         self._lcd_text: dict[str, bytearray] = {}
         self._view_cache = (None, None, None)
-        self._opened_code: set[str] = set()         # of a file, not written in this session
+        self._opened_code: set[str] = set()         # of files, not written in this session; kept, as parts can be copied
         self._trusted_code: set[str] = set()
         self._close_after_capture = False
         self.last_capture = None
@@ -544,7 +544,6 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
     def _adopt(self, sheets: list[tuple[str, dict]], name: str, path: Path | None = None, notes: str = "") -> None:
         """Replace the project. Everything that opens something ends here."""
         self.stop()
-        self._opened_code = set()
         self.debugger.clear_breakpoints()
         self.select_mode()
         sheets, renamed = unique_refs(sheets)
@@ -622,7 +621,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         if not self._network_files_allowed(p, sheets) or not self._confirm_discard():
             return
         self._adopt(sheets, p.name, p if ext == ".json" else None, notes)
-        self._opened_code = set(program_code(self.project_circuit()))
+        self._opened_code |= set(program_code(self.project_circuit()))
         self._record_recent_project(p)
 
     def _load_example(self, path: Path, name: str) -> None:
@@ -756,7 +755,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         loaded = load_kicad_schematic(path)
         if self._confirm_discard():
             self._adopt([("ROOT SHEET 1", loaded.to_dict())], Path(path).name)
-            self._opened_code = set(program_code(self.project_circuit()))
+            self._opened_code |= set(program_code(self.project_circuit()))
 
     def import_kicad_dialog(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Import KiCad Schematic", "", "KiCad Schematic (*.kicad_sch)")
