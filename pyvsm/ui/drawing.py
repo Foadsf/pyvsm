@@ -9,8 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsItem, QGraphicsObject,
-                               QGridLayout, QListWidget, QListWidgetItem, QMenu, QPushButton, QToolButton, QVBoxLayout,
-                               QWidget)
+                               QGridLayout, QListWidget, QListWidgetItem, QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from ..model.block import block_centre, transform
 from ..model.drawing import DASHES, MAX_IMAGE_BYTES, bounds, circle_of, clean_shape, image_bytes, moved
@@ -459,7 +458,10 @@ class GraphicsPanel(QWidget):
         for name, title in TOOLS:
             item = QListWidgetItem(title)
             item.setData(Qt.UserRole, name)
+            item.setSizeHint(QSize(0, 26))
             self.tools.addItem(item)
+        self.tools.setMinimumHeight(120)
+        self.tools.setMaximumHeight(26 * len(TOOLS) + 6)
         self.tools.itemClicked.connect(lambda item: window.draw(item.data(Qt.UserRole)))
         self.width_box = QDoubleSpinBox()
         self.width_box.setRange(0, 40)
@@ -500,10 +502,11 @@ class GraphicsPanel(QWidget):
         layout.addLayout(form)
         layout.addLayout(buttons)
         layout.addWidget(self.symbols, 1)
+        layout.addStretch(0)
+        self.symbols.hide()                 # until the library has one
 
-    def _choice(self, key: str, fixed, title: str) -> QToolButton:
-        button = QToolButton()
-        button.setPopupMode(QToolButton.InstantPopup)
+    def _choice(self, key: str, fixed, title: str) -> QPushButton:
+        button = QPushButton()
         button.setToolTip(title)
         button.setText(fixed[0][0])
         menu = QMenu(button)

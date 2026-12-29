@@ -266,6 +266,7 @@ class DeviceMakerDialog(QDialog):
         return chosen
 
     def _fill_table(self, table: QTableWidget, names: list[str], chosen: list[str]) -> None:
+        table.setRowCount(0)                # takes the boxes of an earlier filling away
         table.setRowCount(len(names))
         for row, (name, key) in enumerate(zip(names, chosen)):
             table.setItem(row, 0, QTableWidgetItem(name))

@@ -89,6 +89,8 @@ class CircuitGraph:
     def load_dict(self, d: dict[str, Any]) -> None:
         entries = d.get("components", [])
         embedded = d.get("devices") or {}
+        if not isinstance(embedded, dict):
+            raise ValueError("the device definitions of the project are damaged")
         renamed = {}
         for key in {str(c["device"]) for c in entries if c.get("device")} & set(embedded):
             if not user_devices.is_current(key, embedded[key]):

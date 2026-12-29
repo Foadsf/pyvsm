@@ -240,6 +240,15 @@ def test_a_device_file_from_somebody_else_is_checked(win, tmp_path, monkeypatch)
     assert any("shell calc" in text for text in program_code(circuit))
 
 
+def test_damaged_files_are_refused_with_a_message(tmp_path):
+    for damage in ({"drawings": 5}, {"drawings": [{"type": "box", "pts": [1, 2]}]}, {"devices": [1]},
+                   {"devices": {"k": {"format": "pyvsm-device", "name": "x", "pins": [{"at": 3}]}},
+                    "components": [{"ref": "U1", "kind": "SPICE_SUBCKT", "grid_pos": [0, 0], "device": "k"}]},
+                   {"components": [{"ref": "U1", "kind": "SPICE_SUBCKT", "grid_pos": [0, 0], "device": "gone"}]}):
+        with pytest.raises(ValueError):
+            CircuitGraph().load_dict(damage)
+
+
 def test_names_never_become_paths_and_files_are_limited(library, tmp_path):
     for name in ("..\\..\\evil", "../up", "CON", "a" * 64, "x?y"):
         made = user_devices.make_definition(name, [box()], {"type": "symbol"})

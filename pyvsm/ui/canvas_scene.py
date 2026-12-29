@@ -215,6 +215,7 @@ class CircuitScene(QGraphicsScene):
                 p.end()
         elif ext == ".pdf":
             printer = QPrinter(QPrinter.HighResolution)
+            printer.setResolution(self.views()[0].logicalDpiY() if self.views() else 96)      # or the texts outgrow the parts
             printer.setOutputFormat(QPrinter.PdfFormat)
             printer.setOutputFileName(str(out))
             p = QPainter(printer)

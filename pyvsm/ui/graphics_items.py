@@ -275,9 +275,19 @@ class ComponentItem(QGraphicsObject):
             return False
         return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
 
+    def _turned_rect(self) -> QRectF:
+        """The space of a drawn symbol as it is seen: its pins may stand on any side, so labels go round it."""
+        turn = QTransform().rotate(self.comp.rotation_deg)
+        turn.scale(-1.0 if self.comp.mirror_x else 1.0, -1.0 if self.comp.mirror_y else 1.0)
+        return turn.mapRect(self._rect)
+
     def _label_area(self) -> QRectF:
         """Screen-aligned rectangle (component origin) that _draw_labels may paint."""
         center = self._rect.center()
+        if self.comp.device:
+            seen = self._turned_rect()
+            return QRectF(seen.left(), seen.top() - 18, max(240, seen.width()), 18).united(
+                QRectF(seen.left(), seen.bottom() - 4, max(240, seen.width()), 20))
         if not self.comp.device and (self.comp.kind in MCU_KINDS or self.comp.kind in (K.OSCILLOSCOPE, K.LOGIC_ANALYSER)):
             return QRectF(-40, self._rect.top() - 30, 240, 30)
         if self.comp.kind == K.NE555 and not self.comp.device:
@@ -369,7 +379,8 @@ class ComponentItem(QGraphicsObject):
         if self.comp.kind == K.POTENTIOMETER and vertical:
             spot = QPointF(center.x() + 14, center.y() - 26)    # above the lead of the wiper
         if self.comp.device:
-            pass
+            seen = self._turned_rect()
+            spot = QPointF(seen.left() + 6, seen.top() - 2)
         elif self.comp.kind in MCU_KINDS:
             spot = QPointF(-30, min(pin.rel[1] * GRID for pin in self.comp.pins) - 48)
         elif self.comp.kind == K.OSCILLOSCOPE:
@@ -387,7 +398,8 @@ class ComponentItem(QGraphicsObject):
             if self.comp.kind == K.HD44780 and not self.comp.device:        # its pins leave the lower edge
                 p.drawText(QPointF(spot.x() + 48, spot.y()), val)
             else:
-                p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else self._rect.bottom() + 4), val)
+                bottom = self._turned_rect().bottom() + 8 if self.comp.device else self._rect.bottom() + 4
+                p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else bottom), val)
         p.restore()
 
     def _value_text(self) -> str:

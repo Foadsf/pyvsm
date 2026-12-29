@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .drawing import PIN_TYPES, clean_shape, clean_shapes, direction, mirrored, moved, rotated
+from .drawing import PIN_TYPES, clean_shape, clean_shapes, mirrored, moved, rotated
 from .types import ComponentInstance, ComponentKind as K, Pin
 
 FORMAT = "pyvsm-device"
@@ -149,7 +149,14 @@ def _clean_model(model: Any, pins: list[dict]) -> dict:
 
 
 def clean_definition(data: Any) -> dict:
-    """A checked copy of a definition, or ValueError."""
+    """A checked copy of a definition, or ValueError, whatever the file held."""
+    try:
+        return _cleaned(data)
+    except (TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"device: damaged definition ({exc})") from None
+
+
+def _cleaned(data: Any) -> dict:
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("this is not a PyVSM device")
     if data.get("version", 1) != 1:
@@ -356,10 +363,7 @@ def read_file(path: str | Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise ValueError(f"{path.name} is not a device file") from None
-    try:
-        return clean_definition(data)
-    except (TypeError, KeyError, IndexError, AttributeError) as exc:
-        raise ValueError(f"{path.name} is damaged: {exc}") from None
+    return clean_definition(data)
 
 
 def write_file(made: dict, path: str | Path) -> Path:
@@ -401,6 +405,6 @@ def remove_from_library(name: str) -> None:
 
 
 __all__ = ["FORMAT", "SUFFIX", "base_kinds", "box_symbol", "clean_definition", "data_dir", "decomposed",
-           "default_params", "definition", "direction", "from_subcircuit", "kind_of", "library", "library_dir",
+           "default_params", "definition", "from_subcircuit", "kind_of", "library", "library_dir",
            "make_definition", "netlist_lines", "pin_keys", "pins_of", "read_file", "register", "remove_from_library",
            "save_to_library", "shapes_of", "subcircuits", "unsafe_lines", "write_file"]

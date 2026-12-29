@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import QMarginsF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPageLayout, QPageSize, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPageLayout, QPageSize, QPainter, QPen
 from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGraphicsRectItem, QGraphicsSimpleTextItem, QLineEdit)
@@ -29,6 +29,7 @@ class SheetSetupDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Sheet Size and Title Block")
         self.info, self.content = dict(info), content
+        self.setMinimumWidth(380)
         form = QFormLayout(self)
         self.fields: dict[str, QLineEdit] = {}
         for key, label in (("title", "Design title"), ("author", "Author"), ("revision", "Revision"), ("date", "Date")):
@@ -138,8 +139,15 @@ def print_sheets(printer: QPrinter, sheets: list[dict], scale: float = 0.0, mono
         apply_canvas_palette(theme)
 
 
+def text_dpi() -> int:
+    """Fonts of the sheet are given in points: at another resolution than the screen's they would grow out of their symbols."""
+    screen = QGuiApplication.primaryScreen()
+    return round(screen.logicalDotsPerInchY()) if screen else 96
+
+
 def make_printer(paper: str = "A4", mono: bool = True, pdf: str = "") -> QPrinter:
     printer = QPrinter(QPrinter.HighResolution)
+    printer.setResolution(text_dpi())
     if pdf:
         printer.setOutputFormat(QPrinter.PdfFormat)
         printer.setOutputFileName(pdf)

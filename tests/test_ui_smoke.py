@@ -8,7 +8,7 @@ from pyvsm.engine import best_engine
 from pyvsm.model import MCU_KINDS, CircuitGraph, ComponentKind as K
 from pyvsm.model.demos import DEMOS
 from pyvsm.ui.canvas_scene import PROBE
-from pyvsm.ui.graphics_items import GRID, ComponentItem, voltage_color
+from pyvsm.ui.graphics_items import GRID, voltage_color
 from pyvsm.ui.main_window import MainWindow, install_instructions
 
 
@@ -29,7 +29,6 @@ def win(app):
 def _click(scene, grid_pt, button=Qt.LeftButton):
     """Drive the scene through its real mouse handlers."""
     from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QMouseEvent
     from PySide6.QtCore import QPoint
     pos = QPointF(grid_pt[0] * GRID, grid_pt[1] * GRID)
     for kind in (QEvent.GraphicsSceneMousePress, QEvent.GraphicsSceneMouseRelease):
@@ -64,8 +63,8 @@ def test_place_rotate_delete_undo_redo(win):
 
 def test_modeless_wiring_between_pins(win):
     s, c = win.scene, win.circuit
-    a = c.add_component(K.RESISTOR, (4, 4))     # pins (2,4) (6,4)
-    b = c.add_component(K.RESISTOR, (12, 8))    # pins (10,8) (14,8)
+    c.add_component(K.RESISTOR, (4, 4))     # pins (2,4) (6,4)
+    c.add_component(K.RESISTOR, (12, 8))    # pins (10,8) (14,8)
     _click(s, (6, 4))                           # press on a pin -> wiring starts, no tool switch needed
     assert s._wire_start == (6, 4)
     _click(s, (10, 8))                          # click other pin -> L-route added, wiring ends
@@ -215,7 +214,6 @@ def test_double_click_dialog_validation(win):
     from pyvsm.ui.palette_dock import PropertyDialog
     win.circuit.add_component(K.RESISTOR, (4, 4))
     dlg = PropertyDialog(win.circuit, "R1")
-    getter = dlg._getters["value"][1]
     dlg._getters["value"] = (dlg._getters["value"][0], lambda: "10kOhm")
     dlg._accept()
     assert dlg.error.text() and win.circuit.components["R1"].params["value"] == "1k"

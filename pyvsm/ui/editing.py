@@ -237,7 +237,11 @@ class DrawingMixin:
     def store_device(self, made: dict, ask: bool = True) -> str | None:
         """Put a device or symbol into the library; placed parts of that name can take over the new version."""
         name = made["name"]
-        if ask and name in user_devices.library() and not self._confirm(
+        old = user_devices.library().get(name)
+        new_code = set(user_devices.unsafe_lines(made)) - set(user_devices.unsafe_lines(old) if old else ())
+        if new_code and not self._code_accepted(made, name):   # also text that was pasted or loaded in the maker
+            return None
+        if ask and old and not self._confirm(
                 "Replace device", f"Your library has a device called {name}. Replace it?", True):
             return None
         try:
@@ -305,8 +309,6 @@ class DrawingMixin:
         except (OSError, ValueError) as exc:
             self._warn("Make Device from SPICE File", str(exc))
             return
-        if not self._code_accepted(made, Path(path).name):
-            return
         dialog = DeviceMakerDialog(user_devices.shapes_of(made), made, self)
         if dialog.exec() == QDialog.Accepted:
             self.store_device(dialog.definition)
@@ -321,8 +323,6 @@ class DrawingMixin:
             made = user_devices.read_file(path)
         except (OSError, ValueError) as exc:
             self._warn("Cannot import the device", str(exc))
-            return None
-        if not self._code_accepted(made, Path(path).name):
             return None
         return self.store_device(made)
 
@@ -429,6 +429,7 @@ class DrawingMixin:
         self.palette.set_user_devices(entries)
         self.graphics_panel.symbols.clear()
         self.graphics_panel.symbols.addItems(symbols)
+        self.graphics_panel.symbols.setVisible(bool(symbols))
 
     def used_entries(self) -> list:
         """What the object selector lists as parts of the design."""

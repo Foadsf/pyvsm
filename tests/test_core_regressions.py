@@ -10,7 +10,6 @@ from pyvsm.engine.base import build_result
 from pyvsm.engine.ngspice_cli import parse_ascii_raw
 from pyvsm.model import CircuitGraph, ComponentKind as K
 from pyvsm.model.demos import voltage_divider
-from pyvsm.netlist import NetlistCompiler
 
 
 def series_graph(kind, value):

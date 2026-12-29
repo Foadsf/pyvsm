@@ -53,7 +53,14 @@ def image_bytes(data: str) -> bytes:
 
 
 def clean_shape(shape: Any) -> dict:
-    """A checked copy with all fields of its type, or ValueError."""
+    """A checked copy with all fields of its type, or ValueError, whatever the file held."""
+    try:
+        return _cleaned(shape)
+    except (TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"drawing: damaged shape ({exc})") from None
+
+
+def _cleaned(shape: Any) -> dict:
     if not isinstance(shape, dict) or shape.get("type") not in TYPES:
         raise ValueError("drawing: unknown shape")
     kind = shape["type"]
@@ -107,7 +114,8 @@ def clean_shape(shape: Any) -> dict:
 
 
 def clean_shapes(shapes: Iterable) -> list[dict]:
-    shapes = list(shapes)
+    if not isinstance(shapes, (list, tuple)):
+        raise ValueError("drawing: damaged list of shapes")
     if len(shapes) > MAX_SHAPES:
         raise ValueError(f"drawing: more than {MAX_SHAPES} shapes")
     return [clean_shape(s) for s in shapes]
