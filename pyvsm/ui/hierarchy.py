@@ -7,48 +7,9 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QInputDia
 
 from ..engine.foreign_code import program_code
 from ..model import CircuitGraph, ComponentKind as K, hierarchy
+from ..model.hierarchy import ports_as_text, ports_from_text
 from ..model.sheets import flatten, sheet_view
 from .buses import BUS, SHEET, next_label
-
-def ports_as_text(ports) -> str:
-    sides = {"L": "left", "R": "right", "T": "top", "B": "bottom"}
-    return "\n".join(f"{p.name}  {p.direction}  {sides[p.side]}  {p.offset}" for p in ports)
-
-
-def ports_from_text(text: str, width: int, height: int) -> list[hierarchy.Port]:
-    """One port per line: name, then in/out/bidir, side and position along it, which may all be left out."""
-    ports: list[hierarchy.Port] = []
-    used: dict[str, list[int]] = {}
-    for line in text.splitlines():
-        words = line.split()
-        if not words:
-            continue
-        name, direction, side, offset = hierarchy.check_port_name(words[0]), "bidir", None, None
-        for word in words[1:]:
-            low = word.lower()
-            if low in ("in", "input"):
-                direction = "in"
-            elif low in ("out", "output"):
-                direction = "out"
-            elif low in ("bidir", "io", "bidirectional"):
-                direction = "bidir"
-            elif low in ("left", "right", "top", "bottom"):
-                side = low[0].upper()
-            elif low.isdigit():
-                offset = int(low)
-            else:
-                raise ValueError(f"port {name}: {word!r} is none of in, out, bidir, left, right, top, bottom or a number")
-        side = side or ("R" if direction == "out" else "L")
-        if offset is None:
-            offset = next(n for n in range(2, 1000, 2) if n not in used.get(side, []))
-        if any(p.name == name for p in ports):
-            raise ValueError(f"port {name} is listed twice")
-        if offset > (height if side in "LR" else width):
-            raise ValueError(f"port {name}: the symbol is too small for position {offset}; make it larger")
-        used.setdefault(side, []).append(offset)
-        ports.append(hierarchy.Port(name, direction, side, offset))
-    return ports
-
 
 class SheetSymbolDialog(QDialog):
     def __init__(self, parent, name: str, circuit: str, ports: str, width: int, height: int) -> None:
@@ -433,4 +394,4 @@ class HierarchyMixin:
         return sheet_view(extracted, found[0], max(len(places), 2), found[1])
 
 
-__all__ = ["HierarchyMixin", "SheetSymbolDialog", "ports_as_text", "ports_from_text"]
+__all__ = ["HierarchyMixin", "SheetSymbolDialog"]

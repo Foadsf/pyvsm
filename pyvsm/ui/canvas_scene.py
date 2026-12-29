@@ -745,7 +745,7 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.start_bus_at(pt)
             ev.accept()
             return
-        if near_pin and not self.interactive:
+        if near_pin and not self.interactive and not self.on_bus(pt):     # a label on a bus is picked, not wired from
             self._wire_start = pt
             self.status_message.emit("Wiring: click to bend/finish - Esc cancels")
             ev.accept()

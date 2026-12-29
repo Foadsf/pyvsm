@@ -12,7 +12,8 @@ import numpy as np
 
 from ..engine import analysis as runs
 from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value
-from ..model import reference as refs
+from ..model import hierarchy, reference as refs
+from ..model.buses import members
 from ..model.measure import decimate, measure
 from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
 from ..netlist import extract_netlist
@@ -203,12 +204,13 @@ class Tools:
         ext = extract_netlist(circuit)
         ids = {ext.pin_to_node[pins[0]]: name for name, pins in self._nets(circuit).items()}
         return {"ref": ref, "kind": comp.kind.value, "params": self._shown(comp),
-                "pins": {p.name: ids[ext.pin_to_node[f"{ref}.{p.name}"]] for p in comp.pins}}
+                "pins": {p.name: ids.get(ext.pin_to_node.get(f"{ref}.{p.name}")) for p in comp.pins}}
 
     def _info(self) -> dict:
         sheets = []
         for name, circuit in self._sheets():
-            sheets.append({"name": name,
+            sheets.append({"name": name, **({"child": True} if circuit.child else {}),
+                           **({"buses": [[list(b.start), list(b.end)] for b in circuit.buses.values()]} if circuit.buses else {}),
                            "components": [{"ref": c.ref, "kind": c.kind.value, "params": self._shown(c)}
                                           for c in circuit.components.values()],
                            "nets": {n: pins for n, pins in self._nets(circuit).items() if len(pins) > 1},
@@ -315,6 +317,8 @@ class Tools:
     def component_add(self, kind, ref=None, params=None, connect=None, position=None, rotation=None, sheet=None):
         circuit = self._sheet(sheet)
         kind = self._kind(kind)
+        if kind == K.SHEET_SYMBOL:
+            raise ValueError("use sheet_symbol_add for a subcircuit sheet")
         if position is not None and len(position) != 2:
             raise ValueError("position is [x, y]")
         saved = circuit.to_dict()
@@ -432,6 +436,51 @@ class Tools:
           file=STRING)
     def firmware_set(self, ref, file):
         return self.component_set(ref, {"firmware": file})
+
+    # ------------------------------------------------------------ buses and subcircuit sheets
+    @tool("Draw a bus line through grid points, horizontal or vertical, and label it (D[0..7] or CS,CLK). Members join by "
+          "name: give the pins net names (net_name) such as D0.", ("points",),
+          points={"type": "array", "items": NUMBERS, "description": "[[x, y], ...]"}, label=STRING, sheet=STRING)
+    def bus_add(self, points, label=None, sheet=None):
+        circuit = self._sheet(sheet)
+        if len(points) < 2 or any(not isinstance(p, list) or len(p) != 2 for p in points):
+            raise ValueError("points is a list of two or more [x, y]")
+        path = [(int(x), int(y)) for x, y in points]
+        if any(a[0] != b[0] and a[1] != b[1] for a, b in zip(path, path[1:])):
+            raise ValueError("a bus runs horizontally or vertically")
+        with circuit.edit("bus"):
+            ids = circuit.add_bus_path(path)
+            if label:
+                members(label)
+                circuit.add_component(K.NET_LABEL, path[0], params={"label": label})
+        return self._edited({"segments": len(ids), "label": label})
+
+    @tool("Add a subcircuit sheet symbol. Symbols with one circuit name share one child sheet, which is made if needed; add "
+          "parts to it with sheet=<circuit> and name the nets of the ports with net_name. Parts of an instance appear in "
+          "results as R1_NAME, its nets as NAME/NET.", ("name",), name={**STRING, "description": "sheet name, e.g. AMP1"},
+          circuit={**STRING, "description": "circuit name; default: the sheet name"},
+          ports={**STRINGS, "description": "\"NAME in|out|bidir [left|right|top|bottom] [position]\"; D[0..7] is a bus port"},
+          position={**NUMBERS, "description": "upper left corner [x, y]"}, width=INTEGER, height=INTEGER, sheet=STRING)
+    def sheet_symbol_add(self, name, circuit=None, ports=None, position=None, width=12, height=10, sheet=None):
+        parent = self._sheet(sheet)
+        circuit = (circuit or name).strip()
+        height = max(height, 2 * len(ports or ()) + 2)
+        text = hierarchy.format_ports(hierarchy.ports_from_text("\n".join(map(str, ports or ())), width, height))
+        here = next(n for n, c in self._sheets() if c is parent)
+        data = [(n, c.to_dict()) for n, c in self._sheets()]
+        child = next((c for n, c in self._sheets() if n == circuit), None)
+        if child is not None and not child.child:
+            raise ValueError(f"{circuit} is the name of a sheet that is no child sheet")
+        if parent.child and hierarchy.reaches(data, circuit, here):
+            raise ValueError(f"{circuit} contains sheet {here}; a circuit cannot contain itself")
+        position = position or editing.free_position(parent, K.GND)
+        ref = parent.add_component(K.SHEET_SYMBOL, (int(position[0]), int(position[1])), ref=name, params={
+            "circuit": circuit, "ports": text, "width": str(width), "height": str(height)})
+        if child is None:
+            made = CircuitGraph()
+            made.child = True
+            self._sheets().append((circuit, made))
+        return self._edited({"ref": ref, "child_sheet": circuit, "pins": [p.name for p in parent.components[ref].pins]})
 
     # ------------------------------------------------------------ checks
     @tool("Electrical rule check of the whole project.")

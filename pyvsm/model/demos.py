@@ -230,10 +230,10 @@ def msp430_source_debugging() -> CircuitGraph:
     return _oscillator(K.MSP430G2553, "P1_", "msp430_oscillator.elf")
 
 
-def _dac4() -> CircuitGraph:
+def _dac4(taken) -> CircuitGraph:
     """Four bus members through resistors that halve from bit to bit: OUT is the number on the bus divided by 3."""
     c = CircuitGraph()
-    c.child = True
+    c.child, c.reserved_refs = True, set(taken)
     c.add_bus_path([(0, -2), (0, 14)])
     c.add_component(K.NET_LABEL, (0, -2), params={"label": "D[0..3]"})
     for bit, value in enumerate(("160k", "80k", "40k", "20k")):
@@ -266,10 +266,10 @@ def bus_and_subsheets() -> list:
             "circuit": "DAC4", "ports": "D[0..3]:in:L:4;OUT:out:R:4", "width": "14", "height": "8"})
         c.add_wire_path([(34, top + 8), (42, top + 8)])
         c.add_probe((40, top + 8), f"V{letter}")
-        load = c.add_component(K.RESISTOR, (42, top + 11), 90, {"value": "10Meg"})
+        load = c.add_component(K.RESISTOR, (42, top + 10), 90, {"value": "10Meg"})
         c.add_component(K.GND, c.components[load].pin_world("B"))
     c.add_note("Click the logic states during a run (keys 1 to 8). Double-click a sheet symbol to look inside.", (0, -5))
-    return [("ROOT SHEET 1", _finish(c).to_dict()), ("DAC4", _dac4().to_dict())]
+    return [("ROOT SHEET 1", _finish(c).to_dict()), ("DAC4", _dac4(c.components).to_dict())]
 
 
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {

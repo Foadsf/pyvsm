@@ -1,4 +1,5 @@
 # MCP server: circuits for AI agents
+| `bus_add`, `sheet_symbol_add` | Bus lines and subcircuit sheets: [BUSES_AND_SHEETS.md](BUSES_AND_SHEETS.md) |
 
 `pyvsm --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on standard input and output. With it an AI agent builds a circuit, checks it, runs it with firmware, measures the result, injects faults and compares with [reference results](REFERENCE_RESULTS.md). It needs no window and no Qt, and no package beyond what PyVSM uses anyway.
 

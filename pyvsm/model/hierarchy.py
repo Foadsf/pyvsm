@@ -63,6 +63,46 @@ def check_port_name(name: str) -> str:
     return name
 
 
+def ports_as_text(ports) -> str:
+    sides = {"L": "left", "R": "right", "T": "top", "B": "bottom"}
+    return "\n".join(f"{p.name}  {p.direction}  {sides[p.side]}  {p.offset}" for p in ports)
+
+
+def ports_from_text(text: str, width: int, height: int) -> list[Port]:
+    """One port per line: name, then in/out/bidir, side and position along it, which may all be left out."""
+    ports: list[Port] = []
+    used: dict[str, list[int]] = {}
+    for line in text.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        name, direction, side, offset = check_port_name(words[0]), "bidir", None, None
+        for word in words[1:]:
+            low = word.lower()
+            if low in ("in", "input"):
+                direction = "in"
+            elif low in ("out", "output"):
+                direction = "out"
+            elif low in ("bidir", "io", "bidirectional"):
+                direction = "bidir"
+            elif low in ("left", "right", "top", "bottom"):
+                side = low[0].upper()
+            elif low.isdigit():
+                offset = int(low)
+            else:
+                raise ValueError(f"port {name}: {word!r} is none of in, out, bidir, left, right, top, bottom or a number")
+        side = side or ("R" if direction == "out" else "L")
+        if offset is None:
+            offset = next(n for n in range(2, 1000, 2) if n not in used.get(side, []))
+        if any(p.name == name for p in ports):
+            raise ValueError(f"port {name} is listed twice")
+        if offset > (height if side in "LR" else width):
+            raise ValueError(f"port {name}: the symbol is too small for position {offset}; make it larger")
+        used.setdefault(side, []).append(offset)
+        ports.append(Port(name, direction, side, offset))
+    return ports
+
+
 def size(params) -> tuple[int, int]:
     def number(key, default):
         try:
@@ -96,6 +136,13 @@ def is_child(data) -> bool:
 def needed(sheets) -> bool:
     return any(is_child(data) or any(c.get("kind") == K.SHEET_SYMBOL.value for c in data.get("components", []))
                for _name, data in sheets)
+
+
+def _members(label: str) -> list[str]:
+    try:
+        return members(label)
+    except ValueError:
+        return [label]
 
 
 def used_circuits(data) -> set[str]:
@@ -193,7 +240,7 @@ def expand(sheets):
                           if x.get("kind") == K.NET_LABEL.value}
                 for pin, (x, y) in symbol.world_pins().items():
                     out["tags"].append([x, y, scoped(pin, scope + ref + "/", global_names)])
-                    if pin not in labels:
+                    if pin not in labels and not (is_bus_label(pin) and set(_members(pin)) <= labels):
                         problems.append(["warning", "ERC_PORT_NO_TERMINAL",
                                          f"{ref}{suffix}: circuit {circuit} has no terminal named {pin}.", [ref + suffix]])
                 visit(child[0], circuit, child[1], (*path, ref), (*chain, circuit))
@@ -231,4 +278,5 @@ def valid_name(name: str) -> bool:
 
 
 __all__ = ["DIRECTIONS", "MAX_INSTANCES", "Port", "SIDES", "check_port_name", "circuit_of", "expand", "format_ports", "is_child",
-           "locate", "needed", "parse_ports", "port_pins", "port_point", "reaches", "scoped", "size", "used_circuits", "valid_name"]
+           "locate", "needed", "parse_ports", "port_pins", "port_point",
+           "ports_as_text", "ports_from_text", "reaches", "scoped", "size", "used_circuits", "valid_name"]

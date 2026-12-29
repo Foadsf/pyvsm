@@ -6,6 +6,7 @@ part goes next to the pin it is joined to, every ground connection gets a symbol
 from __future__ import annotations
 
 from ..model import SPECS, CircuitGraph, ComponentKind as K, WireSegment, create_component, rotate_point
+from ..model.hierarchy import size
 from ..netlist import extract_netlist
 
 _SYMBOLS = {K.GND: (0, -1), K.POWER_RAIL: (0, 1), K.NET_LABEL: (-1, 0)}      # one pin, and the side it is on
@@ -65,7 +66,14 @@ def _turned(side, rotation: int):
 
 
 def _boxes(circuit: CircuitGraph) -> list[tuple]:
-    return [_box(list(c.world_pins().values()), _turned(_SYMBOLS.get(c.kind), c.rotation_deg)) for c in circuit.components.values()]
+    out = []
+    for c in circuit.components.values():
+        if c.kind == K.SHEET_SYMBOL:                        # a rectangle, with or without ports
+            (x, y), (width, height) = c.grid_pos, size(c.params)
+            out.append((x + 0.5, y + 0.5, x + width - 0.5, y + height - 0.5))
+        else:
+            out.append(_box(list(c.world_pins().values()), _turned(_SYMBOLS.get(c.kind), c.rotation_deg)))
+    return out
 
 
 def _crosses(p, q, box) -> bool:

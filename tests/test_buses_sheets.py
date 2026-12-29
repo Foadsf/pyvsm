@@ -10,9 +10,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pyvsm.engine import analysis as runs
+from pyvsm.mcp.safety import Workspace
+from pyvsm.mcp.tools import Tools
 from pyvsm.model import CircuitGraph, load_complete_circuit, load_project, save_project
 from pyvsm.model import buses, hierarchy
 from pyvsm.model.demos import bus_and_subsheets
+from pyvsm.model.engineering_tools import generate_bom
 from pyvsm.model.sheets import flatten, load_sheets
 from pyvsm.model.types import ComponentKind as K
 from pyvsm.netlist import NetlistCompiler, extract_netlist
@@ -442,3 +445,87 @@ def test_program_code_of_an_unused_child_sheet_is_not_trusted(win, tmp_path, mon
     win.suppress_dialogs = False
     assert not win._code_allowed() and "S1" in asked[0]
     win.suppress_dialogs = True
+
+
+def test_the_server_for_assistants_draws_buses_and_sheets(tmp_path):
+    tools = Tools(Workspace(tmp_path))
+
+    def call(name, **arguments):
+        answer = tools.call(name, arguments)
+        assert not answer["isError"], answer["content"][0]["text"]
+        return answer["structuredContent"]
+
+    call("project_new", path="p.json")
+    call("sheet_symbol_add", name="AMP1", circuit="DIV", ports=["IN in", "OUT out"], position=[10, 0])
+    call("sheet_symbol_add", name="AMP2", circuit="DIV", ports=["IN in", "OUT out"], position=[10, 20])
+    call("component_add", kind="RESISTOR", ref="R1", sheet="DIV")
+    call("component_add", kind="RESISTOR", ref="R2", connect={"A": "R1.B", "B": "GND"}, sheet="DIV")
+    call("net_name", pin="R1.A", name="IN")
+    call("net_name", pin="R1.B", name="OUT")
+    call("component_add", kind="V_SOURCE", ref="V1", params={"dc": "8"}, connect={"-": "GND"})
+    call("connect", pins=["V1.+", "AMP1.IN"])
+    call("connect", pins=["AMP1.OUT", "AMP2.IN"])
+    call("bus_add", points=[[40, 0], [40, 8]], label="D[0..1]")
+    assert call("circuit_check")["ok"]
+    values = call("sim_operating_point", signals=["AMP1/OUT", "AMP2/OUT"])["signals"]
+    assert [values[n]["value"] for n in ("AMP1/OUT", "AMP2/OUT")] == pytest.approx([3.2, 1.6], abs=1e-5)
+    assert tools.call("sheet_symbol_add", {"name": "X1", "circuit": "DIV", "sheet": "DIV"})["isError"]
+    call("project_save")
+    info = call("project_open", path="p.json")
+    assert info["sheets"][1]["child"] and len(info["sheets"][0]["buses"]) == 1
+
+
+def test_editing_a_sheet_symbol_takes_its_wires_along(win):
+    ref = win.add_sheet_symbol((10, 0, 12, 8), "A1", "C1", "IN in\nOUT out")
+    win.circuit.add_wire_path([(0, 2), (10, 2)])
+    win.circuit.add_bus_path([(22, 2), (30, 2)])
+    assert win.change_sheet_symbol(ref, "A2", "C1", "IN in left 4\nOUT out right 6", 14, 8)
+    assert win.circuit.components["A2"].pin_world("IN") == (10, 4)
+    assert [w.end for w in win.circuit.wires.values()] == [(10, 4)]
+    assert [b.start for b in win.circuit.buses.values()] == [(24, 6)]
+    win.undo()
+    assert "A1" in win.circuit.components and [w.end for w in win.circuit.wires.values()] == [(10, 2)]
+    win.circuit.rotate_component("A1")
+    assert win.circuit.components["A1"].rotation_deg == 0
+    with pytest.raises(ValueError):
+        hierarchy.ports_from_text("A in left 99", 8, 8)
+    win.scene.select_refs(["A1"])
+    win.duplicate = win.scene.duplicate_selection()
+    assert hierarchy.circuit_of(win.circuit.components["SUB1"].params) == "C1"
+
+
+def test_drawings_and_lists_of_parts(win, tmp_path):
+    win.load_demo("Buses and two subcircuits")
+    text = win.export_dxf(tmp_path / "s.dxf").read_text()
+    assert "BUSES" in text and "DACA DAC4" in text
+    rows = generate_bom(win.project_circuit())
+    refs = [r for row in rows for r in row.refs]
+    assert {"R3_DACA", "R3_DACB"} <= set(refs) and "DACA" not in refs
+    win.export_spice(tmp_path / "s.cir")
+    assert "R3_DACA" in (tmp_path / "s.cir").read_text()
+
+
+def test_a_child_may_use_the_members_of_a_bus_port_by_name_alone(win):
+    child = CircuitGraph()
+    child.child = True
+    child.add_component(K.RESISTOR, (6, 0), ref="R1")
+    child.add_component(K.GND, (8, 0), ref="GND1")
+    label(child, (4, 0), "D0")
+    label(child, (20, 0), "D1")
+    root = CircuitGraph()
+    symbol(root, (20, 0), "C", "D[0..1]:in:L:2", ref="S1")
+    root.add_bus_path([(10, 2), (20, 2)])
+    label(root, (10, 2), "A[0..1]")
+    root.add_component(K.V_SOURCE, (0, 8), params={"dc": "3"}, ref="V1")
+    root.add_component(K.GND, (0, 10), ref="GND2")
+    label(root, (0, 6), "A0")
+    flat = flatten([("ROOT SHEET 1", root.to_dict()), ("C", child.to_dict())])
+    assert "ERC_PORT_NO_TERMINAL" not in codes(flat)
+    assert voltages(flat, "R1_S1.A") == pytest.approx([3], abs=1e-6)
+
+
+def test_a_click_on_a_bus_label_picks_it(win):
+    win.circuit.add_bus_path([(10, 0), (10, 12)])
+    win.circuit.add_component(K.NET_LABEL, (10, 0), params={"label": "D[0..3]"})
+    click(win, (10, 0))
+    assert win.scene._wire_start is None

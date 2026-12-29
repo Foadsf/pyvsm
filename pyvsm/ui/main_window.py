@@ -425,7 +425,8 @@ class MainWindow(HierarchyMixin, LayoutMixin, QMainWindow):
             co.extracted = self._sheet_view(whole)
             self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         self.view.fit_all()
-        self._set_hint(f"Switched to {sname}. Net labels and power rails connect the sheets by name.")
+        self._set_hint(f"Switched to {sname}. " + ("Its net labels are local; Ctrl+PgUp goes to the parent." if snap.get("child")
+                                                   else "Net labels and power rails connect the sheets by name."))
 
     def _reserve_refs(self) -> None:
         self.circuit.reserved_refs = {c["ref"] for k, (_name, sheet) in enumerate(self._sheets)
