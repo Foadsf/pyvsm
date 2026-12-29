@@ -46,7 +46,7 @@ class VirtualTerminalDock(QDockWidget):
 
         top = FlowLayout()
         self.status_label = QLabel("UART ready (0 bytes)")
-        self.status_label.setStyleSheet("color:#455761;")
+        self.status_label.setStyleSheet("")
         top.addWidget(self.status_label, 1)
         top.addWidget(self.hex_mode)
         top.addWidget(self.echo_check)

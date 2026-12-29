@@ -305,6 +305,7 @@ class GraphDock(QDockWidget):
                 self.set_data(t, series, currents)
             return
         self._t, self._traces = t, traces
+        self._limit_zoom()
         self._x_active, self._y_active = t, dict(traces)
         for name, y in traces.items():
             self._curves[name].setData(*decimate(t, y))
@@ -362,9 +363,18 @@ class GraphDock(QDockWidget):
         self.view_mode.blockSignals(False)
         self._render_mode()
 
+    def _limit_zoom(self) -> None:
+        """A constant voltage is a straight line, not the rounding noise of the solver blown up to full height."""
+        for box, unit in ((self.plot.getViewBox(), "V"), (self.current_view, "A")):
+            peaks = [float(np.nanmax(np.abs(y))) for name, y in self._traces.items()
+                     if self._units.get(name) == unit and len(y) and not np.all(np.isnan(y))]
+            box.setLimits(minYRange=max(1e-4 * max(peaks, default=0.0), 1e-12)
+                          if self.view_mode.currentText() == "Transient" else None)
+
     def _render_mode(self) -> None:
         mode = self.view_mode.currentText()
         self._clear_curves()
+        self._limit_zoom()
         self.plot.setLogMode(x=False, y=False)
         if mode == "Transient":
             self.plot.setLabel("bottom", "time", units="s")

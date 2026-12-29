@@ -105,7 +105,7 @@ class LogicAnalyserDock(QDockWidget):
 
         self.readout = QLabel("")
         self.readout.setObjectName("laReadout")
-        self.readout.setStyleSheet("font-family:Consolas; padding:4px; color:#27363e;")
+        self.readout.setStyleSheet("font-family:Consolas; padding:4px;")
         self.readout.setWordWrap(True)
 
         box = QWidget()

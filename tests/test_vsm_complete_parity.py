@@ -191,7 +191,7 @@ def test_mainwindow_complete_vsm_ui_ux(qapp, tmp_path):
     win.suppress_dialogs = True
     try:
         # 1. Switch themes (Dark / Blueprint / Light)
-        for theme_name in ("Proteus Dark", "Classic Blueprint", "Modern Light"):
+        for theme_name in ("Modern Dark", "Classic Blueprint", "Modern Light"):
             win.set_theme(theme_name)
             assert win.current_theme == theme_name
 

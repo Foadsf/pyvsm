@@ -8,11 +8,9 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, QTimer, Qt
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider, QStyle, QTabBar,
-                               QToolBar, QVBoxLayout, QWidget)
+from PySide6.QtCore import QSettings, QTimer, Qt
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu,
+                               QMessageBox, QPushButton, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import __version__
 from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, best_engine,
@@ -44,13 +42,14 @@ from .protocol_dock import ProtocolDebuggerDock
 from .script_dock import ScriptingConsoleDock
 from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
-from .themes import LIGHT_QSS, THEMES, apply_canvas_palette
 from .palette_dock import PaletteDock, edit_component
+from .edit_tools import FindDialog, PropertyTool
+from .home import HomeDialog
 from .icons import tool_icon
+from .layout import LayoutMixin
 
 SLICE_DT = 1e-3        # simulated seconds per slice
 TICK_MS = 30           # wall-clock pause between slices while playing
-STYLE = LIGHT_QSS
 
 
 def install_instructions() -> str:
@@ -65,8 +64,6 @@ def install_instructions() -> str:
 
 
 MCU_EXAMPLES = Path(__file__).resolve().parents[1] / "mcu" / "examples"
-SPEEDS = (("1/1000 speed", 1e-3), ("1/100 speed", 1e-2), ("1/10 speed", 0.1), ("Real time", 1.0), ("10x speed", 10.0),
-          ("Maximum speed", 0.0))
 
 
 def lcd_screen(text: bytes) -> tuple[str, str]:
@@ -83,12 +80,13 @@ def lcd_screen(text: bytes) -> tuple[str, str]:
     return lines[0][:16], lines[1][:16]
 
 
-class MainWindow(QMainWindow):
+class MainWindow(LayoutMixin, QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"PyVSM {__version__}")
         self.resize(1400, 900)
-        self.setStyleSheet(STYLE)
+        self._dress("Modern Light")
+        self._keep_preferences = False      # see restore_preferences
         self.circuit = circuit if circuit is not None else DEMOS["Voltage Divider"]()
         self._saved_snapshot = None
         self.project_name = "Untitled" if circuit is not None else "Voltage Divider"
@@ -161,7 +159,6 @@ class MainWindow(QMainWindow):
         self.can_analyzer = CanAnalyzerDock(self)
         self.script_console = ScriptingConsoleDock(self)
         self.script_console.set_namespace_provider(self._script_namespace)
-        self.current_theme = "Modern Light"
         self._recent_files: list[str] = []
         self.project_notes: str = ""
         self.addDockWidget(Qt.LeftDockWidgetArea, self.palette)
@@ -185,7 +182,7 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.scope, self.inspector)
         self.tabifyDockWidget(self.scope, self.siggen)
         self.tabifyDockWidget(self.scope, self.debugger)
-        self.graph.raise_()
+        self.graph.hide()
         self.scope.hide()
         self.inspector.hide()
         self.siggen.hide()
@@ -212,6 +209,11 @@ class MainWindow(QMainWindow):
         self.debugger.visibilityChanged.connect(lambda _shown: self._refresh_debugger())
         self.siggen.bind_circuit(self.circuit)
         self.palette.kind_selected.connect(self._on_palette)
+        self.palette.preset_selected.connect(self._on_palette)
+        self.palette.action_selected.connect(self._on_selector_action)
+        self.palette.pick_requested.connect(self.open_pick_device_dialog)
+        self.palette.library_requested.connect(self.show_library_manager)
+        self.scene.sheet_menu_requested.connect(self.show_sheet_menu)
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
         self.scene.placement_finished.connect(self.select_mode)
@@ -222,6 +224,17 @@ class MainWindow(QMainWindow):
         self.sim_label = QLabel("STOPPED")
         self.selection_label = QLabel("0 selected")
         self.scene.selection_refs_changed.connect(self._on_selection_changed)
+        self.messages_button = QToolButton()
+        self.messages_button.setObjectName("messagesButton")
+        self.messages_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.messages_button.setAutoRaise(True)
+        self.messages_button.clicked.connect(lambda: self.show_erc())
+        self._diagnostics: list = []
+        self._check_timer = QTimer(self)        # the circuit is checked once the user pauses, not at every edit
+        self._check_timer.setSingleShot(True)
+        self._check_timer.setInterval(500)
+        self._check_timer.timeout.connect(self._check_in_background)
+        self.statusBar().addPermanentWidget(self.messages_button)
         self.statusBar().addPermanentWidget(self.selection_label)
         self.engine_label = QLabel("")
         self.cursor_label = QLabel("X 0  Y 0  |  100%")
@@ -237,263 +250,13 @@ class MainWindow(QMainWindow):
         self.circuit.add_listener(self._on_circuit_changed)
         self._update_actions()
         self._update_title()
+        self._show_messages()
+        self._after_edit()
         self._arranged = False
         # Until they were tabbed and hidden, all panels were stacked and stretched the window to their sum.
         self.layout().activate()
         self.resize(1400, 900)
         self._set_hint("Ready. F12 runs; select a device to place; click a pin to wire.")
-
-    # --------------------------------------------------------------- actions
-    def _act(self, text, slot, shortcut=None, checkable=False) -> QAction:
-        a = QAction(text, self)
-        if shortcut:
-            a.setShortcut(QKeySequence(shortcut))
-        a.setCheckable(checkable)
-        a.triggered.connect(slot)
-        self.addAction(a)
-        return a
-
-    def _build_actions(self) -> None:
-        self.act_new = self._act("New", self.new_project, "Ctrl+N")
-        self.act_open = self._act("Open...", self.open_dialog, "Ctrl+O")
-        self.act_save = self._act("Save", self.save_dialog, "Ctrl+S")
-        self.act_save_as = self._act("Save As...", lambda: self.save_dialog(True), "Ctrl+Shift+S")
-        self.act_export = self._act("Export SPICE Netlist...", self.export_dialog, "Ctrl+E")
-        self.act_export_schematic = self._act("Export Schematic (SVG/PDF/PNG)...", self.export_schematic_dialog)
-        self.act_export_dxf = self._act("Export Schematic DXF (2D CAD)...", self.export_dxf_dialog)
-        self.act_diff_project = self._act("Compare With Project...", self.compare_project_dialog)
-        self.act_project_notes = self._act("Project Engineering Notes...", self.edit_project_notes_dialog)
-        self.act_import_kicad = self._act("Import KiCad Schematic (.kicad_sch)...", self.import_kicad_dialog)
-        self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
-        self.act_undo = self._act("Undo", self.undo, "Ctrl+Z")
-        self.act_redo = self._act("Redo", self.redo, "Ctrl+Y")
-        self.act_rotate = self._act("Rotate", self.scene.rotate_selection, "R")
-        self.act_mirror_x = self._act("Mirror Horizontal", lambda: self.scene.mirror_selection("x"), "X")
-        self.act_mirror_y = self._act("Mirror Vertical", lambda: self.scene.mirror_selection("y"), "Y")
-        self.act_copy = self._act("Copy", self.scene.copy_selection, "Ctrl+C")
-        self.act_paste = self._act("Paste", self.scene.paste_selection, "Ctrl+V")
-        self.act_duplicate = self._act("Duplicate", self.scene.duplicate_selection, "Ctrl+D")
-        self.act_pick_device = self._act("Pick Devices...", self.open_pick_device_dialog, "Ctrl+P")
-        self.act_lib_manager = self._act("Device Library Manager...", self.show_library_manager, "Ctrl+Shift+L")
-        self.act_plugin_manager = self._act("Plugin Manager (SDK)...", self.show_plugin_manager)
-        self.act_add_note = self._act("Add Text Note...", self.add_text_note_dialog)
-        self.act_sheet_info = self._act("Sheet Title Block Properties...", self.edit_sheet_info_dialog)
-        self.act_shortcuts = self._act("Keyboard Shortcuts...", self.show_shortcuts_dialog)
-        self.act_delete = self._act("Delete", self.scene.delete_selection, "Delete")
-        self.act_zoom_in = self._act("Zoom In", self.view.zoom_in, "F6")
-        self.act_zoom_out = self._act("Zoom Out", self.view.zoom_out, "F7")
-        self.act_fit = self._act("Fit Sheet", self.view.fit_all, "F8")
-        self.act_zoom_area = self._act("Zoom to Area", self.view.begin_zoom_area, "Z")
-        self.act_center = self._act("Center at Cursor", self.view.center_on_cursor, "F5")
-        self.act_play = self._act("Run", self.play, "F12")
-        self.act_pause = self._act("Pause", self.pause, "Shift+F12")
-        self.act_step = self._act("Step", self.step, "F10")
-        self.act_capture = self._act("Capture", self.capture, "Shift+F10")
-        self.act_capture.setToolTip("Compute the given time span as one batch, then replay it (Shift+F10)")
-        self.act_capture.setIcon(self.style().standardIcon(QStyle.SP_DialogSaveButton))
-        self.act_stop = self._act("Stop", self.stop, "Ctrl+F12")
-        self.act_check = self._act("Check Circuit (ERC)", self.show_erc)
-        self.act_export_erc = self._act("Export ERC Report (.erc)...", self.export_erc_dialog)
-        self.act_dc_op = self._act("DC Operating Point (.op)...", self.run_dc_op_dialog)
-        self.act_tf = self._act("Transfer Function (.tf Gain / Rin / Rout)...", self.run_transfer_function_dialog)
-        self.act_ac_sweep = self._act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
-        self.act_dc_sweep = self._act("DC Transfer Sweep...", self.run_dc_sweep_dialog)
-        self.act_noise = self._act("Spectral Noise Analysis...", self.run_noise_dialog)
-        self.act_param_sweep = self._act("Parametric Sweep...", self.run_parametric_sweep_dialog)
-        self.act_monte_carlo = self._act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
-        self.act_temp_sweep = self._act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
-        self.act_sim_log = self._act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
-        self.act_bom = self._act("Bill of Materials / Explorer...", self.show_bom_explorer, "Ctrl+B")
-        self.act_grid = self._act("Show Grid", self.scene.set_show_grid, "G", True)
-        self.act_grid.setChecked(True)
-        self.act_op_labels = self._act("Show Operating Point Labels", self.scene.set_show_op_annotations, None, True)
-        self.act_flow_arrows = self._act("Show Current Flow Arrows", self.scene.set_show_current_arrows, None, True)
-        self.act_flow_arrows.setChecked(True)
-        self.act_title_block = self._act("Show Title Block & Sheet Frame", self.scene.set_show_title_block, None, True)
-        self.act_current_probe = self._act("Add current probe...", self.add_current_probe_dialog)
-        self.act_differential_probe = self._act("Add differential voltage probe...", self.add_differential_probe_dialog)
-        self.act_select = self._act("Select", self.select_mode, "Esc", True)
-        self.act_device = self._act("Devices", self.pick_device, "P", True)
-        self.act_ground = self._act("Ground terminal", lambda: self._on_palette(ComponentKind.GND), None, True)
-        self.act_probe = self._act("Voltage probe", lambda: self._on_palette(PROBE), None, True)
-        self.mode_actions = (self.act_select, self.act_device, self.act_ground, self.act_probe)
-        self.act_select.setChecked(True)
-        for action, name in ((self.act_play, "run"), (self.act_pause, "pause"), (self.act_step, "step"),
-                             (self.act_stop, "stop"), (self.act_select, "select"), (self.act_device, "device"),
-                             (self.act_ground, "ground"), (self.act_probe, "probe")):
-            action.setIcon(tool_icon(name))
-        for action, icon in ((self.act_new, QStyle.SP_FileIcon), (self.act_open, QStyle.SP_DialogOpenButton),
-                             (self.act_save, QStyle.SP_DialogSaveButton), (self.act_undo, QStyle.SP_ArrowBack),
-                             (self.act_redo, QStyle.SP_ArrowForward)):
-            action.setIcon(self.style().standardIcon(icon))
-
-        mb = self.menuBar()
-        m = mb.addMenu("&File")
-        for a in (self.act_new, self.act_open, self.act_import_kicad, self.act_save, self.act_save_as,
-                  None, self.act_export, self.act_export_schematic, self.act_export_dxf,
-                  None, self.act_diff_project, self.act_project_notes):
-            m.addSeparator() if a is None else m.addAction(a)
-        self.recent_menu = m.addMenu("Recent Projects")
-        self._load_recent_projects()
-        m.addSeparator()
-        m.addAction(self.act_quit)
-        m = mb.addMenu("&Edit")
-        for a in (self.act_undo, self.act_redo, None, self.act_copy, self.act_paste, self.act_duplicate, None,
-                  self.act_rotate, self.act_mirror_x, self.act_mirror_y, self.act_delete, None,
-                  self.act_pick_device, self.act_lib_manager, self.act_plugin_manager, self.act_bom, None,
-                  self.act_add_note, self.act_sheet_info, self.act_shortcuts):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("&View")
-        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area, self.act_center,
-                  None, self.act_grid, self.act_op_labels, self.act_flow_arrows, self.act_title_block):
-            m.addSeparator() if a is None else m.addAction(a)
-        theme_menu = m.addMenu("Theme")
-        self.theme_actions: dict[str, QAction] = {}
-        for tname in THEMES:
-            tact = QAction(tname, self)
-            tact.setCheckable(True)
-            tact.setChecked(tname == self.current_theme)
-            tact.triggered.connect(lambda _=False, n=tname: self.set_theme(n))
-            theme_menu.addAction(tact)
-            self.theme_actions[tname] = tact
-        m.addSeparator()
-        m.addAction(self.palette.toggleViewAction())
-        m.addAction(self.inspector.toggleViewAction())
-        m.addAction(self.graph.toggleViewAction())
-        m.addAction(self.scope.toggleViewAction())
-        m.addAction(self.siggen.toggleViewAction())
-        m.addAction(self.counter.toggleViewAction())
-        m.addAction(self.logic_analyser.toggleViewAction())
-        m.addAction(self.protocol_debugger.toggleViewAction())
-        m.addAction(self.can_analyzer.toggleViewAction())
-        m.addAction(self.terminal.toggleViewAction())
-        m.addAction(self.debugger.toggleViewAction())
-        m.addAction(self.script_console.toggleViewAction())
-        m = mb.addMenu("&Simulate")
-        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop, None,
-                  self.act_capture, None, self.act_dc_op, self.act_tf, self.act_ac_sweep, self.act_dc_sweep,
-                  self.act_noise, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep,
-                  None, self.act_check, self.act_export_erc, self.act_sim_log):
-            m.addSeparator() if a is None else m.addAction(a)
-        m.addAction(self.act_current_probe)
-        m.addAction(self.act_differential_probe)
-        m = mb.addMenu("&Firmware")
-        self.act_pic_firmware = self._act("PIC12F629 circuit transient...", self.open_pic_firmware)
-        self.act_mcu_backends = self._act("AVR / PIC18 firmware debugger...", self.open_mcu_backends)
-        m.addAction(self.act_pic_firmware)
-        m.addAction(self.act_mcu_backends)
-        m = mb.addMenu("&Demos")
-        for name in DEMOS:
-            act = QAction(name, self)
-            act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
-            m.addAction(act)
-        for name in (*INSTRUMENT_DEMOS, *FIRMWARE_DEMOS, *PERIPHERAL_DEMOS):
-            act = QAction(name, self)
-            act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
-            m.addAction(act)
-        m.addSeparator()
-        for kind in (ComponentKind.PIC12F629, ComponentKind.ATMEGA328P, ComponentKind.PIC18F452):
-            act = QAction(f"{kind.value} firmware + LED", self)
-            act.triggered.connect(lambda _=False, k=kind: self.load_mcu_demo(k))
-            m.addAction(act)
-        act_hmi = QAction("CHC-102WR HMI Thermal Controller (ATmega328P)", self)
-        act_hmi.triggered.connect(self.load_chc102_demo)
-        m.addAction(act_hmi)
-        act_cha = QAction("CHA-102WR Status & I/O Controller (ATmega328P)", self)
-        act_cha.triggered.connect(self.load_cha102_demo)
-        m.addAction(act_cha)
-        from ..model.pdf_mwes import PDF_MWES
-        m.addSeparator()
-        for name in PDF_MWES:
-            act = QAction(name, self)
-            act.triggered.connect(lambda _=False, n=name: self.load_pdf_mwe(n))
-            m.addAction(act)
-        mb.addMenu("&Help").addAction(self._act("About ngspice setup...", self.show_install_help))
-
-        tb = QToolBar("File and editing")
-        tb.setObjectName("EditToolbar")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(18, 18))
-        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        for a in (self.act_new, self.act_open, self.act_save):
-            tb.addAction(a)
-        tb.addSeparator()
-        for a in (self.act_undo, self.act_redo, self.act_rotate, self.act_delete):
-            tb.addAction(a)
-        tb.addSeparator()
-        for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit):
-            tb.addAction(a)
-        self.addToolBar(tb)
-        modes = QToolBar("Schematic modes")
-        modes.setObjectName("ModesToolbar")
-        modes.setMovable(False)
-        modes.setIconSize(QSize(24, 24))
-        for a in self.mode_actions:
-            modes.addAction(a)
-        self.addToolBar(Qt.LeftToolBarArea, modes)
-        simulation = QToolBar("Simulation controls")
-        simulation.setObjectName("SimToolbar")
-        simulation.setMovable(False)
-        simulation.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        for a in (self.act_play, self.act_pause, self.act_step, self.act_stop):
-            simulation.addAction(a)
-        self.speed_box = QComboBox()
-        self.speed_box.setObjectName("simulationSpeed")
-        self.speed_box.setAccessibleName("Simulation speed")
-        self.speed_box.setToolTip("Simulated time per second of real time")
-        for text, factor in SPEEDS:
-            self.speed_box.addItem(text, factor)
-        self.speed_box.setCurrentIndex([factor for _text, factor in SPEEDS].index(1.0))
-        self.speed_box.currentIndexChanged.connect(lambda _i: self.live.set_speed(self.speed_box.currentData()))
-        simulation.addWidget(self.speed_box)
-        simulation.addSeparator()
-        simulation.addAction(self.act_capture)
-        self.capture_duration = QDoubleSpinBox()
-        self.capture_duration.setObjectName("captureDurationMs")
-        self.capture_duration.setRange(.001, 60000)
-        self.capture_duration.setDecimals(3)
-        self.capture_duration.setValue(150)
-        self.capture_duration.setSuffix(" ms")
-        self.capture_duration.setToolTip("Full native transient duration; firmware captures are limited to 2000 ms")
-        simulation.addWidget(self.capture_duration)
-        self.capture_step = QDoubleSpinBox()
-        self.capture_step.setObjectName("captureStepUs")
-        self.capture_step.setDecimals(3)
-        self.capture_step.setRange(.001, 1000000)
-        self.capture_step.setValue(1000)
-        self.capture_step.setSuffix(" us step")
-        self.capture_step.setToolTip("Maximum native transient step / firmware coupling interval")
-        simulation.addWidget(self.capture_step)
-        self.capture_duration.valueChanged.connect(self._capture_options_changed)
-        self.capture_step.valueChanged.connect(self._capture_options_changed)
-        # Capture timeline: replays a finished batch capture on the schematic (wire colours,
-        # LED glow, probe readouts), so blinking LEDs and toggling nets are visible.
-        simulation.addSeparator()
-        # Bound to `toggled`, not `triggered`: keyboard and UI Automation toggles of a
-        # checkable tool button change its state without emitting `triggered`.
-        self.act_animate = QAction("Animate", self)
-        self.act_animate.setCheckable(True)
-        self.act_animate.toggled.connect(self.toggle_animation)
-        self.addAction(self.act_animate)
-        self.act_animate.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
-        self.act_animate.setToolTip("Replay the completed capture on the schematic")
-        simulation.addAction(self.act_animate)
-        self.timeline = QSlider(Qt.Horizontal)
-        self.timeline.setObjectName("captureTimeline")
-        self.timeline.setMinimumWidth(240)
-        self.timeline.setToolTip("Capture instant shown on the schematic")
-        self.timeline.setAccessibleName("Capture timeline")
-        self.timeline.valueChanged.connect(self._show_instant)
-        simulation.addWidget(self.timeline)
-        self.timeline_label = QLabel("t = --")
-        self.timeline_label.setObjectName("captureTimelineLabel")
-        self.timeline_label.setMinimumWidth(110)
-        simulation.addWidget(self.timeline_label)
-        self._animation = QTimer(self)
-        self._animation.setInterval(30)
-        self._animation.timeout.connect(self._animate_tick)
-        self.addToolBar(Qt.BottomToolBarArea, simulation)
-        self._reset_timeline()
 
     def _has_real_mcu(self) -> bool:
         return any(component.kind in MCU_KINDS for component in self.circuit.components.values())
@@ -549,28 +312,6 @@ class MainWindow(QMainWindow):
     def _set_hint(self, text: str) -> None:
         self.statusBar().showMessage(text, 0)
 
-    # --------------------------------------------------------------- palette
-    def _on_palette(self, what) -> None:
-        selected = self.act_probe if what == PROBE else self.act_ground if what == ComponentKind.GND else self.act_device
-        for action in self.mode_actions:
-            action.setChecked(action is selected)
-        self.scene.begin_placement(what)
-        self.view.setFocus()
-
-    def select_mode(self) -> None:
-        self.scene.begin_placement(None)
-        self.palette.clear_selection()
-        for action in self.mode_actions:
-            action.setChecked(action is self.act_select)
-        self.view.setFocus()
-        self._set_hint("Select / move. Click a pin to wire; double-click a device for properties.")
-
-    def pick_device(self) -> None:
-        self.select_mode()
-        self.palette.show()
-        self.palette.search.setFocus()
-        self.palette.search.selectAll()
-
     def _cursor_metrics(self, pos=None) -> None:
         if pos is not None:
             self._cursor_pos = self.scene.snap(pos)
@@ -578,20 +319,6 @@ class MainWindow(QMainWindow):
         hover = self.scene.hover_net_text((x, y))
         tail = f"  |  {hover}" if hover else ""
         self.cursor_label.setText(f"X {x}  Y {y}  |  {self.view.transform().m11() * 100:.0f}%{tail}")
-
-    def set_theme(self, name: str) -> None:
-        if name not in THEMES:
-            raise ValueError(f"unknown theme {name!r}")
-        theme = THEMES[name]
-        self.current_theme = name
-        apply_canvas_palette(theme)
-        self.setStyleSheet(theme.stylesheet)
-        self.scene.set_theme_colors(theme.canvas_bg, theme.grid_color)
-        if hasattr(self.palette, "overview"):
-            self.palette.overview.update()
-        self.scene._rebuild_title_block()
-        for tname, act in getattr(self, "theme_actions", {}).items():
-            act.setChecked(tname == name)
 
     def _script_namespace(self) -> dict:
         return {
@@ -608,15 +335,15 @@ class MainWindow(QMainWindow):
         }
 
     def _load_recent_projects(self) -> None:
-        settings = QSettings("PyVSM", "PyVSMWorkbench")
-        raw = settings.value("recent_projects", [])
+        raw = QSettings("PyVSM", "PyVSMWorkbench").value("recent_projects", []) if self._keep_preferences else []
         self._recent_files = [str(p) for p in raw if p][:8] if isinstance(raw, list) else []
         self._rebuild_recent_menu()
 
     def _record_recent_project(self, path: str | Path) -> None:
         s = str(Path(path).resolve())
         self._recent_files = [s] + [p for p in self._recent_files if p != s][:7]
-        QSettings("PyVSM", "PyVSMWorkbench").setValue("recent_projects", self._recent_files)
+        if self._keep_preferences:          # a window made by a test must not touch the list of the user
+            QSettings("PyVSM", "PyVSMWorkbench").setValue("recent_projects", self._recent_files)
         self._rebuild_recent_menu()
 
     def _rebuild_recent_menu(self) -> None:
@@ -830,6 +557,7 @@ class MainWindow(QMainWindow):
         self.sheet_tabs.setCurrentIndex(0)
         self.sheet_tabs.blockSignals(False)
         self.project_notes, self.project_path, self.project_name = notes, path, name
+        self._close_unused_instruments()
         self.circuit.load_dict(self._sheets[0][1])
         self.circuit.clear_history()
         self._reserve_refs()
@@ -843,6 +571,14 @@ class MainWindow(QMainWindow):
             self._update_title()
             changes = ", ".join(f"{old} -> {new}" for names in renamed.values() for old, new in names.items())
             self._set_hint(f"References used on several sheets were renumbered: {changes}")
+
+    def _close_unused_instruments(self) -> None:
+        """A panel without its part in the new design would only show an old measurement."""
+        present = {c["kind"] for _name, sheet in self._sheets for c in sheet["components"]}
+        for dock, kind in ((self.scope, ComponentKind.OSCILLOSCOPE), (self.logic_analyser, ComponentKind.LOGIC_ANALYSER),
+                           (self.counter, ComponentKind.COUNTER_TIMER), (self.siggen, ComponentKind.SIGNAL_GEN)):
+            if kind.value not in present:
+                dock.hide()
 
     def _may_replace(self) -> bool:
         return self._capture_worker is None and self._confirm_discard()
@@ -1036,6 +772,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.siggen.bind_circuit(self.circuit)
         self._refresh_debugger()
+        self._after_edit()
         if self._switching:
             return                              # another view of the same circuit
         if self.last_capture is not None:
@@ -1055,7 +792,63 @@ class MainWindow(QMainWindow):
             self._clear_plots()
             self.sim_label.setText("Edited - next step recompiles")
 
+    def _after_edit(self) -> None:
+        if self.circuit.last_change == "structure":
+            self.palette.show_used(c.kind for c in self.circuit.components.values())
+            self._check_timer.start()
+
     # ------------------------------------------------------------ diagnostics
+    def _check_in_background(self) -> None:
+        try:
+            project = self.project_circuit()
+            free = {f"{ref}.{pin.name} is not connected to anything." for ref, comp in project.components.items()
+                    if comp.kind in MCU_KINDS for pin in comp.pins}
+            # Free pins of a controller are normal. The full check still lists them.
+            self._diagnostics = [d for d in self.compiler.extract(project).diagnostics if d.message not in free]
+        except (ValueError, KeyError):
+            return                      # half an edit; the next one starts the check again
+        self._show_messages()
+
+    def _show_messages(self) -> None:
+        """Number of findings of the circuit check, always in sight, as text and as an icon."""
+        found = self._diagnostics if self.circuit.components else []
+        errors = sum(d.severity.lower() == "error" for d in found)
+        others = len(found) - errors
+        parts = [f"{n} {word}{'s' if n > 1 else ''}" for n, word in ((errors, "error"), (others, "message")) if n]
+        self.messages_button.setText(", ".join(parts) or "No messages")
+        self.messages_button.setIcon(tool_icon("message_error" if errors else "message_warning" if others else "message_ok"))
+        self.messages_button.setToolTip("\n".join(d.message for d in found[:12]) or "The circuit check found nothing")
+
+    def show_home(self) -> None:
+        if not self.suppress_dialogs:
+            HomeDialog(self).run()
+
+    def sample_circuit(self, name: str) -> CircuitGraph | None:
+        """First sheet of a sample for its picture, without opening it."""
+        from ..model.pdf_mwes import PDF_MWES
+        made = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS, **PERIPHERAL_DEMOS, **PDF_MWES}.get(name)
+        if made is not None:
+            return made()
+        files = {"CHC": "chc102_hmi/chc102_hmi_plant.json", "CHA": "cha102_hmi/cha102_hmi_plant.json"}
+        kind = name.split(" ")[0]
+        path = MCU_EXAMPLES / "ATMEGA328P" / files[name[:3]] if name[:3] in files else MCU_EXAMPLES / kind / "high.json"
+        if not path.is_file():
+            return None
+        circuit = CircuitGraph()
+        circuit.load_dict(load_sheets(path)[0][1])
+        return circuit
+
+    def find_component_dialog(self) -> None:
+        dlg = FindDialog(self.circuit, self)
+        if not self.suppress_dialogs and dlg.exec() == FindDialog.Accepted and dlg.chosen:
+            self._locate_component(dlg.chosen)
+
+    def show_property_tool(self) -> None:
+        dlg = PropertyTool(self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        if not self.suppress_dialogs:
+            dlg.show()
+
     def show_erc(self, errors_only: bool = False) -> bool:
         """Returns True when the circuit has no blocking errors. Run asks only about those."""
         ext = self.compiler.extract(self.project_circuit())
@@ -1439,6 +1232,9 @@ class MainWindow(QMainWindow):
         self.sim_state = "running"
         self.select_mode()
         self.scene.set_interactive(True)
+        keys = "   ".join(f"{i}: {ref}" for i, ref in enumerate(self.scene.actuators(), 1))
+        self._set_hint(f"Running. Click switches to operate them, or press {keys}" if keys else
+                       "Running. Values and wires can be changed while it runs; double-click a part for its values.")
         self._update_actions()
 
     def capture(self) -> None:
@@ -1473,6 +1269,7 @@ class MainWindow(QMainWindow):
     def _start_live(self, run: bool) -> None:
         self.scene.clear_results()
         self._clear_plots()
+        self._reveal_graph()
         self.last_capture = None
         if self.coordinator is None:
             self.coordinator = SimulationCoordinator(self.engine)
@@ -1859,6 +1656,10 @@ class MainWindow(QMainWindow):
             self._view_cache = (extracted, shown, sheet_view(extracted, *shown))
         return self._view_cache[2]
 
+    def _reveal_graph(self) -> None:
+        if self.circuit.probes or self.circuit.current_probes:
+            self._reveal(self.graph)
+
     def _reveal(self, dock) -> None:
         """Bring an instrument to the front once per run, so that closing it is respected."""
         if dock not in self._revealed:
@@ -1885,6 +1686,7 @@ class MainWindow(QMainWindow):
         self._animation.stop()
         self.act_animate.setChecked(False)
         self.act_animate.setEnabled(False)
+        self._show_timeline(False)
         self.timeline.blockSignals(True)
         self.timeline.setRange(0, 0)
         self.timeline.blockSignals(False)
@@ -1902,6 +1704,7 @@ class MainWindow(QMainWindow):
         self.timeline.blockSignals(False)
         self.timeline.setEnabled(True)
         self.act_animate.setEnabled(True)
+        self._show_timeline(True)
         self.timeline_label.setText(f"t = {format_si(self.coordinator.history_t[-1], 's')}")
 
     def _show_instant(self, index: int) -> None:

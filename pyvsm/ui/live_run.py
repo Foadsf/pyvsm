@@ -11,6 +11,9 @@ from ..live import LiveClient, LiveStore
 
 POLL_MS = 15
 
+SPEEDS = (("1/1000 speed", 1e-3), ("1/100 speed", 1e-2), ("1/10 speed", 0.1), ("Real time", 1.0), ("10x speed", 10.0),
+          ("Maximum speed", 0.0))
+
 
 class LiveRun(QObject):
     updated = Signal(list)          # the new frames

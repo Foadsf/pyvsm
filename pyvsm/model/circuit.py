@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import copy
 import math
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from .catalog import SPECS, create_component, validate_param
@@ -47,6 +47,7 @@ class CircuitGraph:
         self._redo: list[tuple[str, dict[str, Any]]] = []
         self._listeners: list[Callable[[], None]] = []
         self._wire_counter = 0
+        self._batch = False              # inside `edit`
         self.last_change = "structure"   # "live" = interactive param tweak: views update in place, no rebuild
 
     # ------------------------------------------------------------ listeners
@@ -54,12 +55,15 @@ class CircuitGraph:
         self._listeners.append(fn)
 
     def _notify(self, live: bool = False) -> None:
+        if self._batch:
+            return
         self.last_change = "live" if live else "structure"
         for fn in list(self._listeners):
             fn()
 
     # ------------------------------------------------------------- snapshot
     def to_dict(self) -> dict[str, Any]:
+        """All of it is new: later changes of the circuit do not reach it. Parameter values are plain scalars."""
         out: dict[str, Any] = {
             "components": [c.to_dict() for c in self.components.values()],
             "wires": [w.to_dict() for w in self.wires.values()],
@@ -119,8 +123,29 @@ class CircuitGraph:
             self.simulation = updated
             self._notify()
 
+    @contextmanager
+    def edit(self, label: str):
+        """Several changes as one: one undo step and one notification, none of either if nothing changed."""
+        if self._batch:
+            yield
+            return
+        before, redo = self.to_dict(), list(self._redo)
+        self._push(label)
+        self._batch = True
+        try:
+            yield
+        finally:
+            self._batch = False
+            if self.to_dict() == before:
+                self._undo.pop()
+                self._redo = redo
+            else:
+                self._notify()
+
     def _push(self, label: str) -> None:
-        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        if self._batch:
+            return
+        self._undo.append((label, self.to_dict()))
         del self._undo[:-_MAX_UNDO]
         self._redo.clear()
 
@@ -137,7 +162,7 @@ class CircuitGraph:
         if not self._undo:
             return False
         label, snap = self._undo.pop()
-        self._redo.append((label, copy.deepcopy(self.to_dict())))
+        self._redo.append((label, self.to_dict()))
         self.load_dict(snap)
         self._notify()
         return True
@@ -146,7 +171,7 @@ class CircuitGraph:
         if not self._redo:
             return False
         label, snap = self._redo.pop()
-        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        self._undo.append((label, self.to_dict()))
         self.load_dict(snap)
         self._notify()
         return True

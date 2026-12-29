@@ -6,13 +6,14 @@ import csv
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter
+from PySide6.QtGui import QBrush, QPainter
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
+from .themes import theme_color
 from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value
 
 
@@ -94,7 +95,7 @@ class BomExplorerDialog(QDialog):
 
         summary = QLabel(f"{len(self._rows)} components  |  {len(circuit.wires)} wire segments  |  "
                          f"{len(circuit.probes)} voltage probes  |  {len(circuit.current_probes)} current probes")
-        summary.setStyleSheet("color:#455761; padding:3px;")
+        summary.setStyleSheet(" padding:3px;")
 
         buttons = QHBoxLayout()
         export_btn = QPushButton("Export BOM CSV...")
@@ -258,13 +259,13 @@ class PickDeviceDialog(QDialog):
         self.list.itemDoubleClicked.connect(lambda _it: self._accept_current())
 
         self._preview_scene = QGraphicsScene(-200, -200, 400, 400)
-        self._preview_scene.setBackgroundBrush(QBrush(QColor("#ffffef")))
+        self._preview_scene.setBackgroundBrush(QBrush(theme_color("canvas_bg")))
         self.preview = QGraphicsView(self._preview_scene)
         self.preview.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         self.preview.setMinimumWidth(260)
         self.details = QLabel("")
         self.details.setWordWrap(True)
-        self.details.setStyleSheet("font-family:Consolas; padding:4px; color:#27363e;")
+        self.details.setStyleSheet("font-family:Consolas; padding:4px;")
 
         right = QVBoxLayout()
         right.addWidget(QLabel("Symbol Preview"))

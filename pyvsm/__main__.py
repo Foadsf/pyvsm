@@ -125,7 +125,10 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError, KeyError, TypeError) as exc:
             print(f"Cannot open project: {exc}", file=sys.stderr)
             return 2
+    window.restore_preferences()
     window.show()
+    if not args.project:
+        QTimer.singleShot(0, window.show_home)
     if window.engine is not None:
         QTimer.singleShot(500, window.live.keep_warm)
     return app.exec()
