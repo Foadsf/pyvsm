@@ -105,6 +105,10 @@ def _file_name(path: Path) -> bytes:
     raise SimulationError(f"ngspice cannot open {path}; set NGSPICE_CODE_MODEL_DIR to a folder with a plain name")
 
 
+# A part of ngspice's own event-driven kind ("A..."), or something that ngspice turns into one or reads from a file.
+_MAY_NEED_MODELS = re.compile(r"^\s*(a|\*#|\.inc|\.lib|\.control)|\b(poly|table|laplace|freq|cheby\w*)\b", re.I | re.M)
+
+
 def _only_the_time_step(log: str) -> bool:
     """Whether the time step is all that ngspice complains about. Version 46 calls the last one 0, version 42 -1e-19."""
     return len(re.findall("timestep too small", log, re.I)) == 1 and not re.search("fatal error|error on line", log, re.I)
@@ -118,7 +122,8 @@ class LibNgspiceEngine(SimulationEngine):
     _has_step_callback = False      # set by a live session, for the rest of the process
     _library_path: str | None = None
     _dll_directory = None
-    _code_models: list[str] = []
+    _code_models: list[str] = []            # loaded
+    _models_to_load: list[Path] = []        # known, but no circuit needed them yet
 
     def __init__(self, path: str | None = None) -> None:
         self.path = path or find_library_path()
@@ -167,9 +172,8 @@ class LibNgspiceEngine(SimulationEngine):
             if lib.ngSpice_Init(*cbs, None) != 0:
                 raise SimulationError("ngSpice_Init failed")
             LibNgspiceEngine._callbacks = cbs  # keep alive for the process lifetime
-            # Shared-library initialization does not read the installation's
-            # spinit. Load its own analog XSPICE models so installed device
-            # macros using aswitch work on the same terms as the CLI.
+            # Shared-library initialization does not read the installation's spinit, so its XSPICE models
+            # (aswitch in device macros, the logic parts) are loaded here, by `_use_models`.
             configured = os.environ.get("NGSPICE_CODE_MODEL_DIR")
             directories = [Path(configured)] if configured else [
                 Path(self.path).parent.parent / "lib/ngspice",
@@ -184,21 +188,45 @@ class LibNgspiceEngine(SimulationEngine):
             for extra in ("digital.cm", "xtradev.cm"):
                 if analog is not None and analog.with_name(extra).is_file():
                     code_models.append(analog.with_name(extra))
-            LibNgspiceEngine._code_models = []
-            for model in code_models:
-                before = len(LibNgspiceEngine._log)
-                # `codemodel` splits its argument at spaces and keeps quotes as part of the name,
-                # but the value of a variable stays one word.
-                lib.ngSpice_Command(b'set pyvsm_model="' + _file_name(model) + b'"')
-                code = lib.ngSpice_Command(b"codemodel $pyvsm_model")
-                # It can also return 0 after an actual load error.
-                output = "\n".join(LibNgspiceEngine._log[before:]).lower()
-                if code != 0 or any(t in output for t in ("error opening", "not found", "failed", "unable", "could not")):
-                    raise SimulationError(f"ngspice could not load {model.name} code models: " + output)
-                LibNgspiceEngine._code_models.append(str(model))
+            LibNgspiceEngine._code_models, LibNgspiceEngine._models_to_load = [], code_models
             LibNgspiceEngine._lib = lib
             LibNgspiceEngine._library_path = self.path
             return lib
+
+    def load_models(self) -> None:
+        """Load the XSPICE models now. Every simulation does this itself when its circuit has such parts."""
+        with _LOCK:
+            self._use_models(self._ensure_loaded(), "A")
+
+    @staticmethod
+    def _use_models(lib, deck: str) -> None:
+        """Load the XSPICE models if this deck may need them. Call it before the deck is given to ngspice.
+
+        At every time step ngspice walks through all types of parts it knows, in the circuit or not. The
+        types of the three libraries make that a quarter slower, so they stay out until a circuit has one.
+        """
+        if not LibNgspiceEngine._models_to_load or not _MAY_NEED_MODELS.search(deck):
+            return
+        log = LibNgspiceEngine._log
+        for _ in range(1000):                       # a circuit has a table with one place per known type
+            log.clear()
+            lib.ngSpice_Command(b"remcirc")
+            if log:                                 # "there is no circuit loaded"
+                break
+        while LibNgspiceEngine._models_to_load:
+            model = LibNgspiceEngine._models_to_load[0]
+            log.clear()
+            # `codemodel` splits its argument at spaces and keeps quotes as part of the name,
+            # but the value of a variable stays one word.
+            lib.ngSpice_Command(b'set pyvsm_model="' + _file_name(model) + b'"')
+            code = lib.ngSpice_Command(b"codemodel $pyvsm_model")
+            # It can also return 0 after an actual load error.
+            output = "\n".join(log).lower()
+            if code != 0 or any(t in output for t in ("error opening", "not found", "failed", "unable", "could not")):
+                raise SimulationError(f"ngspice could not load {model.name} code models: " + output)
+            LibNgspiceEngine._code_models.append(str(model))
+            LibNgspiceEngine._models_to_load.pop(0)
+        log.clear()
 
     @staticmethod
     def _samples_to_the_end(lib, plot: bytes, deck: str) -> int:
@@ -227,6 +255,7 @@ class LibNgspiceEngine(SimulationEngine):
             lines = [ln for ln in deck.splitlines() if ln.strip()]
             arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
             lib.ngSpice_Command(b"destroy all")
+            self._use_models(lib, deck)
             if lib.ngSpice_Circ(arr) != 0:
                 raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
             if lib.ngSpice_Command(b"run") != 0:
@@ -279,6 +308,7 @@ class LibNgspiceEngine(SimulationEngine):
             lines = [ln for ln in deck.splitlines() if ln.strip()]
             arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
             lib.ngSpice_Command(b"destroy all")
+            self._use_models(lib, deck)
             if lib.ngSpice_Circ(arr) != 0:
                 raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
             if lib.ngSpice_Command(b"run") != 0:
@@ -319,6 +349,7 @@ class LibNgspiceEngine(SimulationEngine):
             lines = [ln for ln in deck.splitlines() if ln.strip()]
             arr = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
             lib.ngSpice_Command(b"destroy all")
+            self._use_models(lib, deck)
             if lib.ngSpice_Circ(arr) != 0:
                 raise SimulationError("ngSpice_Circ rejected the deck:\n" + "".join(LibNgspiceEngine._log)[-1500:])
             if lib.ngSpice_Command(b"run") != 0:

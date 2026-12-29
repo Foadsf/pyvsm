@@ -357,6 +357,9 @@ class LiveSession:
             if self._running:
                 self._command("delete all")
             self._lib.ngSpice_Command(b"destroy all")
+            if self._running:
+                self._lib.ngSpice_Command(b"remcirc")       # the circuit before a change of the wiring
+            LibNgspiceEngine._use_models(self._lib, "\n".join(lines))
             LibNgspiceEngine._log.clear()
             deck_array = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
             code = self._lib.ngSpice_Circ(deck_array)

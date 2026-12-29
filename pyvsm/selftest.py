@@ -10,6 +10,7 @@ from pathlib import Path
 def check_library() -> str:
     from .engine.ngspice_lib import LibNgspiceEngine
     engine = LibNgspiceEngine()
+    engine.load_models()
     mid = engine.run_dc_op("* self-test\nV1 in 0 DC 5\nR1 in mid 1k\nR2 mid 0 1k\n").v("mid")
     if abs(mid - 2.5) > 1e-3:
         raise RuntimeError(f"a divider of 5 V gave {mid} V instead of 2.5 V")

@@ -29,6 +29,7 @@ ATMEGA_LED = Path(capture.__file__).parents[1] / "mcu" / "examples" / "ATMEGA328
 
 def installed_models() -> list[Path]:
     """On Linux ngspice loads its models itself, so the list of the engine is empty there."""
+    LibNgspiceEngine().load_models()
     loaded = [Path(m) for m in LibNgspiceEngine._code_models]
     folder = next((d for d in Path("/usr/lib").glob("**/ngspice") if (d / "analog.cm").is_file()), None) if not loaded else None
     return [folder / name for name in MODELS if (folder / name).is_file()] if folder else loaded
