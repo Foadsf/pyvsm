@@ -114,6 +114,8 @@ class LayoutMixin:
         self.act_stop = act("Stop", self.stop, "Ctrl+F12", icon="stop")
         self.act_capture = act("Capture", self.capture, "Shift+F10", icon="capture",
                                tip="Compute the given time span as one batch, then replay it")
+        self.act_gdb = act("Port for GDB or LLDB", self.set_gdb, None, True,
+                           tip="Let another debugger on this computer control the controllers of the circuit")
         self.act_check = act("Check Circuit (ERC)", self.show_erc, icon="check")
         self.act_export_erc = act("Export ERC Report (.erc)...", self.export_erc_dialog)
         self.act_sim_log = act("View Simulation Log...", self.show_simulation_log, "Ctrl+L")
@@ -273,7 +275,7 @@ class LayoutMixin:
              self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
              self.act_check_reference)
         fill(mb.addMenu("De&bug"), self.act_play, self.act_step, self.act_pause, self.act_stop, None, self.act_capture,
-             None, self.debugger.toggleViewAction(), self.act_pic_firmware, self.act_mcu_backends, None, self.act_sim_log)
+             None, self.debugger.toggleViewAction(), self.act_gdb, self.act_pic_firmware, self.act_mcu_backends, None, self.act_sim_log)
         fill(mb.addMenu("&Library"), self.act_pick_device, self.act_lib_manager, self.act_plugin_manager)
         self._sample_menu(mb.addMenu("&Samples"))
         fill(mb.addMenu("&Help"), self.act_shortcuts, self.act_setup)

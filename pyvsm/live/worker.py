@@ -19,6 +19,7 @@ import traceback
 FRAME_S = 1 / 30        # shortest time between two result frames
 BUDGET_S = 0.015        # computing time between two looks at the command queue
 MAX_LAG_S = 0.1         # behind real time by more than this: slow down instead of catching up
+GDB_PORT = 3333         # port of the first controller for GDB and LLDB, the usual one of hardware debuggers
 
 
 def read_message(stream):
@@ -53,6 +54,8 @@ class Worker:
         self.sent_extracted = None
         self.source = False                 # send source position and variables while paused
         self.halt: dict | None = None       # the breakpoint that caused the pause, for the next frame
+        self.gdb = None                     # the ports for other debuggers, see `pyvsm.debug.gdb_server`
+        self.held: list[str] = []           # the controllers that such a debugger holds
         self._set_clock()
         threading.Thread(target=self._read, args=(stdin,), daemon=True).start()
 
@@ -100,6 +103,8 @@ class Worker:
         elif name == "uart":
             ref, data = args
             self.send_uart(ref, data)
+        elif name == "gdb":
+            self.open_gdb() if args[0] else self.close_gdb()
         elif name == "ack":
             self.awaiting_ack = False
         elif name == "close":
@@ -127,7 +132,65 @@ class Worker:
             return
         self.go()
 
+    # Another debugger -------------------------------------------------------------
+    def open_gdb(self) -> None:
+        """A port for GDB or LLDB for every controller that can have one, on this computer only."""
+        from ..debug.gdb_server import GdbServer
+        from ..debug.gdb_targets import make_target
+        self.close_gdb()
+        refs, refused = [], []
+        for ref in self.session.cores:
+            try:
+                make_target(self.session, ref)
+                refs.append(ref)
+            except ValueError as exc:
+                refused.append(str(exc))
+        if not refs:
+            self.send("notice", "; ".join(refused) or "The circuit has no controller to debug.")
+            self.send("gdb", {})
+            return
+        log = lambda text: self.send("notice", text.removeprefix("gdb: "))
+        try:
+            self.gdb = GdbServer(self.session, {ref: GDB_PORT + k for k, ref in enumerate(refs)}, wait=False, log=log)
+        except OSError:                             # another program has the usual ports
+            self.gdb = GdbServer(self.session, dict.fromkeys(refs, 0), wait=False, log=log)
+        self.send("gdb", self.gdb.ports)
+
+    def close_gdb(self) -> None:
+        if self.gdb:
+            self.gdb.close()
+            self.gdb, self.held = None, []
+            self.dirty = True
+            self._set_clock()
+
+    def serve_gdb(self) -> bool:
+        """Answer the debuggers; whether they let the circuit go on."""
+        if not self.gdb:
+            return True
+        self.gdb.poll()
+        if self.gdb.stopping:
+            self.close_gdb()
+            self.send("gdb", {})
+            return True
+        if self.gdb.holders != self.held:
+            self.held, self.dirty = self.gdb.holders, True
+        if self.held:
+            self._set_clock()                       # time stands still meanwhile, there is nothing to catch up
+        return not self.held
+
+    def advance(self, duration: float) -> None:
+        try:
+            self.session.advance_wall(duration, BUDGET_S)
+        except Exception as exc:
+            if self.session.failed or not (self.gdb and self.gdb.clients):
+                raise
+            self.gdb.fault(str(exc))                # the debugger shows where the firmware failed
+
     def check_halt(self) -> None:
+        if self.gdb and self.session.halt and self.session.halt.get("ref") in self.gdb.clients:
+            self.gdb.report()                       # the stop belongs to that debugger
+            self.session.halt = None
+            self.dirty = True
         if self.session.halt:
             self.halt, self.session.halt = self.session.halt, None
             self.running, self.dirty = False, True
@@ -143,6 +206,8 @@ class Worker:
         self._connect_decoders()
         self.source = bool(options.get("source"))
         self.set_breakpoints(*options.get("breakpoints", ([], [])))
+        if options.get("gdb"):
+            self.open_gdb()
         self.running = bool(options.get("run", True))
         self.dirty = True
         self._set_clock()
@@ -223,7 +288,8 @@ class Worker:
             self.rate_from = (now, s.time)
         return {"time": s.time, "running": self.running, "rate": self.rate if self.running else None,
                 "steps": self.steps_done, "extracted": extracted, "volts": s.voltages(), "currents": s.currents(),
-                "t": t, "v": volts, "i": amps, "cores": cores, "devices": devices, "serial": serial, "rebuilds": s.rebuilds, "halt": halt}
+                "t": t, "v": volts, "i": amps, "cores": cores, "devices": devices, "serial": serial, "rebuilds": s.rebuilds, "halt": halt,
+                "held": self.held}
 
     # --------------------------------------------------------------------- loop
     def loop(self) -> None:
@@ -233,19 +299,20 @@ class Worker:
             if frame_due and (now - self.last_frame >= FRAME_S or not self.running):
                 self.send("frame", self.frame())
                 self.last_frame, self.dirty, self.awaiting_ack = now, False, True
-            wait = 3600.0
-            if self.running and self.session:
+            free = self.serve_gdb()
+            wait = 0.01 if self.gdb else 3600.0
+            if self.running and self.session and free:
                 wall, begin = self.clock
                 ahead = begin + (now - wall) * self.speed - self.session.time if self.speed else 1.0
                 if self.speed and ahead > MAX_LAG_S * self.speed:
                     self.clock = (now - MAX_LAG_S, self.session.time)
                 if ahead > 0:
-                    self.session.advance_wall(ahead, BUDGET_S)
+                    self.advance(ahead)
                     self.dirty = True
                     self.check_halt()
                     wait = 0.0
                 else:
-                    wait = min(0.02, -ahead / self.speed + 0.002)
+                    wait = min(0.01 if self.gdb else 0.02, -ahead / self.speed + 0.002)
             if frame_due:
                 wait = min(wait, FRAME_S)
             try:
@@ -281,6 +348,10 @@ def main() -> int:
         worker.send("error", str(exc) if expected else f"{type(exc).__name__}: {exc}", traceback.format_exc())
         return 1
     finally:
+        try:
+            worker.close_gdb()
+        except OSError:                             # the window is gone
+            pass
         if worker.session:
             worker.session.close()
     return 0

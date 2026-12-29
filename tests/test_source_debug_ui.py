@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import shutil
+import socket
 import time
 
 import pytest
@@ -149,3 +150,70 @@ def test_missing_sources_and_firmware_without_debug_information(win, tmp_path):
     assert "ELF" in panel.position.text() and panel.view.toPlainText() == ""
     win.circuit.set_param("U1", "firmware", "")
     assert "no firmware file" in panel.position.text()
+
+
+class Debugger:
+    """As much of GDB as this test needs."""
+
+    def __init__(self, port: int) -> None:
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.socket.settimeout(0.01)
+        self.data = b""
+
+    def ask(self, packet: str) -> str:
+        self.send(packet)
+        return self.receive()
+
+    def send(self, packet: str) -> None:
+        self.socket.sendall(b"$" + packet.encode() + b"#%02x" % (sum(packet.encode()) & 255))
+
+    def receive(self) -> str:
+        def arrived():
+            try:
+                self.data += self.socket.recv(4096)
+            except TimeoutError:
+                pass
+            return b"#" in self.data and len(self.data) >= self.data.index(b"#") + 3
+        wait(arrived)
+        packet, self.data = self.data[self.data.index(b"$") + 1:self.data.index(b"#")], self.data[self.data.index(b"#") + 3:]
+        self.socket.sendall(b"+")
+        return packet.decode()
+
+
+@needs_ngspice
+def test_another_debugger_holds_and_releases_the_running_circuit(win):
+    win.load_demo(STM32)
+    ports = []
+    win.live.gdb_ports.connect(ports.append)
+    win.act_gdb.trigger()
+    assert win.act_gdb.isChecked()
+    win.play()
+    wait(lambda: ports and win.live.store.time > 0.01)
+    assert set(ports[0]) == {"U1"} and str(ports[0]["U1"]) in win.statusBar().currentMessage()
+
+    debugger = Debugger(ports[0]["U1"])
+    assert debugger.ask("?").startswith("T05")
+    wait(lambda: "HELD BY DEBUGGER" in win.sim_label.text())
+    held = win.live.store.time
+    QTest.qWait(300)
+    assert win.live.store.time == held and win.sim_state == "running"
+
+    before = debugger.ask("g")
+    assert debugger.ask("s").startswith("T05") and debugger.ask("g") != before
+    debugger.send("c")
+    wait(lambda: win.live.store.time > held + 0.02)         # it goes on, without a jump over the time that it stood still
+    assert "HELD" not in win.sim_label.text() and win.live.store.time < held + 5
+
+    win.act_gdb.trigger()
+    wait(lambda: ports[-1] != ports[0] or debugger_gone(debugger))
+    now = win.live.store.time
+    wait(lambda: win.live.store.time > now + 0.02)
+
+
+def debugger_gone(debugger) -> bool:
+    try:
+        return debugger.socket.recv(100) == b""
+    except TimeoutError:
+        return False
+    except OSError:
+        return True

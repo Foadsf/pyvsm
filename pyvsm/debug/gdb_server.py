@@ -61,6 +61,7 @@ class _Port:
 
     def __init__(self, server: "GdbServer", ref: str, port: int) -> None:
         self.server, self.ref = server, ref
+        self.target: CoreTarget = make_target(server.session, ref)
         self.listener = socket.socket()
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):              # Windows would let a second program take the port
             self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -74,7 +75,6 @@ class _Port:
             raise
         self.listener.setblocking(False)
         self.port = self.listener.getsockname()[1]
-        self.target: CoreTarget = make_target(server.session, ref)
         self.client: socket.socket | None = None
         self.halted = False
         self.reset_state()
@@ -425,6 +425,16 @@ class GdbServer:
     def halted(self) -> bool:
         """The circuit must not advance now."""
         return self.waiting or any(entry.halted for entry in self._ports.values())
+
+    @property
+    def holders(self) -> list[str]:
+        """The controllers that a debugger holds."""
+        return [ref for ref, entry in self._ports.items() if entry.halted]
+
+    @property
+    def clients(self) -> list[str]:
+        """The controllers with a debugger."""
+        return [ref for ref, entry in self._ports.items() if entry.client is not None]
 
     def poll(self, timeout: float = 0.0) -> None:
         """Handle what the clients have sent; wait up to `timeout` seconds for it."""

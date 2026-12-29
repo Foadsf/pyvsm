@@ -19,12 +19,14 @@ class LiveRun(QObject):
     updated = Signal(list)          # the new frames
     failed = Signal(str)
     message = Signal(str)
+    gdb_ports = Signal(dict)        # controller: TCP port for GDB or LLDB; empty when they are closed
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.client: LiveClient | None = None
         self.store = LiveStore()
         self.speed = 1.0
+        self.gdb = False                # open these ports with every run
         self._warm = False
         self._steps = self._shown_steps = 0
         self._timer = QTimer(self)
@@ -47,13 +49,18 @@ class LiveRun(QObject):
         self.close()
         self.store, self._steps, self._shown_steps = LiveStore(), 0, 0
         self.client = LiveClient(circuit, base_dir, run=run, speed=self.speed, breakpoints=breakpoints, source=True,
-                                 only_connected=True)
+                                 only_connected=True, gdb=self.gdb)
         self._timer.start()
 
     def set_speed(self, speed: float) -> None:
         self.speed = speed
         if self.client:
             self.client.set_speed(speed)
+
+    def set_gdb(self, on: bool) -> None:
+        self.gdb = on
+        if self.client:
+            self.client.set_gdb(on)
 
     def step(self, dt_s: float, timeout_s: float = 60.0) -> bool:
         """One step; returns when its result is shown. The window keeps painting meanwhile."""
@@ -82,6 +89,8 @@ class LiveRun(QObject):
             elif message[0] == "error":
                 self._fail(message[1])
                 return
+            elif message[0] == "gdb":
+                self.gdb_ports.emit(message[1])
             else:
                 self.message.emit(message[1] if message[0] == "notice" else f"Edit not applied yet: {message[1]}")
         if frames:

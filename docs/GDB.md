@@ -1,6 +1,6 @@
 # GDB port
 
-PyVSM can run a circuit without a window and offer its controllers to a debugger: GDB, LLDB or a development environment that drives one of them connects over TCP and debugs the firmware that runs in the simulated circuit. The circuit stops together with the controller: while the debugger has the controller halted, simulated time does not advance.
+PyVSM can offer the controllers of a circuit to a debugger, with or without its window: GDB, LLDB or a development environment that drives one of them connects over TCP and debugs the firmware that runs in the simulated circuit. The circuit stops together with the controller: while the debugger has the controller halted, simulated time does not advance.
 
 | Controller (built-in core) | Debuggers it was tested with |
 |---|---|
@@ -10,7 +10,11 @@ PyVSM can run a circuit without a window and offer its controllers to a debugger
 
 The 8051, the PIC controllers, the Python script part and the ATmega328P through libsimavr have no GDB port.
 
-## Start
+## Start in the window
+
+Switch on **Debug > Port for GDB or LLDB** and press Run. The status bar names the port of every controller, 3333 for the first one, or other free ports if a program uses these. Only programs on this computer reach them. Connecting halts the circuit, as a debugger expects; the time display then shows who holds it, and the instruments keep their contents. While a debugger is connected, the breakpoints and steps of the window are off for this controller.
+
+## Start without a window
 
 ```
 pyvsm project.json --gdb U1:3333

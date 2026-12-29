@@ -102,6 +102,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.live.updated.connect(self._on_live_frames)
         self.live.failed.connect(self._on_live_error)
         self.live.message.connect(self._set_hint)
+        self.live.gdb_ports.connect(self._show_gdb_ports)
         self._revealed: set = set()         # instruments this run has already brought to the front
         self._live_shown: dict[str, float] = {}
         self._lcd_text: dict[str, bytearray] = {}
@@ -1549,11 +1550,22 @@ class MainWindow(LayoutMixin, QMainWindow):
             self.timeline.setEnabled(False)
         rate = store.rate
         pace = "" if held or rate is None else f"   {rate * 100:.0f}% of real time" if rate >= .1 else f"   {rate * 100:.2g}% of real time"
-        self.sim_label.setText(f"t = {format_si(store.time, 's')}   {self.sim_state.upper()}{pace}")
+        state = f"{', '.join(frame['held'])} HELD BY DEBUGGER" if frame["held"] else self.sim_state.upper()
+        self.sim_label.setText(f"t = {format_si(store.time, 's')}   {state}{'' if frame['held'] else pace}")
         self.sim_label.setToolTip("The computer is slower than the requested speed; simulated time stays exact."
                                   if rate is not None and self.live.speed and rate < 0.9 * self.live.speed else "")
 
     # ---------------------------------------------------------- source-level debugging
+    def set_gdb(self, on: bool) -> None:
+        self.live.set_gdb(on)
+        if not self.live.active:
+            self._set_hint("Every run opens a port for GDB and LLDB from now on. Press Run." if on else "No port for other debuggers.")
+
+    def _show_gdb_ports(self, ports: dict) -> None:
+        if ports:
+            self._set_hint("Debugger ports on this computer:  " + ",  ".join(f"{ref} {port}" for ref, port in ports.items())
+                           + f".  GDB: target remote localhost:{next(iter(ports.values()))}   LLDB: gdb-remote {next(iter(ports.values()))}")
+
     def _firmware_files(self) -> dict[str, Path | None]:
         """Controllers with source-level debugging and their firmware files."""
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
