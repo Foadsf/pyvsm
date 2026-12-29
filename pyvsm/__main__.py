@@ -25,7 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", help="write capture JSON to this path")
     parser.add_argument("--create-mcu-examples", metavar="DIRECTORY", help="build editable three-target GPIO examples")
     parser.add_argument("--hil-server", action="store_true", help="run continuous interactive HIL co-simulation server (libsimavr + ngspice)")
-    parser.add_argument("--host", default="127.0.0.1", help="HIL server bind host (default 127.0.0.1)")
+    parser.add_argument("--gdb", action="append", metavar="REF:PORT",
+                        help="run the circuit without a window and offer a GDB port for a controller, e.g. U1:3333 (repeatable; port 0: any free)")
+    parser.add_argument("--gdb-nowait", action="store_true", help="with --gdb: run at once instead of waiting for a debugger")
+    parser.add_argument("--host", default="127.0.0.1", help="HIL or GDB server bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=19102, help="HIL TCP JSON-line port (default 19102)")
     parser.add_argument("--http-port", type=int, default=19103, help="HIL HTTP telemetry port (0 to disable, default 19103)")
     parser.add_argument("--uart-port", type=int, help="offer the UART of the board as a raw TCP port (0: any free port)")
@@ -55,6 +58,18 @@ def main(argv: list[str] | None = None) -> int:
         except (PyvsmError, ValueError, OSError) as exc:
             print(f"Cannot convert .pdsprj: {exc}", file=sys.stderr)
             return 1
+    if args.gdb:
+        from .debug.gdb_server import serve_project
+        from .engine.base import SimulationError
+        if not args.project:
+            parser.error("--gdb requires a project JSON")
+        try:
+            serve_project(args.project, args.gdb, host=args.host, speed=args.speed, wait=not args.gdb_nowait,
+                          firmware=args.firmware, exit_with_stdin=args.exit_with_stdin)
+        except (SimulationError, RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+            print(f"GDB server failed: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.hil_server:
         from .engine.base import SimulationError
         from .mcu.hil_server import serve_hil
