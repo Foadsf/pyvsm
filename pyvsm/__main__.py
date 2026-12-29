@@ -10,6 +10,49 @@ import os
 from . import __version__
 
 
+def _pairs(items, parser) -> dict:
+    out = {}
+    for item in items or []:
+        name, sign, value = item.partition("=")
+        if not sign:
+            parser.error(f"write {item!r} as NAME=VALUE")
+        out[name] = {"true": True, "false": False}.get(value.lower(), value)
+    return out
+
+
+def _reference(args, parser) -> int:
+    import json
+    from .engine.base import SimulationError
+    from .model import reference
+    try:
+        if args.check_reference:
+            report = reference.check_reference(args.project)
+            print(json.dumps(report, indent=2) if args.json else reference.report_text(report))
+            return 0 if report["passed"] else 1
+        settings = _pairs(args.setting, parser)
+        if args.duration is not None:
+            settings["duration_s"] = args.duration
+        if args.max_step is not None:
+            settings["max_step_s"] = args.max_step
+        analysis = None
+        if args.analysis or settings:
+            old = (reference.stored(args.project) or {}).get("analysis", {})
+            kind = args.analysis or old.get("type")
+            analysis = {**(old if old.get("type") == kind else {}), **settings}
+            if kind:
+                analysis["type"] = kind
+        saved = reference.save_reference(args.project, analysis, args.signal, _pairs(args.tolerance, parser), args.register)
+        summary = {"analysis": saved["analysis"], "signals": [s["name"] for s in saved["signals"]],
+                   "digital": sorted(saved.get("digital", {})), "tolerance": saved["tolerance"]}
+        print(json.dumps(summary, indent=2) if args.json else
+              f"Reference saved in {args.project}: {saved['analysis']['type']} analysis, "
+              f"{', '.join(summary['signals']) or 'no waveforms'}")
+        return 0
+    except (SimulationError, ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        print(f"Reference failed: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv == ["--live-worker"]:              # started by the window, talks a binary protocol
@@ -37,7 +80,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
     parser.add_argument("--inspect-pdsprj", metavar="FILE", help="inspect a .pdsprj project container and emit a JSON report")
     parser.add_argument("--convert-pdsprj", metavar="FILE", help="convert a .pdsprj project into a PyVSM JSON schematic")
+    parser.add_argument("--save-reference", action="store_true", help="record reference results in the project")
+    parser.add_argument("--check-reference", action="store_true", help="compare with the reference results; exit code 1 on deviation")
+    parser.add_argument("--analysis", choices=("tran", "live", "op", "ac", "dc"), help="analysis to record (default: by circuit)")
+    parser.add_argument("--signal", action="append", help="signal to record: probe, net label, R1.A or I(R1); repeatable")
+    parser.add_argument("--setting", action="append", metavar="NAME=VALUE",
+                        help="analysis setting such as source=V1, start=0, f_stop=1Meg, uic=true; repeatable")
+    parser.add_argument("--tolerance", action="append", metavar="NAME=VALUE",
+                        help="rel, abs_v, abs_a, time_s, abs_db or abs_deg; repeatable")
+    parser.add_argument("--register", action="append", metavar="REF.NAME", help="controller register to record (live); repeatable")
+    parser.add_argument("--json", action="store_true", help="print the reference report as JSON")
     args = parser.parse_args(argv)
+    if args.save_reference or args.check_reference:
+        if not args.project:
+            parser.error("--save-reference and --check-reference require a project JSON")
+        if args.save_reference and args.check_reference:
+            parser.error("choose one of --save-reference and --check-reference")
+        return _reference(args, parser)
     if args.inspect_pdsprj:
         from .pdsprj.cli.main import main as pdsprj_main
         cli_args = ["inspect", "--project", args.inspect_pdsprj]

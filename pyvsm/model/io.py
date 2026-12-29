@@ -11,9 +11,19 @@ from .sheets import absolute_firmware, flatten, load_sheets, relative_firmware, 
 SCHEMA = 1
 
 
-def save_project(circuit: CircuitGraph, path: str | Path) -> None:
+def save_project(circuit: CircuitGraph, path: str | Path, keep_from: str | Path | None = "") -> None:
+    """`keep_from` is the file whose reference results go into the new one: by default the file that is
+    overwritten; give the previous file name for "save as", or None for none."""
     directory = Path(path).resolve().parent
     data = {"schema": SCHEMA, "generator": "pyvsm", **relative_firmware(circuit.to_dict(), directory)}
+    source = path if keep_from == "" else keep_from
+    if source is not None:
+        try:
+            previous = json.loads(Path(source).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = None
+        if isinstance(previous, dict) and "reference" in previous:
+            data["reference"] = previous["reference"]
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
