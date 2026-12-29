@@ -450,8 +450,8 @@ def test_program_code_of_an_unused_child_sheet_is_not_trusted(win, tmp_path, mon
 def test_the_server_for_assistants_draws_buses_and_sheets(tmp_path):
     tools = Tools(Workspace(tmp_path))
 
-    def call(name, **arguments):
-        answer = tools.call(name, arguments)
+    def call(tool, **arguments):
+        answer = tools.call(tool, arguments)
         assert not answer["isError"], answer["content"][0]["text"]
         return answer["structuredContent"]
 
@@ -529,3 +529,57 @@ def test_a_click_on_a_bus_label_picks_it(win):
     win.circuit.add_component(K.NET_LABEL, (10, 0), params={"label": "D[0..3]"})
     click(win, (10, 0))
     assert win.scene._wire_start is None
+
+
+def stranger_project(tmp_path, part_kind, used, **params):
+    """A file with a part on a child sheet that a sheet symbol uses, or that nothing uses yet."""
+    root = CircuitGraph()
+    root.add_component(K.GND, (0, 0))
+    if used:
+        symbol(root, (20, 0), "CHILD", "none", ref="S1")
+    child = divider_child()
+    child.add_component(part_kind, (40, 10), ref="X9")
+    child.components["X9"].params.update(params)
+    sheets = [("ROOT SHEET 1", root.to_dict()), ("CHILD", child.to_dict())]
+    path = tmp_path / "foreign.json"
+    path.write_text(json.dumps({"schema": 1, **sheets[0][1], "sheets": [{"name": n, "circuit": d} for n, d in sheets]}),
+                    encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("used", [True, False])
+@pytest.mark.parametrize("kind, params", [
+    (K.PYBOARD, {"script": "print('from a stranger')"}),
+    (K.SPICE_SUBCKT, {"definition": ".subckt S a b\n.control\nshell echo x\n.endc\n.ends", "subckt_name": "S"}),
+    (K.SPICE_SUBCKT, {"subckt_name": "S file=other.dat"}),      # ends up in a line with node names
+])
+def test_program_code_on_a_child_sheet_needs_a_yes(win, tmp_path, monkeypatch, used, kind, params):
+    win.open_project(stranger_project(tmp_path, kind, used, **params))
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.No)
+    monkeypatch.setattr(win, "_confirm_discard", lambda: True)
+    if not used:
+        win.add_sheet_symbol((20, 0, 8, 8), "S1", "CHILD")
+    win.circuit.add_component(K.RESISTOR, (60, 60))        # the nets are numbered anew
+    win.suppress_dialogs = False
+    assert not win._code_allowed() and any(word in asked[0] for word in ("S1", "shell"))
+    win.suppress_dialogs = True
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_network_files_on_a_child_sheet_are_asked_about_before_opening(win, tmp_path, monkeypatch, used):
+    path = stranger_project(tmp_path, K.SPICE_SUBCKT, used, lib_file=r"\\stranger\share\x.lib")
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.No)
+    win.suppress_dialogs = False
+    win.open_project(path)
+    win.suppress_dialogs = True
+    assert len(asked) == 1 and "stranger" in asked[0] and win.project_name != "foreign.json"
+
+
+def test_the_server_refuses_code_on_a_child_sheet(tmp_path):
+    stranger_project(tmp_path, K.PYBOARD, True, script="print(1)")
+    tools = Tools(Workspace(tmp_path))
+    assert not tools.call("project_open", {"path": "foreign.json"})["isError"]
+    answer = tools.call("sim_operating_point", {})
+    assert answer["isError"] and "X9_S1" in answer["content"][0]["text"]

@@ -96,6 +96,12 @@ def program_code(circuit: CircuitGraph) -> dict[str, str]:
     for entry in unsafe_deck_lines(text):
         shown = "; ".join(ln for ln in entry.splitlines() if ln and not ln.lower().startswith((".control", ".endc")))
         code[entry] = f"SPICE command: {(shown or entry)[:200]}"
+    # An element line holds reference and node names, which change when a subcircuit sheet is used once more or the
+    # wiring changes. So a text that names a file is also remembered as it stands in the part.
+    for comp in circuit.components.values():
+        for key, value in comp.params.items():
+            if key != "script" and isinstance(value, str) and _FILE_ARGUMENT.search(value.lower()):
+                code[value] = f"{comp.ref}: SPICE text that names a file: {' '.join(value.split())[:200]}"
     return code
 
 __all__ = ["network_files", "program_code", "unsafe_deck_line", "unsafe_deck_lines", "without_scripts"]
