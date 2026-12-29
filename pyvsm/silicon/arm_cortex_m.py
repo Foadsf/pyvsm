@@ -1014,6 +1014,7 @@ class CortexMCore(Translator):
             if pc == self.skip:
                 self.skip = -1
             fresh = True
+
     def step(self) -> int:
         """Execute one instruction, or accept one exception; returns the cycles used."""
         start = self.cycles
