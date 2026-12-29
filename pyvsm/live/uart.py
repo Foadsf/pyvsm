@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import numpy as np
 
 
@@ -55,3 +57,12 @@ class UartDecoder:
         self._idle_level = before
         del edges[:k]
         return bytes(out)
+
+
+@dataclass
+class SerialLine:
+    """The line at a hardware receiver and how much of its waveform has been decoded."""
+    node: str
+    start: int
+    read: int
+    decoder: UartDecoder = field(default_factory=lambda: UartDecoder(9600))

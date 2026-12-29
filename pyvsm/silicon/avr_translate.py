@@ -315,10 +315,11 @@ class _Generator:
     # ------------------------------------------------------------------ memory
     def read(self, depth: int, path: _Path, address: int, cost: int, pc: int):
         """Value of a data address known in advance."""
-        from .avr_core import _PORT_MASK, PIN_REGISTERS, RAM_END, SPH, SPL, SREG, TIFR0, TIFR1, TIFR2, VOLATILE
+        from .avr_core import PCIFR, SPH, SPL, SREG, TIFR0
+        core = self.core
         if address < 0x20:
             return self.register(path, address)
-        if address > RAM_END:
+        if address > core.ram_end:
             return None
         if address in (SPL, SPH):
             self.info.uses_sp = True
@@ -329,10 +330,10 @@ class _Generator:
                 return self.new(depth, "rs()")
             parts = [f"({self.flag(path, name)})<<{bit}" for name, bit in _BIT.items()]
             return self.new(depth, "|".join([*parts, f"{self.flag(path, 'T')}<<6", "core.iflag<<7"]))
-        if address in PIN_REGISTERS:
+        if address in core.pin_registers:
             self.synchronise(depth, path, pc)
-            return self.new(depth, f"rp({address},c+{path.k + cost - 1}) if S[2]&{_PORT_MASK[address]} else m[{address}]")
-        if address in (TIFR0, TIFR1, TIFR2):
+            return self.new(depth, f"rp({address},c+{path.k + cost - 1}) if S[2]&{core.chip.port_bit[address]} else m[{address}]")
+        if TIFR0 <= address < PCIFR:
             # Once a program has read the flags, every change of them is an event that ends the block.
             self.emit(depth, f"if not S[{3 + address - TIFR0}]:")
             self.leave(depth + 1, path, pc)
@@ -340,7 +341,7 @@ class _Generator:
         if address in (0x46, 0xB2):
             path.pure = False
             return self.new(depth, f"{'t0' if address == 0x46 else 't2'}(c+{path.k + cost - 1})")
-        if address in VOLATILE:
+        if address in core.volatile:
             path.pure = False
             self.emit(depth, f"core.now=c+{path.k + cost - 1}")
             return self.new(depth, f"rd({address})")
@@ -352,13 +353,14 @@ class _Generator:
 
     def write(self, depth: int, path: _Path, address: int, value, cost: int, pc: int, after: int) -> bool:
         """Store to a data address known in advance; False if the block has to end before it."""
-        from .avr_core import ADCSRA, PIN_REGISTERS, PLAIN, PORT_REGISTERS, RAM_END, SPH, SPL, SREG
+        from .avr_core import ADCSRA, PLAIN, SPH, SPL, SREG
+        core = self.core
         if address < 0x20:
             self.set(path, address, value)
             return True
-        if address > RAM_END:
+        if address > core.ram_end:
             return False
-        if address >= 0x100 or address in PLAIN:
+        if address >= core.ram_start or address in PLAIN:
             path.pure = False
             self.emit(depth, f"m[{address}]={value}")
             return True
@@ -366,7 +368,7 @@ class _Generator:
         if address in (SPL, SPH):
             self.info.uses_sp = True
             sp = self.stack_pointer(path)
-            path.base = self.new(depth, f"({sp})&65280|{value}" if address == SPL else f"({sp})&255|({value}&15)<<8")
+            path.base = self.new(depth, f"({sp})&65280|{value}" if address == SPL else f"({sp})&255|({value}&{core.chip.stack_mask})<<8")
             path.sp = 0
             path.stack.clear()
             if isinstance(path.base, int):
@@ -383,7 +385,7 @@ class _Generator:
             path.k -= cost
             return True
         moment = f"core.now=c+{path.k + cost};"
-        if address in PORT_REGISTERS and address not in PIN_REGISTERS:
+        if address in core.chip.port_registers and address not in core.pin_registers:
             self.emit(depth, f"if m[{address}]!={value}:")
             depth += 1
             self.emit(depth, f"{moment}wr({address},{value})")
@@ -456,12 +458,13 @@ class _Generator:
     # -------------------------------------------------------------------- code
     def fetch(self, pc: int) -> tuple:
         flash = self.core.flash
-        after = 2 * pc + 2 & 0x7FFF
-        return decode(flash[2 * pc] | flash[2 * pc + 1] << 8, flash[after] | flash[after + 1] << 8, pc)
+        after = 2 * pc + 2 & len(flash) - 1
+        return decode(flash[2 * pc] | flash[2 * pc + 1] << 8, flash[after] | flash[after + 1] << 8, pc, len(flash) // 2)
 
     def follow(self, depth: int, path: _Path, pc: int, allowed: int) -> None:
         """Generate the code of one path; every path ends with `return` or `continue`."""
-        breakpoints, limit = self.core.breakpoints, self.count + allowed
+        breakpoints, limit, big = self.core.breakpoints, self.count + allowed, self.core.chip.big
+        last = self.core.word_mask
         while True:
             if pc == self.head and path.k:
                 if path.base == "sp" and not path.sp and 2 * pc not in breakpoints:
@@ -476,16 +479,18 @@ class _Generator:
             path.seen[place] = path.seen.get(place, 0) + 1
             self.count += 1
             op, a, b, c, words = self.fetch(pc)
-            following = pc + words & 0x3FFF
+            following = pc + words & last
             cost = {"ADIW": 2, "SBIW": 2, "LD": 2, "ST": 2, "LDS": 2, "STS": 2, "SBI": 2, "CBI": 2, "PUSH": 2, "POP": 2, "RJMP": 2,
                     "IJMP": 2, "JMP": 3, "RCALL": 3, "ICALL": 3, "CALL": 4, "RET": 4, "RETI": 4, "LPM": 3, "LPM0": 3, "MUL": 2, "MULS": 2,
                     "MULSU": 2, "FMUL": 2, "FMULS": 2, "FMULSU": 2, "BRBS": 2, "BRBC": 2}.get(op, 3 if op[:3] in ("SBR", "SBI", "CPS") else 1)
+            if big and op in ("CALL", "RCALL", "ICALL", "RET", "RETI"):
+                cost += 1
             if path.k + cost > path.checked:
                 path.checked = path.k + self.step
                 self.emit(depth, f"if c+{path.checked}>lim:")
                 self.leave(depth + 1, path, pc)
             condition = None
-            if op in ("SLEEP", "SPM", "ILLEGAL"):
+            if op in ("SLEEP", "SPM", "ILLEGAL", "ELPM", "ELPM0", "EIJMP", "EICALL"):
                 self.leave(depth, path, pc)
                 return
             if op in ("ADD", "ADC"):
@@ -582,7 +587,7 @@ class _Generator:
                     return
             elif op in ("LPM", "LPM0"):
                 z = self.pair(depth, path, 30)
-                value = self.core.flash[z & 0x7FFF] if isinstance(z, int) else self.new(depth, f"fl[{z}&32767]")
+                value = self.core.flash[z & 2 * last + 1] if isinstance(z, int) else self.new(depth, f"fl[{z}&{2 * last + 1}]")
                 if op == "LPM" and b:
                     self.set_pair(path, 30, self.new(depth, f"{z}+1&65535"))
                 self.set(path, a if op == "LPM" else 0, value)
@@ -624,35 +629,37 @@ class _Generator:
                 continue
             elif op == "IJMP":
                 z = self.pair(depth, path, 30)
-                self.leave(depth, path, f"{z}&16383", path.k + cost)
+                self.leave(depth, path, f"{z}&{last}", path.k + cost)
                 return
             elif op in ("CALL", "RCALL", "ICALL"):
                 path.pure = False
                 z = self.pair(depth, path, 30) if op == "ICALL" else a
-                self.emit(depth, f"m[{self.stack_at(path, 0)}]={following & 255};m[{self.stack_at(path, -1)}]={following >> 8}")
-                path.sp -= 2
+                self.emit(depth, f"m[{self.stack_at(path, 0)}]={following & 255};m[{self.stack_at(path, -1)}]={following >> 8 & 255}"
+                          + (f";m[{self.stack_at(path, -2)}]={following >> 16}" if big else ""))
+                path.sp -= 3 if big else 2
                 path.k += cost
                 if op == "ICALL" and not isinstance(z, int):
-                    self.leave(depth, path, f"{z}&16383")
+                    self.leave(depth, path, f"{z}&{last}")
                     return
                 path.stack.append(following)
-                pc = z & 0x3FFF
+                pc = z & last
                 continue
             elif op in ("RET", "RETI"):
-                high, low = self.stack_at(path, 1), self.stack_at(path, 2)
-                path.sp += 2
+                places = [self.stack_at(path, k) for k in range(1, 4 if big else 3)]        # from the high byte to the low one
+                stored = "|".join(f"m[{at}]" + (f"<<{8 * k}" if k else "") for k, at in enumerate(reversed(places)))
+                path.sp += len(places)
                 path.k += cost
                 if op == "RETI":
-                    target = self.new(depth, f"(m[{high}]<<8|m[{low}])&16383")
+                    target = self.new(depth, f"({stored})&{last}")
                     self.enable_interrupts(depth, path, target)
                     self.leave(depth, path, target)
                     return
                 if not path.stack:
-                    self.leave(depth, path, f"(m[{high}]<<8|m[{low}])&16383")
+                    self.leave(depth, path, f"({stored})&{last}")
                     return
                 expected = path.stack.pop()
-                self.emit(depth, f"if m[{low}]!={expected & 255} or m[{high}]!={expected >> 8}:")
-                self.leave(depth + 1, path, f"(m[{high}]<<8|m[{low}])&16383")
+                self.emit(depth, "if " + " or ".join(f"m[{at}]!={expected >> 8 * k & 255}" for k, at in enumerate(reversed(places))) + ":")
+                self.leave(depth + 1, path, f"({stored})&{last}")
                 pc = expected
                 continue
             elif op in ("BRBS", "BRBC"):
@@ -671,7 +678,7 @@ class _Generator:
             else:
                 at = 2 * following
                 size = 2 if is_two_words(self.core.flash[at] | self.core.flash[at + 1] << 8) else 1
-                target, extra = following + size & 0x3FFF, 1 + size
+                target, extra = following + size & last, 1 + size
             condition = _fold(condition)
             if isinstance(condition, int):
                 path.k += extra if condition else 1
@@ -688,15 +695,15 @@ class _Generator:
             pc = following
 
     def set_bit(self, depth, path, op, address, mask, after) -> None:
-        from .avr_core import _FLAG_REGISTERS, PIN_REGISTERS, PORT_REGISTERS
-        single = address in _FLAG_REGISTERS or address in PIN_REGISTERS
+        core = self.core
+        single = address in core.flag_registers or address in core.pin_registers
         if single and op == "CBI":
             return
         path.pure = False
         moment = f"core.now=c+{path.k + 2};"
         if single:
             self.emit(depth, f"{moment}wr({address},{mask})")
-        elif address in PORT_REGISTERS:
+        elif address in core.chip.port_registers:
             self.emit(depth, f"if {'not ' if op == 'SBI' else ''}m[{address}]&{mask}:")
             depth += 1
             self.emit(depth, f"{moment}wr({address},m[{address}]^{mask})")
@@ -712,7 +719,7 @@ class _Generator:
         if isinstance(p, int):
             address = p + (step if step < 0 else 0) + detail & 0xFFFF
             if op == "LD":
-                if address in (0x5D, 0x5E, 0x5F) or 0x20 <= address < 0x100:
+                if address in (0x5D, 0x5E, 0x5F) or 0x20 <= address < self.core.ram_start:
                     return False
                 value = self.read(depth, path, address, 2, pc)
                 if value is None:
@@ -721,7 +728,7 @@ class _Generator:
                     self.set_pair(path, register, p + step & 0xFFFF)
                 self.set(path, r, value)
                 return True
-            if 0x20 <= address < 0x100 or not self.write(depth, path, address, value, 2, pc, after):
+            if 0x20 <= address < self.core.ram_start or not self.write(depth, path, address, value, 2, pc, after):
                 return False
             if step:
                 self.set_pair(path, register, p + step & 0xFFFF)
@@ -729,7 +736,7 @@ class _Generator:
         if step < 0:
             p = self.new(depth, f"{p}-1")
         if p not in path.safe or path.safe[p] < detail:
-            self.emit(depth, f"if not 255<{p}<{0x900 - detail}:")
+            self.emit(depth, f"if not {self.core.ram_start - 1}<{p}<{self.core.ram_end + 1 - detail}:")
             path.conditions.append((p, True))
             self.leave(depth + 1, path, pc)
             path.safe[p] = detail
@@ -798,7 +805,7 @@ class _Generator:
         self.emit(0, "def block(c,lim,m=m,F=F,S=S,core=core,rd=rd,wr=wr,fl=fl):")
         self.emit(depth, f"if c+{top}>lim:return {self.head},c")
         if old.uses_sp:
-            self.emit(depth, f"sp=F[3]\n if not {0x100 - old.lowest}<=sp<={0x8FF - old.highest}:return {self.head},c")
+            self.emit(depth, f"sp=F[3]\n if not {self.core.ram_start - old.lowest}<=sp<={self.core.ram_end - old.highest}:return {self.head},c")
         for r in sorted(old.registers | (old.dirty if old.loop else set())):
             self.emit(depth, f"r{r}=m[{r}]")
         if old.entry:

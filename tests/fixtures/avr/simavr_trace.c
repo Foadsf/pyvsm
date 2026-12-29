@@ -1,10 +1,10 @@
 /* Instruction trace of libsimavr for scripts/compare_simavr.py. GPL-3.0-or-later.
  *
- * usage: simavr_trace FIRMWARE FREQUENCY CYCLES ADC0_MV PINB PINC PIND UART_CYCLE UART_HEX
+ * usage: simavr_trace CHIP FIRMWARE FREQUENCY CYCLES ADC0_MV PINB PINC PIND UART_CYCLE UART_HEX
  * Writes one 44-byte record per executed instruction, taken before the instruction:
  *   uint32 pc (bytes), uint32 cycle, uint8 sreg, uint8 0, uint16 sp, uint8 r[32]
- * and at the end the marker 0xFFFFFFFF, the data space (0x900 bytes) and the pin changes
- * (uint32 count, then count times uint32 cycle, uint8 port 0..2, uint8 bit, uint8 level, uint8 0).
+ * and at the end the marker 0xFFFFFFFF, the data space and the pin changes
+ * (uint32 count, then count times uint32 cycle, uint8 port 0 = A, uint8 bit, uint8 level, uint8 0).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -39,10 +39,13 @@ static void adc_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
 static void no_sleep(avr_t *a, avr_cycle_count_t cycles) { (void)a; (void)cycles; }
 
 int main(int argc, char **argv) {
-    if (argc < 8) return 2;
+    if (argc < 9) return 2;
+    const char *chip = argv[1];
+    ++argv, --argc;
     FILE *out = fdopen(dup(STDOUT_FILENO), "wb");
     dup2(STDERR_FILENO, STDOUT_FILENO);             /* the library prints to stdout */
-    avr = avr_make_mcu_by_name("atmega328p");
+    avr = avr_make_mcu_by_name(chip);
+    if (!avr) return 4;
     avr_init(avr);
     avr->log = LOG_NONE;
     const char *suffix = strrchr(argv[1], '.');
@@ -71,12 +74,14 @@ int main(int argc, char **argv) {
         unsigned levels = (unsigned)atol(argv[5 + p]);
         avr_ioport_external_t external = {.name = 'B' + p, .mask = p == 1 ? 0x7F : 0xFF, .value = levels};
         avr_ioctl(avr, AVR_IOCTL_IOPORT_SET_EXTERNAL('B' + p), &external);
-        for (int bit = 0; bit < (p == 1 ? 7 : 8); ++bit) {
-            avr_irq_t *irq = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('B' + p), bit);
-            avr_raise_irq(irq, levels >> bit & 1);
-            avr_irq_register_notify(irq, pin_cb, (void *)(uintptr_t)(p << 3 | bit));
-        }
+        for (int bit = 0; bit < (p == 1 ? 7 : 8); ++bit)
+            avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('B' + p), bit), levels >> bit & 1);
     }
+    for (int p = 0; p < 12; ++p)
+        for (int bit = 0; bit < 8; ++bit) {
+            avr_irq_t *irq = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('A' + p), bit);
+            if (irq) avr_irq_register_notify(irq, pin_cb, (void *)(uintptr_t)(p << 3 | bit));
+        }
     uint64_t uart_at = argc > 9 ? strtoull(argv[8], NULL, 10) : UINT64_MAX;
     const char *hex = argc > 9 ? argv[9] : "";
     avr_irq_t *uart = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_INPUT);
@@ -103,7 +108,7 @@ int main(int argc, char **argv) {
     }
     uint32_t marker = 0xFFFFFFFFu;
     fwrite(&marker, 1, 4, out);
-    fwrite(avr->data, 1, 0x900, out);
+    fwrite(avr->data, 1, avr->ramend + 1, out);
     fwrite(&change_count, 1, 4, out);
     fwrite(changes, sizeof changes[0], change_count, out);
     return 0;
