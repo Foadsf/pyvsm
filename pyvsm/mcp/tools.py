@@ -305,23 +305,28 @@ class Tools:
                 out[name] = str(real)
         return out
 
-    @tool("Add a part. It is placed where it touches nothing; join its pins with `connect` or here: "
-          "{\"A\": \"V1.+\", \"B\": \"GND\"}.", ("kind",), kind=STRING,
+    @tool("Add a part and join its pins: connect={\"A\": \"V1.+\", \"B\": \"GND\"}. It is placed next to those pins, so add "
+          "a circuit from its source onwards; without `connect` it goes to a free place.", ("kind",), kind=STRING,
           ref={**STRING, "description": "reference such as R1; chosen if left out"},
           params={**OBJECT, "description": "parameters by name, see part_info"},
           connect={**OBJECT, "description": "own pin name -> REF.PIN, GND, net name (via `net_name`)"},
           position={**NUMBERS, "description": "optional grid position [x, y]"},
-          rotation={**INTEGER, "description": "0, 90, 180 or 270"}, sheet=STRING)
-    def component_add(self, kind, ref=None, params=None, connect=None, position=None, rotation=0, sheet=None):
+          rotation={**INTEGER, "description": "0, 90, 180 or 270; chosen if left out"}, sheet=STRING)
+    def component_add(self, kind, ref=None, params=None, connect=None, position=None, rotation=None, sheet=None):
         circuit = self._sheet(sheet)
         kind = self._kind(kind)
         if position is not None and len(position) != 2:
             raise ValueError("position is [x, y]")
         saved = circuit.to_dict()
         try:
-            ref = editing.add_part(circuit, kind, self._params(kind, params or {}), ref, position, rotation)
-            for pin, target in (connect or {}).items():
-                self._connect(circuit, [f"{ref}.{pin}", str(target)])
+            joins = {pin: self._pin(circuit, str(target)) for pin, target in (connect or {}).items()}
+            unknown = set(joins) - {pin.name for pin in SPECS[kind].pins}
+            if unknown:
+                raise ValueError(f"{kind.value} has no pin {', '.join(sorted(unknown))}; "
+                                 f"its pins: {', '.join(pin.name for pin in SPECS[kind].pins)}")
+            ref = editing.add_part(circuit, kind, self._params(kind, params or {}), ref, position, rotation, joins)
+            for pin, target in joins.items():
+                editing.connect(circuit, [f"{ref}.{pin}", target])
         except Exception:
             circuit.load_dict(saved)
             raise
@@ -350,20 +355,15 @@ class Tools:
         self._sheet(ref=ref).remove_component(ref)
         return self._edited({"removed": ref})
 
-    def _connect(self, circuit: CircuitGraph, targets: list[str]) -> None:
-        """Join pins; "GND" and the name of a net label stand for a pin of that net."""
-        pins = []
-        for target in targets:
-            if target.upper() in ("GND", "0"):
-                found = next((f"{c.ref}.G" for c in circuit.components.values() if c.kind == K.GND), None)
-                pins.append(found or f"{editing.add_part(circuit, K.GND, {}, None, None, 0)}.G")
-            elif "." in target and target.partition(".")[0] in circuit.components:
-                pins.append(target)
-            elif target in runs.net_labels(circuit):
-                pins.append(runs.net_labels(circuit)[target])
-            else:
-                editing.point_of(circuit, target)       # raises with what exists
-        editing.connect(circuit, pins)
+    def _pin(self, circuit: CircuitGraph, target: str) -> str:
+        """REF.PIN of a target; "GND" stays, and the name of a net label stands for a pin of that net."""
+        if target.upper() in ("GND", "0"):
+            return "GND"
+        if "." not in target or target.partition(".")[0] not in circuit.components:
+            if target in runs.net_labels(circuit):
+                return runs.net_labels(circuit)[target]
+        editing.point_of(circuit, target)               # raises with what exists
+        return target
 
     @tool("Join pins into one net. Entries are REF.PIN, \"GND\" or a net name. Parts must be on one sheet.",
           ("pins",), pins=STRINGS)
@@ -374,7 +374,7 @@ class Tools:
         circuit = self._sheet(ref=first)
         saved = circuit.to_dict()
         try:
-            self._connect(circuit, pins)
+            editing.connect(circuit, [self._pin(circuit, pin) for pin in pins])
         except Exception:
             circuit.load_dict(saved)
             raise
@@ -394,7 +394,7 @@ class Tools:
         editing.point_of(circuit, pin)
         saved = circuit.to_dict()
         try:
-            label = editing.add_part(circuit, K.NET_LABEL, {"label": name}, None, None, 0)
+            label = editing.add_part(circuit, K.NET_LABEL, {"label": name}, None, None, 0, {"P": pin})
             editing.connect(circuit, [pin, f"{label}.P"])
         except Exception:
             circuit.load_dict(saved)
