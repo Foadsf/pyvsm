@@ -9,7 +9,8 @@
 - An edit that changes the wiring starts a new analysis from the present node voltages and coil currents. Controllers keep their state. The internal state of logic parts and the charge inside device models start anew. An edit that cannot be simulated yet, such as a circuit without ground, is reported, and the previous circuit goes on.
 - At power-on capacitors are empty and coils carry no current. The operating point is solved under that condition.
 - A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late.
-- Controller pins without a wire, a probe or another part are not solved. The window shows their level; a probe on such a pin starts a new analysis from the present state.
+- Controller pins without a wire, a probe or another part are not solved, and neither are buses that join only controllers, peripheral parts and pull-up resistors. The window shows their level; a probe there starts a new analysis from the present state.
+- Peripheral parts such as sensors, memories and displays answer before the program reads its next input. See [PERIPHERALS.md](PERIPHERALS.md).
 
 - Breakpoints on source lines and on net conditions are evaluated in the worker, so they pause the simulation at the moment itself and not at the next frame. See [SOURCE_DEBUGGING.md](SOURCE_DEBUGGING.md).
 
@@ -36,6 +37,11 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | The same with every PWM edge | 0.4 to 0.5 |
 | StandardFirmata in the same circuit | about 0.6 |
 | The same demo through simavr in WSL | about 0.4 |
+| ATmega328P weather station (BME280, DS3231, OLED on I2C) | 1.1 to 1.4 |
+| ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
+| ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
+| STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
+| MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
 A signal of frequency f needs at least 40 time steps per period, about 60 000 to 100 000 steps per second are possible, and that decides the pace of analog circuits.
@@ -45,10 +51,10 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | Part | Runs as | Notes |
 |---|---|---|
 | AT89C51 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART |
-| STM32F407 | built in | ARMv7-M integer instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1. No floating-point unit, DMA, SPI or I2C; code that uses the FPU stops with its address |
-| MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, UART, watchdog |
+| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
+| MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI sends as a master but receives nothing, TWI answers as a bus without devices; the messages say so. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
@@ -64,11 +70,25 @@ Code that runs often is translated to Python functions, and idle loops and delay
 
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
-The capture, Board Link and the debugger workbench still use simavr.
+Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
 
 ### The other cores
 
-The Cortex-M core gives the same output as QEMU for the test program in `tests/fixtures/arm`; 36 randomly generated programs at three optimization levels were compared during development. The 8051 and MSP430 cores are tested against hand-computed results, not against a second simulator or hardware.
+Code of the STM32F407 and the MSP430 that runs often is translated to Python functions as well; waiting loops and delay loops are skipped in one step. Calculations then run at these speeds, measured in processor time with small test programs (checksum, sorting, filter, matrix product, delay) that a compiler built with and without optimization:
+
+| Core | Interpreter only | With translation |
+|---|---|---|
+| STM32F407, integers | 0.6 to 0.8 million cycles per second | 3 to 13 |
+| STM32F407, floating point | 0.3 to 0.6 | 2 to 3.4 |
+| MSP430G2553 | 0.3 to 0.6 | 6 to 16 |
+
+So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
+
+The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
+
+The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
+
+The instructions of the MSP430 and 8051 cores were compared with the processor models that [binspec](https://github.com/Foadsf/binspec) takes from Ghidra: `python scripts/compare_binspec.py msp430 --binspec PROGRAM --replay binspec/tests/replay.py`. All instructions agree in every addressing mode that was tried, alone and in sequences. The few differences were examined one by one and are errors of the reference: `@Rn+` with the same register in the destination, a comparison that overflows, and adding #255 with carry. Ghidra does not model the AC and P flags and the overflow of an addition on the 8051; those, clock cycles and peripherals are tested against computed results only. None of the cores was compared with a real chip.
 
 ## Limits
 

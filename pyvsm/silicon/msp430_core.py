@@ -3,10 +3,12 @@
 CPU: the complete MSP430 instruction set (27 core instructions, all addressing modes) with
 the cycle counts of the MSP430x2xx family guide, interrupts and the low-power modes.
 Peripherals: ports P1/P2 with interrupts, Timer0_A3 and Timer1_A3 (up, continuous, up/down;
-compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD, and the watchdog, which
-runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
+compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD or as SPI, USCI_B0 as I2C or
+SPI (`msp430_usci.py`; both as controllers only), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
 
 MCLK = SMCLK = `clock_hz`; ACLK is 32768 Hz. The DCO registers do not change the clock.
+
+Code that runs often becomes Python functions (`msp430_translate.py`) with the same results.
 """
 
 from __future__ import annotations
@@ -14,6 +16,10 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 import struct
+
+from .block_translate import LOOK, Translator
+from .msp430_translate import Msp430Generator
+from .msp430_usci import UsciB0, UsciSpi
 
 SR_C, SR_Z, SR_N, SR_GIE, SR_CPUOFF, SR_V = 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0100
 _NEVER = 1 << 62
@@ -36,18 +42,24 @@ class _SyncNeeded(Exception):
     """Internal: an input read must wait for the circuit."""
 
 
-class MSP430Core:
+class MSP430Core(Translator):
+    generator = Msp430Generator
+
     def __init__(self, variant: str = "MSP430G2553", clock_hz: float = 1e6) -> None:
         self.variant, self.clock_hz = variant, clock_hz
         self.mem = bytearray(65536)
+        self.words = memoryview(self.mem).cast("H")
         self.regs = [0] * 16
+        self.begin()
         self.adc10_volts, self.vref = 0.0, 3.3
         self.adc_inputs: dict[int, float] = {}
         self.p1_ext = self.p2_ext = 0
         self.uart_tx = bytearray()
         self.lockstep = False
+        self.link = None                                    # digital nets of a live session (`pyvsm.live.wiring.Port`)
+        self.notes: dict[str, str] = {}
+        self.usci = {"A0": UsciSpi(self), "B0": UsciB0(self)}
         self.watch = None                                   # debugger, see CortexMCore
-        self.skip, self.stopped = -1, False
         self.pin_events: list[tuple[int, str, int]] = []
         self.reset()
 
@@ -67,6 +79,8 @@ class MSP430Core:
         self._edges: deque[tuple[int, int]] = deque()
         self._tx_done = self._rx_due = self._adc_done = _NEVER
         self._tx_next: int | None = None
+        for unit in self.usci.values():
+            unit.reset()
         self._timer_sync, self._timer_rest, self._timer_down = [0, 0], [0.0, 0.0], [False, False]
         self.timer_out = [[0] * 3, [0] * 3]
         self._wdt_from = 0
@@ -80,6 +94,7 @@ class MSP430Core:
         self.mem[:] = bytes(65536)
         self.mem[origin:origin + len(code)] = code
         struct.pack_into("<H", self.mem, 0xFFFE, origin)
+        self.forget()
         self.watchdog_resets = 0
         self.reset()
 
@@ -117,6 +132,7 @@ class MSP430Core:
         if not any(image[0xFFFE:]):
             raise MSP430Error("the image has no reset vector at 0xFFFE")
         self.mem[:] = image[:65536]
+        self.forget()
         self.watchdog_resets = 0
         self.reset()
 
@@ -133,11 +149,20 @@ class MSP430Core:
             if self.lockstep and self.pin_events:
                 raise _SyncNeeded
             return self._port_in(addr, self.p1_ext if addr == P1IN else self.p2_ext)
+        for unit in self.usci.values():
+            if addr in unit.registers and unit.enabled:
+                if addr == unit.RXBUF:
+                    self._dirty = True                      # everything else changes at events only
+                return unit.read(addr)
         if addr == UCA0RXBUF:
+            if self.mem[IFG2] & 1:
+                self._dirty = True                          # the next byte may be due
             self.mem[IFG2] &= ~1
             self._schedule_rx()
         elif addr == IFG2:
             self._run_uart()
+            for unit in self.usci.values():
+                unit.run(self.cycles)
         elif 0x100 <= addr:
             return self.read16(addr & ~1) >> 8 * (addr & 1) & 0xFF
         return self.mem[addr]
@@ -146,7 +171,10 @@ class MSP430Core:
         addr &= 0xFFFE
         if 0x100 <= addr < 0x200:
             if 0x160 <= addr < 0x1A0:
-                self._run_timer(addr >= 0x180)
+                n = int(addr >= 0x180)
+                self._run_timer(n)
+                if addr & 0x1F == 0x10 and self._timer_clock(n):
+                    self.effects += 1                       # the count is another one next time
             elif addr == 0x12E or addr == 0x11E:            # TA0IV / TA1IV: highest pending source
                 n = int(addr == 0x11E)
                 base = _TIMER_BASE[n]
@@ -186,10 +214,16 @@ class MSP430Core:
             shift = 8 * (addr & 1)
             self.write16(addr & ~1, self._word(addr & ~1) & ~(0xFF << shift) | val << shift)
             return
-        self._dirty = True
+        if addr in (P1OUT, P2OUT):
+            self.effects += 1                               # an output moves no event of the peripherals
+        else:
+            self._dirty = True
         if addr in (P1IN, P2IN):
             return
         old, self.mem[addr] = self.mem[addr], val
+        for unit in self.usci.values():
+            if addr in unit.registers and unit.write(addr, val, old):
+                return
         if addr in (P1OUT, P1DIR, P1SEL, P1REN, P1SEL2, P2OUT, P2DIR, P2SEL, P2REN, P2SEL2) and old != val:
             self.pin_events.append((self.cycles, "P2" if P2IN <= addr <= P2REN or addr == P2SEL2 else "P1", 0))
         elif addr == UCA0TXBUF:
@@ -297,24 +331,28 @@ class MSP430Core:
 
     def _timer_clock(self, n: int) -> float:
         """Timer counts per CPU cycle; 0 while stopped."""
-        ctl = self._word(_TIMER_BASE[n])
+        at = _TIMER_BASE[n] >> 1
+        ctl = self.words[at]
         source, mode = ctl >> 8 & 3, ctl >> 4 & 3
-        if not mode or source in (0, 3) or mode in (1, 3) and not self._word(_TIMER_BASE[n] + 0x12):
+        if not mode or source in (0, 3) or mode != 2 and not self.words[at + 9]:
             return 0.0
         return (32768 / self.clock_hz if source == 1 else 1.0) / (1 << (ctl >> 6 & 3))
 
     def _next_count(self, n: int) -> int:
         """Counts to the next compare match or end of the current ramp."""
-        base = _TIMER_BASE[n]
-        value, mode = self._word(base + 0x10), self._word(base) >> 4 & 3
-        top = 0xFFFF if mode == 2 else self._word(base + 0x12)
-        ccr = [self._word(base + 0x12 + 2 * i) for i in range(3)]
+        w, at = self.words, _TIMER_BASE[n] >> 1
+        value, mode = w[at + 8], w[at] >> 4 & 3
+        ccr = w[at + 9], w[at + 10], w[at + 11]
+        top = 0xFFFF if mode == 2 else ccr[0]
         if self._timer_down[n]:
             return min([value, *(value - c for c in ccr if c < value)]) or 1
         if value > top:
             return 1
-        ends = [c - value for c in ccr if value < c <= top]
-        return min([top + 1 - value if mode != 3 else max(top - value, 1), *ends])
+        end = top + 1 if mode != 3 else max(top, value + 1)
+        for c in ccr:
+            if value < c < end:
+                end = c
+        return end - value
 
     def _run_timer(self, n: int) -> None:
         n = int(n)
@@ -325,31 +363,31 @@ class MSP430Core:
         total = self._timer_rest[n] + elapsed * rate
         counts = int(total + 1e-9)
         self._timer_rest[n] = total - counts
-        base = _TIMER_BASE[n]
-        mode = self._word(base) >> 4 & 3
-        top = 0xFFFF if mode == 2 else self._word(base + 0x12)
+        w, at = self.words, _TIMER_BASE[n] >> 1
+        mode = w[at] >> 4 & 3
+        top = 0xFFFF if mode == 2 else w[at + 9]
         while counts > 0:
             step = min(counts, self._next_count(n))
             counts -= step
-            value = self._word(base + 0x10) + (-step if self._timer_down[n] else step)
+            value = w[at + 8] + (-step if self._timer_down[n] else step)
             if self._timer_down[n]:
                 if value <= 0:
-                    value, self._timer_down[n] = 0, False
-                    self._set_word(base, self._word(base) | 1)
+                    value, self._timer_down[n], self._dirty = 0, False, True
+                    w[at] |= 1
             elif mode == 3 and value >= top:
-                value, self._timer_down[n] = top, True
+                value, self._timer_down[n], self._dirty = top, True, True
             elif value > top:
-                value = 0
-                self._set_word(base, self._word(base) | 1)
-            self._set_word(base + 0x10, value)
-            for i in range(3):
-                if value == self._word(base + 0x12 + 2 * i):
-                    self._set_word(base + 2 + 2 * i, self._word(base + 2 + 2 * i) | 1)
+                value, self._dirty = 0, True
+                w[at] |= 1
+            w[at + 8] = value
+            for i in (0, 1, 2):
+                if value == w[at + 9 + i]:
+                    w[at + 1 + i] |= 1
+                    self._dirty = True
                     self._output_event(n, i, "equ")
                     if i == 0:
                         for k in (1, 2):
                             self._output_event(n, k, "equ0")
-            self._dirty = True
 
     def _output_event(self, n: int, i: int, event: str) -> None:
         mode = self._word(_TIMER_BASE[n] + 2 + 2 * i) >> 5 & 7
@@ -374,17 +412,28 @@ class MSP430Core:
 
     def _refresh(self) -> None:
         self._dirty = False
-        before = [list(o) for o in self.timer_out]
-        for n in (0, 1):
-            self._run_timer(n)
-        if before != self.timer_out and (self.mem[P1SEL] | self.mem[P2SEL]):
-            self.pin_events.append((self.cycles, "P1", 0))
-        self._run_uart()
-        self._run_adc()
+        now, w = self.cycles, self.words
+        running = [n for n in (0, 1) if w[_TIMER_BASE[n] >> 1] & 0x30]
+        if running:
+            before = [list(o) for o in self.timer_out] if self.mem[P1SEL] | self.mem[P2SEL] else None
+            for n in running:
+                self._run_timer(n)
+            if before and before != self.timer_out:
+                self.pin_events.append((now, "P1", 0))
+        if self._edges or self._tx_done <= now or self._rx_due <= now:
+            self._run_uart()
+        if self._adc_done <= now:
+            self._run_adc()
+        for unit in self.usci.values():
+            if unit.end <= now:
+                unit.run(now)
         due = [self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER]
         if not self.mem[IFG2] & 1:
             due.append(self._rx_due)
-        for n in (0, 1):
+        due += [unit.end for unit in self.usci.values()]
+        if self.link is not None:
+            due.append(self.link.poll(self.cycles))
+        for n in running:
             rate = self._timer_clock(n)
             if rate:
                 due.append(self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
@@ -419,13 +468,24 @@ class MSP430Core:
         self._dirty = True
 
     def _requests(self) -> str | None:
-        m, w = self.mem, self._word
-        active = {"ta1_0": w(0x182) & 0x11 == 0x11, "ta1_1": any(w(a) & 0x11 == 0x11 for a in (0x184, 0x186)) or w(0x180) & 3 == 3,
-                  "wdt": m[IE1] & m[IFG1] & 1, "ta0_0": w(0x162) & 0x11 == 0x11,
-                  "ta0_1": any(w(a) & 0x11 == 0x11 for a in (0x164, 0x166)) or w(0x160) & 3 == 3,
-                  "rx": m[IE2] & m[IFG2] & 1, "tx": m[IE2] & m[IFG2] & 2, "adc": w(ADC10CTL0) & 0xC == 0xC,
-                  "p2": m[P2IE] & m[P2IFG], "p1": m[P1IE] & m[P1IFG]}
-        return next((name for name in _VECTORS if active[name]), None)
+        m, w = self.mem, self.words                         # in the order of _VECTORS
+        for name, at in (("ta1", 0xC0), ("wdt", 0), ("ta0", 0xB0)):
+            if not at:
+                if m[IE1] & m[IFG1] & 1:
+                    return name
+            elif w[at + 1] & 0x11 == 0x11:
+                return name + "_0"
+            elif w[at + 2] & 0x11 == 0x11 or w[at + 3] & 0x11 == 0x11 or w[at] & 3 == 3:
+                return name + "_1"
+        serial, unit = m[IE2] & m[IFG2], self.usci["B0"]
+        if serial or m[unit.I2CIE] & 0x0F:
+            if serial & 1 or unit.status_request() or serial & 4 and not unit.i2c:
+                return "rx"
+            if serial & (0xE if unit.i2c else 0xA):
+                return "tx"
+        if w[ADC10CTL0 >> 1] & 0xC == 0xC:
+            return "adc"
+        return "p2" if m[P2IE] & m[P2IFG] else "p1" if m[P1IE] & m[P1IFG] else None
 
     def _interrupt(self) -> bool:
         source = self._requests()
@@ -442,7 +502,6 @@ class MSP430Core:
             self.mem[IFG1] &= ~1
         self.cycles += 6
         self.interrupt_depth += 1
-        self._dirty = True
         return True
 
     # --------------------------------------------------------------- execution
@@ -554,10 +613,10 @@ class MSP430Core:
             self._flags(value, byte, value, dst & src & sign)
         if op not in (9, 11):
             if addr is None:
+                if dreg == 2 and (r[2] ^ value & mask) & ~0x107:
+                    self._dirty = self._dirty or LOOK       # more than flags: interrupts or a sleep mode
                 if dreg != 3:
                     r[dreg] = value & mask
-                    if dreg == 2:
-                        self._dirty = True
             else:
                 self._store(addr, value & mask, byte)
         return cost
@@ -571,7 +630,7 @@ class MSP430Core:
             r[0] = self.read16(r[1] + 2)
             r[1] = r[1] + 4 & 0xFFFF
             self.interrupt_depth = max(0, self.interrupt_depth - 1)
-            self._dirty = True
+            self._dirty = self._dirty or LOOK
             return 5
         value, addr, cost = self._operand(reg, mode, byte)
         if op == 4:
@@ -599,12 +658,23 @@ class MSP430Core:
 
     _limit = 0
 
+    def one(self):
+        self.step()
+
+    def look(self):
+        return self.effects, *self.regs
+
+    def memory_image(self):
+        return self.mem[0x200:0x1000]
+
     def run_until(self, target: int) -> int:
         """Run to MCLK cycle `target`; earlier only for lockstep. Returns the cycle reached."""
         r, watch = self.regs, self.watch
-        self.stopped = False
+        self.stopped, self._dirty = False, True
         while self.cycles < target and not self.stopped:
-            self._refresh()
+            if self._dirty is True or self.cycles >= self._due:
+                self._refresh()
+            self._dirty = False
             if r[2] & SR_GIE and self._interrupt():
                 continue
             limit = self._limit = min(target, self._due)
@@ -612,17 +682,17 @@ class MSP430Core:
                 self.cycles = limit
                 continue
             try:
+                if watch is None:
+                    self.run_blocks(limit)
+                    continue
                 while self.cycles < limit and not self._dirty:
-                    if watch is not None:
-                        pc = r[0]
-                        if pc != self.skip and watch(pc):
-                            self.skip, self.stopped = pc, True
-                            break
-                        self.step()
-                        if pc == self.skip:
-                            self.skip = -1
-                        continue
+                    pc = r[0]
+                    if pc != self.skip and watch(pc):
+                        self.skip, self.stopped = pc, True
+                        break
                     self.step()
+                    if pc == self.skip:
+                        self.skip = -1
             except _SyncNeeded:
                 break
         self._refresh()
@@ -644,6 +714,12 @@ class MSP430Core:
         select, select2 = m[base + 6] & mask, m[P1SEL2 if port == 1 else P2SEL2] & mask
         if port == 1 and bit == 2 and select and select2:
             return self.txd, 0
+        if select and select2:
+            for unit in self.usci.values():
+                state = unit.pin_drive(port, bit)
+                if state is not None:
+                    pull = (1 if m[base + 1] & mask else -1) if m[base + 7] & mask else 0
+                    return (state, 0) if state >= 0 else (None, pull)
         if m[base + 2] & mask:
             if select and not select2:
                 channel = {(1, 1): (0, 0), (1, 2): (0, 1), (1, 5): (0, 0), (1, 6): (0, 1), (2, 0): (1, 0), (2, 3): (1, 0),

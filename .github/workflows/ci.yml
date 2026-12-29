@@ -78,4 +78,4 @@ jobs:
           python -m pip install --no-deps .
           ruff check pyvsm tests scripts --select E9,F63,F7,F82
           ruff check scripts/build_monolith.py tests/test_monolith_portability.py --select F,E9
-          python -m pytest tests/test_model_and_io.py tests/test_netlist.py tests/test_engine.py tests/test_ui_smoke.py tests/test_monolith_portability.py -q -k "not test_every_static_part_emits_spice"
+          python -m pytest tests/test_model_and_io.py tests/test_netlist.py tests/test_engine.py tests/test_ui_smoke.py tests/test_monolith_portability.py tests/test_clean_computer.py -q -k "not test_every_static_part_emits_spice"

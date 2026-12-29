@@ -22,6 +22,7 @@ from ..live import live_support
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_project, parse_spice_value, save_project)
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS
+from ..model.peripheral_demos import PERIPHERAL_DEMOS
 from ..model.kicad_import import load_kicad_schematic
 from ..model.sheets import flatten, load_sheets, relative_firmware, sheet_view, unique_refs
 from ..netlist import NetlistCompiler
@@ -386,7 +387,7 @@ class MainWindow(QMainWindow):
             act = QAction(name, self)
             act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
             m.addAction(act)
-        for name in (*INSTRUMENT_DEMOS, *FIRMWARE_DEMOS):
+        for name in (*INSTRUMENT_DEMOS, *FIRMWARE_DEMOS, *PERIPHERAL_DEMOS):
             act = QAction(name, self)
             act.triggered.connect(lambda _=False, n=name: self.load_demo(n))
             m.addAction(act)
@@ -852,7 +853,7 @@ class MainWindow(QMainWindow):
 
     def load_demo(self, name: str) -> None:
         if self._may_replace():
-            demo = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS}[name]()
+            demo = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS, **PERIPHERAL_DEMOS}[name]()
             self._adopt([("ROOT SHEET 1", demo.to_dict())], name)
             if name in FIRMWARE_DEMOS:
                 self.debugger.show()
@@ -1703,6 +1704,7 @@ class MainWindow(QMainWindow):
             if item is not None:
                 item.lcd_lines = lcd_screen(bytes(text))
                 item.update()
+        self.scene.show_devices(frame["devices"])
         # Pictures that cost more are refreshed less often; a paused run shows everything at once.
         if self._due("plots", 0.066, held):
             series = {p.label: co.probe_series(self.circuit, p.probe_id) for p in self.circuit.probes.values()}
@@ -1716,7 +1718,7 @@ class MainWindow(QMainWindow):
             self._update_logic_analyser(live=not held)
             self._update_counter_and_protocols()
             self.inspector.update_live_pins(co.extracted, co.latest_node_voltages)
-            self._show_cores(frame["cores"])
+            self._show_cores(frame["cores"], frame["devices"])
         if held:
             self._arm_timeline()
         else:
@@ -1787,8 +1789,8 @@ class MainWindow(QMainWindow):
             state = self.debugger.source._states.get(halt["ref"], {})
             self._set_hint(f"Paused: {halt['ref']} at {state.get('file', '')}:{state.get('line', 0)}")
 
-    def _show_cores(self, cores: dict[str, dict]) -> None:
-        notes = [f"{ref}: {text}" for ref, core in cores.items() for text in core["messages"]]
+    def _show_cores(self, cores: dict[str, dict], devices: dict[str, dict]) -> None:
+        notes = [f"{ref}: {text}" for units in (devices, cores) for ref, state in units.items() for text in state["messages"]]
         if notes and notes[-1] != self._live_shown.get("note"):
             self._live_shown["note"] = notes[-1]
             self._set_hint(notes[-1])

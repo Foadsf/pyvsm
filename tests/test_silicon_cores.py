@@ -1,12 +1,13 @@
 """Cortex-M and MSP430 cores: QEMU reference run, arithmetic oracles, peripherals and error behaviour."""
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 
 import pytest
 
 from pyvsm.silicon import CortexMCore, CortexMFault, MSP430Core
 from pyvsm.silicon import thumb_decode
-from pyvsm.silicon.arm_cortex_m import GPIOA_BASE, RCC_BASE, TIM2_BASE, USART1_BASE
+from pyvsm.silicon.arm_cortex_m import GPIOA_BASE, RCC_BASE, SYSTICK_BASE, TIM2_BASE, USART1_BASE
 from pyvsm.silicon.msp430_core import MSP430Error
 
 ARM = Path(__file__).parent / "fixtures" / "arm"
@@ -157,3 +158,59 @@ def test_msp430_watchdog_resets_firmware_that_does_not_stop_it():
 def test_msp430_illegal_instruction_raises():
     with pytest.raises(MSP430Error, match="0xC000"):
         msp(0x0000).step()
+
+
+@pytest.mark.parametrize("step", [1, 7, 1000])
+def test_a_new_prescaler_counts_from_the_overflow_on(step):
+    """However often somebody looks at the timer."""
+    core = CortexMCore(strict_clock_gate=False)
+    core.load_vector_and_code(b"\xFE\xE7")
+    core.write32(RCC_BASE + 0x40, 1)
+    for offset, value in ((0x2C, 99), (0x28, 9), (0x00, 1)):
+        core.write32(TIM2_BASE + offset, value)
+    while core.cycles < 1100:                           # 100 cycles, then 10 cycles per count
+        core.run_until(min(core.cycles + step, 1100))
+        core.tim2
+    assert core.tim2["CNT"] == 0 and core.tim2["SR"] & 1
+    core.run_until(1155)
+    assert core.tim2["CNT"] == 5
+
+
+@pytest.mark.parametrize("step", [1, 5, 4000])
+def test_systick_on_the_eighth_of_the_clock(step):
+    core = CortexMCore()
+    core.load_vector_and_code(b"\xFE\xE7")
+    for offset, value in ((4, 99), (8, 0), (0, 1)):
+        core.write32(SYSTICK_BASE + offset, value)
+    while core.cycles < 4000:
+        core.run_until(min(core.cycles + step, 4000))
+        assert core.read32(SYSTICK_BASE + 8) < 100
+    core.run_until(4000 + 8 * 30)
+    assert core.read32(SYSTICK_BASE + 8) == 70          # 500 counts are five periods
+
+
+def test_msp430_i2c_goes_on_after_a_missing_acknowledge():
+    """A start condition clears UCNACKIFG: firmware polls an EEPROM that is busy, or tries the next address."""
+    sent = []
+
+    class Bus:
+        def written(self, value, cycle):
+            sent.append(value)
+            return value >> 1 != 0x22
+
+    core = MSP430Core()
+    core.load_code(b"\xB2\x40\x80\x5A\x20\x01\xFF\x3F")                    # stop the watchdog, JMP $
+    core.link = SimpleNamespace(i2c=lambda scl, sda, bus=Bus(): bus, level=lambda name: 1, moved=lambda *a: None, poll=lambda now: 1 << 62)
+    core.run_until(100)
+    for address, value in ((0x26, 0xC0), (0x41, 0xC0), (0x69, 0x81), (0x68, 0x0F), (0x69, 0x80), (0x6A, 10)):
+        core.write8(address, value)                                       # P1.6 and P1.7 as SCL and SDA, I2C master
+    flags = []
+    for address in (0x22, 0x50):
+        core.write8(0x11A, address)
+        core.write8(0x69, 0x92)                                           # transmitter, start
+        core.write8(0x6F, 0xAB)
+        core.run_until(core.cycles + 2000)
+        flags.append(core.read8(0x6D) >> 3 & 1)
+        core.write8(0x69, 0x94)                                           # stop
+        core.run_until(core.cycles + 2000)
+    assert sent == [0x44, 0xA0, 0xAB] and flags == [1, 0]

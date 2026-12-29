@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 //go:embed payload.tar.gz
@@ -25,7 +27,7 @@ var payloadSHA256Raw string
 
 var (
 	appName    = "PyVSM"
-	appVersion = "0.3.1"
+	appVersion = "0.4.0"
 )
 
 func payloadHash() string {
@@ -34,6 +36,7 @@ func payloadHash() string {
 
 func main() {
 	hash := payloadHash()
+	setupConsole(os.Args[1:])
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--version":
@@ -71,16 +74,45 @@ func main() {
 
 	cacheDir, err := ensureExtracted(hash)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s startup failed: %v\n", appName, err)
-		os.Exit(1)
+		fail(fmt.Sprintf("%s startup failed: %v", appName, err))
 	}
 
 	code, err := launchApp(cacheDir, os.Args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s launch failed: %v\n", appName, err)
-		os.Exit(1)
+		fail(fmt.Sprintf("%s launch failed: %v", appName, err))
 	}
 	os.Exit(code)
+}
+
+// fail ends the program with a message where the user can see it.
+func fail(text string) {
+	if usable(os.Stderr) {
+		fmt.Fprintln(os.Stderr, text)
+	} else {
+		showError(text)
+	}
+	os.Exit(1)
+}
+
+// countingReader tells how much of the payload is unpacked.
+type countingReader struct {
+	*bytes.Reader
+	size int64
+}
+
+func (r countingReader) percent() int64 {
+	return 100 * (r.size - int64(r.Len())) / max(r.size, 1)
+}
+
+// tail keeps the end of what a program without a console writes, for an error message.
+type tail struct{ data []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.data = append(t.data, p...)
+	if len(t.data) > 1500 {
+		t.data = t.data[len(t.data)-1500:]
+	}
+	return len(p), nil
 }
 
 func resolveCacheDir(hash string) (string, error) {
@@ -192,7 +224,15 @@ func ensureExtracted(expectedHash string) (string, error) {
 		}
 	}()
 
-	if err := extractTarGz(payloadData, tmpDir); err != nil {
+	// Thousands of files take half a minute on a slow disk, long before a window can open.
+	fmt.Fprintf(os.Stderr, "%s %s: unpacking for the first start, this can take a minute...\n", appName, appVersion)
+	var percent atomic.Int64
+	if !usable(os.Stderr) {
+		defer showNotice(func() string {
+			return fmt.Sprintf("%s %s: unpacking for the first start... %d %%", appName, appVersion, percent.Load())
+		})()
+	}
+	if err := extractTarGz(payloadData, tmpDir, &percent); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(tmpDir, ".ready"), []byte(expectedHash+"\n"), 0o644); err != nil {
@@ -212,8 +252,9 @@ func ensureExtracted(expectedHash string) (string, error) {
 	return cacheDir, nil
 }
 
-func extractTarGz(data []byte, dest string) error {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+func extractTarGz(data []byte, dest string, percent *atomic.Int64) error {
+	source := countingReader{bytes.NewReader(data), int64(len(data))}
+	gz, err := gzip.NewReader(source)
 	if err != nil {
 		return fmt.Errorf("gzip open: %w", err)
 	}
@@ -234,6 +275,7 @@ func extractTarGz(data []byte, dest string) error {
 		if err != nil {
 			return fmt.Errorf("tar read: %w", err)
 		}
+		percent.Store(source.percent())
 		cleanRel := filepath.Clean(filepath.FromSlash(hdr.Name))
 		if cleanRel == "." || cleanRel == "" {
 			continue
@@ -371,15 +413,7 @@ func pythonBinary(cacheDir string) string {
 }
 
 func runSelfTest(cacheDir string) (int, error) {
-	script := `import os, pyvsm, numpy, pyqtgraph, PySide6.QtCore
-from pyvsm.engine.ngspice_lib import LibNgspiceEngine
-eng = LibNgspiceEngine()
-res = eng.run_dc_op("* self-test\nV1 in 0 DC 5\nR1 in mid 1k\nR2 mid 0 1k\n")
-v_mid = res.v("mid")
-assert abs(v_mid - 2.5) < 1e-3, f"expected 2.5V got {v_mid}"
-print(f"SELF-TEST OK: libngspice={eng.path} v_mid={v_mid:.4f}V codemodels={len(LibNgspiceEngine._code_models)}")
-`
-	cmd := exec.Command(pythonBinary(cacheDir), "-I", "-c", script)
+	cmd := exec.Command(pythonBinary(cacheDir), "-I", "-m", "pyvsm.selftest")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -403,14 +437,30 @@ func launchApp(cacheDir string, userArgs []string) (int, error) {
 	args = append(args, userArgs...)
 
 	cmd := exec.Command(pythonBinary(cacheDir), args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 	cmd.Env = buildRuntimeEnv(cacheDir, false)
+	cmd.SysProcAttr = childAttributes()
+	// Started by a double click the streams lead nowhere, and a child cannot inherit them.
+	if usable(os.Stdin) {
+		cmd.Stdin = os.Stdin
+	}
+	if usable(os.Stdout) {
+		cmd.Stdout = os.Stdout
+	}
+	var lost tail
+	if usable(os.Stderr) {
+		cmd.Stderr = os.Stderr
+	} else {
+		cmd.Stderr = &lost
+		cmd.WaitDelay = 2 * time.Second
+	}
+	allowForeground()
 
 	err := cmd.Run()
-	if err == nil {
-		return 0, nil
+	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0 && !usable(os.Stderr) {
+		showError(fmt.Sprintf("%s ended with an error.\n\n%s", appName, strings.TrimSpace(string(lost.data))))
+	}
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return cmd.ProcessState.ExitCode(), nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

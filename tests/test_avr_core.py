@@ -425,6 +425,23 @@ def test_breakpoints(translate):
     assert core.run_until(100_000) >= 100_000 and core.stopped_at is None
 
 
+def test_a_delay_is_skipped_also_when_it_was_interrupted_midway():
+    """An exchange with the circuit ends at any instruction of `_delay_ms`; the rest must not run pass by pass."""
+    program = ("loop:", ("INC", 20), ("LDI", 24, 0xFF), ("LDI", 25, 0xF9), ("LDI", 18, 1), "wait:", ("SUBI", 24, 1), ("SBCI", 25, 0), ("SBCI", 18, 0),
+               ("BRNE", "wait"), ("RJMP", "loop"))
+    states = []
+    for translate in (True, False):
+        core = boot(*program, translate=translate)
+        core.hot = 2
+        for step in range(400):
+            core.run_until(core.cycles + 4001 + step % 7)
+        states.append((core.cycles, core.pc, bytes(core.mem[:32]), core.sreg))
+        if translate:
+            head = MAIN + 4
+            assert core.blocks.get(head) and not any(core.blocks.get(head + k) for k in (1, 2, 3))
+    assert states[0] == states[1]
+
+
 def test_illegal_instruction_names_the_place():
     core = boot(("NOP",), b"\xFF\xFF")
     with pytest.raises(AVRError, match="0xFFFF at 0x0082"):

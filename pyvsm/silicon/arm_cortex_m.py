@@ -1,12 +1,16 @@
-"""Clean-room ARM Cortex-M (ARMv7-M integer instruction set) core with STM32F4 peripherals.
+"""Clean-room ARM Cortex-M4 core (ARMv7E-M with single precision floating point) with STM32F4 peripherals.
 
-CPU: Thumb-16 and Thumb-32 integer instructions, IT blocks, exceptions with priorities and
-nesting (NMI/HardFault/SVCall/PendSV/SysTick/IRQ), MSP/PSP, PRIMASK/BASEPRI, bit banding.
-There is no FPU: a floating point instruction raises `CortexMFault` with its address, as does
-every other instruction the core does not implement. Nothing is skipped silently.
+CPU: Thumb-16 and Thumb-32 instructions, IT blocks, DSP extension and FPU (`thumb_fpu.py`),
+exceptions with priorities and nesting (NMI/HardFault/SVCall/PendSV/SysTick/IRQ), MSP/PSP,
+PRIMASK/BASEPRI, bit banding. An instruction the core does not implement, and floating point
+before the firmware has enabled the unit, raises `CortexMFault` with its address. Nothing is
+skipped silently.
 
 Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX, TIM2-TIM5
-with update/compare interrupts and PWM outputs, ADC1 with channel selection, SysTick, NVIC.
+with update/compare interrupts and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as
+controllers (`stm32_serial.py`), SysTick, NVIC. DMA is not modelled.
+
+Code that runs often becomes Python functions (`thumb_translate.py`) with the same results.
 
 `clock_hz` is the SYSCLK the firmware configures (16 MHz HSI after reset); the PLL itself is
 not simulated. Pin changes are recorded with the CPU cycle at which they occur.
@@ -14,11 +18,17 @@ not simulated. Pin changes are recorded with the CPU cycle at which they occur.
 
 from __future__ import annotations
 
+from array import array
 from collections import deque
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+
+from .block_translate import Translator
+from .stm32_serial import I2cUnit, SpiUnit
+from .thumb_fpu import FloatingPoint
+from .thumb_translate import ThumbGenerator
 
 RCC_BASE = 0x40023800
 GPIOA_BASE, GPIOB_BASE, GPIOC_BASE, GPIOD_BASE = 0x40020000, 0x40020400, 0x40020800, 0x40020C00
@@ -28,11 +38,18 @@ FLASH_BASE, SRAM_BASE = 0x08000000, 0x20000000
 
 _M = 0xFFFFFFFF
 _NEVER = 1 << 62
+_FRAME = struct.Struct("<8I")
 _PORTS = ("GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE")
 # IRQ number, (RCC register, bit)
 _TIMERS = {"TIM2": (28, 0), "TIM3": (29, 1), "TIM4": (30, 2), "TIM5": (50, 3)}
 _USARTS = {"USART1": (USART1_BASE, 37, "apb2", 4), "USART2": (USART2_BASE, 38, "apb1", 17)}
+_SERIAL = {"I2C1": (0x40005400, 0x40, 21), "SPI1": (0x40013000, 0x44, 12)}    # base, RCC register, bit
 _ADC_IRQ = 18
+# Kilobyte of the address space: name, attribute with the units of its kind, RCC register, bit
+_BLOCKS = {0x40020000 + 0x400 * i >> 10: (name, "gpio", 0x30, i) for i, name in enumerate(_PORTS)} | \
+    {0x40000000 + 0x400 * i >> 10: (name, "timers", 0x40, bit) for i, (name, (_, bit)) in enumerate(_TIMERS.items())} | \
+    {base >> 10: (name, "usarts", 0x44 if bus == "apb2" else 0x40, bit) for name, (base, _, bus, bit) in _USARTS.items()} | \
+    {base >> 10: (name, "serial", register, bit) for name, (base, register, bit) in _SERIAL.items()} | {ADC1_BASE >> 10: ("ADC1", "", 0x44, 8)}
 # Timer channel -> pin and alternate function (STM32F407 datasheet, table 9), limited to PA/PB.
 _PWM_PINS = {("TIM2", 0): (("GPIOA", 0, 1), ("GPIOA", 5, 1), ("GPIOA", 15, 1)), ("TIM2", 1): (("GPIOA", 1, 1), ("GPIOB", 3, 1)),
              ("TIM2", 2): (("GPIOA", 2, 1), ("GPIOB", 10, 1)), ("TIM2", 3): (("GPIOA", 3, 1), ("GPIOB", 11, 1)),
@@ -109,6 +126,7 @@ class _Timer:
         self.arr = self._arr = 0xFFFFFFFF
         self.ccmr, self.ccr, self._ccr = [0, 0], [0] * 4, [0] * 4
         self.sync = self.rest = 0
+        self.polled = False         # the program reads the flags, so their changes are events
         self.other: dict[int, int] = {}
 
     def advance(self, cycle: int) -> None:
@@ -125,9 +143,11 @@ class _Timer:
             self.cnt += step
             ticks -= step
             if step == left:
+                clocks = ticks * (self._psc + 1) + self.rest
                 self.update()
-                if self._arr == 0:
+                if self._arr == 0 or not self.cr1 & 1:
                     break
+                ticks, self.rest = divmod(clocks, self._psc + 1)        # a new prescaler counts from here
 
     def update(self, forced: bool = False) -> None:
         self.cnt = 0
@@ -139,6 +159,7 @@ class _Timer:
 
     def next_event(self, cycle: int, pwm: bool) -> int:
         """Cycle of the next overflow or compare that is visible outside of the registers."""
+        pwm = pwm or self.polled
         if not self.cr1 & 1 or not (self.dier & 0x1F or pwm):
             return _NEVER
         targets = [self._arr + 1]
@@ -222,17 +243,23 @@ class _Usart:
         return 10 + (self.cr1 >> 12 & 1)
 
 
-class CortexMCore:
-    """ARMv7-M integer core. Instructions are decoded once per address into closures."""
+class CortexMCore(Translator):
+    """ARMv7E-M core. Instructions are decoded once per address into closures."""
+    generator, PC = ThumbGenerator, 15
 
     def __init__(self, variant: str = "STM32F407VG", clock_hz: float = 16e6, strict_clock_gate: bool = True,
                  flash_size: int = 1 << 20, sram_size: int = 128 << 10) -> None:
         self.variant, self.clock_hz, self.strict_clock_gate = variant, clock_hz, strict_clock_gate
+        self.link = None            # the digital nets of a live session (`pyvsm.live.wiring.Port`)
         self.flash, self.sram = bytearray(flash_size), bytearray(sram_size)
         self.ccm = bytearray(64 << 10)
+        self.views = {name: memoryview(memory).cast(kind) if kind else memory for name, memory, kind in
+                      (("m", self.sram, ""), ("h", self.sram, "H"), ("w", self.sram, "I"),
+                       ("a", self.flash, ""), ("b", self.flash, "H"), ("d", self.flash, "I"))}
         self.gpio = {name: GPIOPort() for name in _PORTS}
         self.timers = {name: _Timer() for name in _TIMERS}
         self.usarts = {name: _Usart() for name in _USARTS}
+        self.serial = {"I2C1": I2cUnit(self), "SPI1": SpiUnit(self)}
         self.uart_tx = bytearray()
         self.adc_volts = 0.0
         self.adc_inputs: dict[int, float] = {}
@@ -240,25 +267,32 @@ class CortexMCore:
         self.lockstep = False
         # Debugger: `watch(pc)` is asked before every instruction; True ends `run_until` with `stopped`.
         # The instruction at `skip` runs once without asking, so that a run leaves a breakpoint.
+        # `breakpoints` does the same for a set of addresses, without asking.
         self.watch = None
-        self.skip, self.stopped = -1, False
+        self.begin()
         self.pin_events: list[tuple[int, str, int]] = []   # cycle, port, -
         self.regs = [0] * 16
+        self.singles = bytearray(128)                       # the registers of the FPU,
+        self.s, self.f = (memoryview(self.singles).cast(kind) for kind in "If")     # as bit patterns and as numbers
+        self.fp = FloatingPoint(self)
         self._code: dict[int, tuple] = {}
         self._code_it: dict[int, tuple] = {}
         self.reset()
 
     # --------------------------------------------------------------- lifecycle
     def reset(self) -> None:
-        self.n = self.z = self.c = self.v = self.q = 0
+        self.n = self.z = self.c = self.v = self.q = self.ge = 0
+        self.singles[:] = bytes(128)
+        self.fpscr, self.fpccr = 0, 0xC0000000
         self.it = self.ipsr = self.primask = self.basepri = self.faultmask = self.control = 0
         self.cycles = 0
+        self.warnings: list[str] = []
         self.halted = False
         self.waiting = self._event = False
         self.rcc: dict[int, int] = {0x00: 0x83, 0x04: 0x24003010}
         for port in self.gpio.values():
             port.reset()
-        for unit in (*self.timers.values(), *self.usarts.values()):
+        for unit in (*self.timers.values(), *self.usarts.values(), *self.serial.values()):
             unit.reset()
         self.uart_tx.clear()
         self.pin_events.clear()
@@ -266,16 +300,18 @@ class CortexMCore:
         self.adc_eoc = _NEVER
         self.adc_result = 0
         self.systick = {"CTRL": 0, "LOAD": 0, "VAL": 0}
-        self._systick_sync = 0
+        self._systick_sync, self._systick_polled = 0, False
         self.nvic_enable, self.pending, self.active = 0, set(), []
         self.priority: dict[int, int] = {}
         self.vtor = FLASH_BASE
         self.scs: dict[int, int] = {}
-        self.warnings: list[str] = []
         self.monitor: int | None = None
         self._dirty = True
         self._due = 0
         self.other_sp = 0
+        self._code.clear()          # whether the FPU is on was asked when an instruction was decoded
+        self._code_it.clear()
+        self.forget()
         self.regs[:] = [0] * 16
         sp, pc = struct.unpack_from("<II", self.flash, 0)
         self.regs[13] = (sp or SRAM_BASE + len(self.sram)) & ~3
@@ -290,6 +326,7 @@ class CortexMCore:
         self.flash[off:off + len(image)] = image
         self._code.clear()
         self._code_it.clear()
+        self.forget()
         self.reset()
 
     def load_vector_and_code(self, code: bytes, sp: int = SRAM_BASE + 0x4000, entry_offset: int = 0x40) -> None:
@@ -312,11 +349,12 @@ class CortexMCore:
 
     @property
     def xpsr(self) -> int:
-        return (self.n << 31 | self.z << 30 | self.c << 29 | self.v << 28 | self.q << 27 | 1 << 24
+        return (self.n << 31 | self.z << 30 | self.c << 29 | self.v << 28 | self.q << 27 | 1 << 24 | self.ge << 16
                 | (self.it & 3) << 25 | (self.it >> 2) << 10 | self.ipsr)
 
     def _set_apsr(self, value: int) -> None:
         self.n, self.z, self.c, self.v, self.q = (value >> b & 1 for b in (31, 30, 29, 28, 27))
+        self.ge = value >> 16 & 15
 
     @property
     def rcc_ahb1enr(self) -> int:
@@ -394,18 +432,12 @@ class CortexMCore:
 
     def _peripheral(self, addr: int):
         """(name, unit, offset, clocked) of an APB/AHB peripheral, or None."""
-        if 0x40020000 <= addr < 0x40021400:
-            idx = addr - 0x40020000 >> 10
-            return _PORTS[idx], self.gpio[_PORTS[idx]], addr & 0x3FF, self._clocked(_PORTS[idx], 0x30, idx)
-        if 0x40000000 <= addr < 0x40001000:
-            name = f"TIM{2 + (addr - 0x40000000 >> 10)}"
-            return name, self.timers[name], addr & 0x3FF, self._clocked(name, 0x40, _TIMERS[name][1])
-        for name, (base, _irq, bus, bit) in _USARTS.items():
-            if base <= addr < base + 0x400:
-                return name, self.usarts[name], addr & 0x3FF, self._clocked(name, 0x44 if bus == "apb2" else 0x40, bit)
-        if ADC1_BASE <= addr < ADC1_BASE + 0x400:
-            return "ADC1", None, addr & 0x3FF, self._clocked("ADC1", 0x44, 8)
-        return None
+        found = _BLOCKS.get(addr >> 10)
+        if found is None:
+            return None
+        name, group, register, bit = found
+        return (name, getattr(self, group)[name] if group else None, addr & 0x3FF,
+                self.rcc.get(register, 0) >> bit & 1 or self._clocked(name, register, bit))
 
     def _bus_read(self, addr: int, peek: bool = False) -> int:
         if RCC_BASE <= addr < RCC_BASE + 0x100:
@@ -432,6 +464,11 @@ class CortexMCore:
             return obj.read(off)
         if isinstance(obj, _Timer):
             obj.advance(self.cycles)
+            if obj.cr1 & 1 and not peek:
+                if off == 0x24:
+                    self.effects += 1                       # another value next time
+                elif off in (0x00, 0x10) and not obj.polled:
+                    obj.polled = self._dirty = True
             return obj.read(off)
         if isinstance(obj, _Usart):
             self._run_usart(name, obj)
@@ -440,15 +477,31 @@ class CortexMCore:
                 self._dirty = True
             return {0x00: obj.status(), 0x04: obj.dr, 0x08: obj.brr, 0x0C: obj.cr1, 0x10: obj.cr2,
                     0x14: obj.cr3}.get(off, 0)
+        if obj is not None:
+            obj.run(self.cycles)
+            if not peek and not obj.steady(off):
+                self._dirty = True
+            return obj.read(off, peek)
         if off == 0x00:
             return 2 if self._adc_done() else 0
         if off == 0x4C:
             if not peek:
+                if self.adc_eoc != _NEVER:
+                    self.effects += 1
                 done, self.adc_eoc = self._adc_done(), _NEVER
                 if not done and self.adc_result == 0 and not self.adc[0x08] & 1:
                     return self._convert()          # firmware without a start: the current level
             return self.adc_result
         return self.adc.get(off, 0)
+
+    def note(self, text: str) -> None:
+        if text not in self.warnings:
+            self.warnings.append(text)
+
+    def bus_divider(self, apb: int) -> int:
+        """CPU cycles per clock of APB1 or APB2."""
+        factor = self.rcc.get(0x08, 0) >> (10 if apb == 1 else 13) & 7
+        return 1 if factor < 4 else 2 << factor - 4
 
     def _unmodelled(self, addr: int) -> int:
         text = f"peripheral register 0x{addr:08X} is not simulated (reads as written)"
@@ -457,7 +510,10 @@ class CortexMCore:
         return self.scs.get(addr, 0)
 
     def _bus_write(self, addr: int, value: int) -> None:
-        self._dirty = True
+        if 0x40020000 <= addr < 0x40021400 and addr & 0x3FF in (0x14, 0x18):
+            self.effects += 1                               # an output moves no event of the peripherals
+        else:
+            self._dirty = True
         if RCC_BASE <= addr < RCC_BASE + 0x100:
             self.rcc[addr - RCC_BASE] = value
             return
@@ -491,6 +547,9 @@ class CortexMCore:
             elif off in (0x08, 0x0C, 0x10, 0x14):
                 setattr(obj, {0x08: "brr", 0x0C: "cr1", 0x10: "cr2", 0x14: "cr3"}[off], value)
                 self._usart_rx_schedule(obj)
+        elif obj is not None:
+            obj.run(self.cycles)
+            obj.write(off, value)
         else:
             self.adc[off] = value & ~(1 << 30) if off == 0x08 else value
             if off == 0x08 and value & 1 and value & (1 << 30 | 2):
@@ -573,7 +632,11 @@ class CortexMCore:
         st = self.systick
         if not st["CTRL"] & 1 or elapsed <= 0 or not st["LOAD"]:
             return
-        elapsed = elapsed if st["CTRL"] & 4 else elapsed // 8 or 1
+        if not st["CTRL"] & 4:                              # HCLK / 8
+            elapsed, rest = divmod(elapsed, 8)
+            self._systick_sync -= rest
+            if not elapsed:
+                return
         value = st["VAL"] or st["LOAD"] + 1
         if elapsed >= value:
             st["CTRL"] |= 1 << 16
@@ -591,8 +654,14 @@ class CortexMCore:
             st, off = self.systick, addr - SYSTICK_BASE
             if off == 0:
                 value = st["CTRL"]
+                if value >> 16:
+                    self.effects += 1
+                if not self._systick_polled:                # its flag becomes an event
+                    self._systick_polled = self._dirty = True
                 st["CTRL"] &= ~(1 << 16)
                 return value
+            if off == 8 and st["CTRL"] & 1:
+                self.effects += 1
             return {4: st["LOAD"], 8: st["VAL"]}.get(off, 0)
         off = addr - 0xE000E000
         if 0x100 <= off < 0x120 or 0x180 <= off < 0x1A0:
@@ -611,7 +680,10 @@ class CortexMCore:
         if off == 0xD08:
             return self.vtor
         if addr == 0xE0001004:
+            self.effects += 1
             return self.cycles & _M
+        if off == 0xF34:
+            return self.fpccr
         return self.scs.get(addr, 0)
 
     def _scs_write(self, addr: int, value: int) -> None:
@@ -656,6 +728,8 @@ class CortexMCore:
             self.cycles = self._systick_sync = cycles
             for timer in self.timers.values():
                 timer.sync = cycles
+        elif off == 0xF34:
+            self.fpccr = value & 0xC0000000
         else:
             self.scs[addr] = value
 
@@ -664,7 +738,7 @@ class CortexMCore:
         return {1: -3, 2: -2, 3: -1}.get(number, self.priority.get(number, 0))
 
     def _execution_priority(self) -> int:
-        level = min((self._exception_priority(n) for n in self.active), default=256)
+        level = min(self._exception_priority(n) for n in self.active) if self.active else 256
         if self.basepri:
             level = min(level, self.basepri)
         if self.primask:
@@ -674,15 +748,22 @@ class CortexMCore:
     def _refresh(self) -> None:
         """Bring the peripherals to the current cycle, collect requests, find the next event."""
         self._dirty = False
-        now, due = self.cycles, _NEVER
-        self._run_systick()
+        now, due = self.cycles, self.adc_eoc
+        if due <= now:                                      # the ADC has finished
+            due = _NEVER
+            if self.adc.get(0x04, 0) & 0x20:
+                self._request(16 + _ADC_IRQ)
         st = self.systick
-        if st["CTRL"] & 3 == 3 and st["LOAD"]:
-            due = now + (st["VAL"] or st["LOAD"] + 1) * (1 if st["CTRL"] & 4 else 8)
+        if st["CTRL"] & 1:
+            self._run_systick()
+            if st["LOAD"] and (st["CTRL"] & 2 or self._systick_polled):
+                due = min(due, self._systick_sync + (st["VAL"] or st["LOAD"] + 1) * (1 if st["CTRL"] & 4 else 8))
         for name, timer in self.timers.items():
+            if not timer.cr1 & 1 and not timer.sr & timer.dier:
+                continue
             timer.advance(now)
             if timer.sr & timer.dier & 0x1F:
-                self.pending.add(16 + _TIMERS[name][0])
+                self._request(16 + _TIMERS[name][0])
             if timer.cr1 & 1:
                 pwm = False
                 if timer.ccer & 0x1111:
@@ -690,17 +771,31 @@ class CortexMCore:
                         pwm |= self._drive_alternate(_PWM_PINS.get((name, ch), ()), timer.pwm_level(ch), now)
                 due = min(due, timer.next_event(now, pwm))
         for name, usart in self.usarts.items():
-            self._run_usart(name, usart)
-            if usart.cr1 & 0x20 and usart.rxne or usart.cr1 & 0x80 and usart.txe or usart.cr1 & 0x40 and usart.tc:
-                self.pending.add(16 + _USARTS[name][1])
-            due = min(due, usart.shift_end, usart.rx_due, usart.edges[0][0] if usart.edges else _NEVER)
-        if self.adc_eoc != _NEVER and self.adc.get(0x04, 0) & 0x20:
-            if self._adc_done():
-                self.pending.add(16 + _ADC_IRQ)
-            else:
-                due = min(due, self.adc_eoc)
+            if usart.shift_end <= now or usart.rx_due <= now or usart.edges and usart.edges[0][0] <= now:
+                self._run_usart(name, usart)
+            if usart.cr1 or usart.shift_end != _NEVER:
+                if usart.cr1 & 0x20 and usart.rxne or usart.cr1 & 0x80 and usart.txe or usart.cr1 & 0x40 and usart.tc:
+                    self._request(16 + _USARTS[name][1])
+                due = min(due, usart.shift_end, usart.rx_due, usart.edges[0][0] if usart.edges else _NEVER)
+        for unit in self.serial.values():
+            if unit.end <= now:
+                unit.run(now)
+            if unit.cr2:
+                asked = unit.request()
+                for number, wanted in zip(unit.irq, asked if isinstance(asked, tuple) else (asked,)):
+                    if wanted:
+                        self._request(16 + number)
+            if unit.end < due:
+                due = unit.end
+        if self.link is not None:
+            due = min(due, self.link.poll(now))
         self._dirty = False
         self._due = max(due, now + 1)
+
+    def _request(self, number: int) -> None:
+        """A peripheral asks. While its handler runs that is no new request: the line is looked at again after it."""
+        if number not in self.active:
+            self.pending.add(number)
 
     def _drive_alternate(self, pins, level: int | None, at: int) -> bool:
         used = False
@@ -717,10 +812,10 @@ class CortexMCore:
         return number < 16 or bool(self.nvic_enable >> number - 16 & 1)
 
     def _take_exception(self) -> bool:
-        candidates = [n for n in self.pending if self._enabled(n) and n not in self.active]
+        candidates = [n for n in self.pending if (n < 16 or self.nvic_enable >> n - 16 & 1) and n not in self.active]
         if not candidates:
             return False
-        number = min(candidates, key=lambda n: (self._exception_priority(n), n))
+        number = candidates[0] if len(candidates) == 1 else min(candidates, key=lambda n: (self._exception_priority(n), n))
         if self._exception_priority(number) >= self._execution_priority():
             return False
         self.pending.discard(number)
@@ -729,13 +824,23 @@ class CortexMCore:
 
     def _enter(self, number: int, return_address: int) -> None:
         r = self.regs
+        floating = self.control >> 2 & 1                    # the interrupted code uses the FPU
         aligned = r[13] >> 2 & 1
-        r[13] = r[13] - 4 * aligned - 32
+        r[13] = r[13] - 4 * aligned - (104 if floating else 32)
         frame = (r[0], r[1], r[2], r[3], r[12], r[14], return_address, self.xpsr | aligned << 9)
-        for i, value in enumerate(frame):
-            self.write(r[13] + 4 * i, value, 4)
+        offset = r[13] - SRAM_BASE
+        if 0 <= offset <= len(self.sram) - 32:
+            _FRAME.pack_into(self.sram, offset, *frame)
+        else:
+            for i, value in enumerate(frame):
+                self.write(r[13] + 4 * i, value, 4)
         psp = bool(self.control & 2)
         r[14] = 0xFFFFFFF1 if self.active else 0xFFFFFFFD if psp else 0xFFFFFFF9
+        if floating:                                        # stored at once, not when the handler needs it
+            for i, value in enumerate((*self.s[:16], self.fpscr)):
+                self.write(r[13] + 32 + 4 * i, value, 4)
+            self.control &= ~4
+            r[14] &= ~0x10
         if psp:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control &= ~2
@@ -744,7 +849,6 @@ class CortexMCore:
         r[15] = self.read(self.vtor + 4 * number, 4) & ~1
         self.waiting = False
         self.cycles += 12
-        self._dirty = True
 
     def _return(self, code: int) -> None:
         r = self.regs
@@ -754,8 +858,20 @@ class CortexMCore:
         if code & 0xF == 0xD:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control |= 2
-        values = [self.read(r[13] + 4 * i, 4) for i in range(8)]
-        r[13] += 32 + 4 * (values[7] >> 9 & 1)
+        offset = r[13] - SRAM_BASE
+        if 0 <= offset <= len(self.sram) - 32:
+            values = _FRAME.unpack_from(self.sram, offset)
+        else:
+            values = [self.read(r[13] + 4 * i, 4) for i in range(8)]
+        if code & 0x10:
+            self.control &= ~4
+            r[13] += 32
+        else:
+            saved = [self.read(r[13] + 32 + 4 * i, 4) for i in range(17)]
+            self.s[:16], self.fpscr = array("I", saved[:16]), saved[16]
+            self.control |= 4
+            r[13] += 104
+        r[13] += 4 * (values[7] >> 9 & 1)
         r[0], r[1], r[2], r[3], r[12], r[14] = values[:6]
         r[15] = values[6] & ~1
         self._set_apsr(values[7])
@@ -845,15 +961,26 @@ class CortexMCore:
         self.halted = self.halted or self.waiting and not self._can_wake()
         return self.cycles - start
 
+    def one(self):
+        self._execute()
+
+    def look(self):
+        return (self.effects, self.n, self.z, self.c, self.v, self.q, self.ge, self.fpscr, self.control, self.monitor, *self.regs, *self.s)
+
+    def memory_image(self):
+        return self.sram + self.ccm
+
     def _can_wake(self) -> bool:
         return bool(self.nvic_enable or self.systick["CTRL"] & 2 or self.pending)
 
     def run_until(self, target: int) -> int:
         """Run to CPU cycle `target`; earlier only for lockstep. Returns the cycle reached."""
-        r, code, decode, watch = self.regs, self._code, self._decode, self.watch
-        self.stopped = False
+        r, watch = self.regs, self.watch
+        self.stopped, self._dirty = False, True
         while self.cycles < target and not self.stopped:
-            self._refresh()
+            if self._dirty is True or self.cycles >= self._due:
+                self._refresh()
+            self._dirty = False
             if self.pending and self._take_exception():
                 continue
             limit = min(target, self._due)
@@ -864,31 +991,18 @@ class CortexMCore:
                     self.cycles = limit
                     continue
             try:
+                if watch is None:
+                    self.run_blocks(limit)
+                    continue
                 while self.cycles < limit and not self._dirty:
-                    if watch is not None:
-                        pc = r[15]
-                        if pc == self.skip:
-                            self._execute()
-                            self.skip = -1
-                            if self.waiting:
-                                break
-                            continue
-                        if watch(pc):
-                            self.skip, self.stopped = pc, True
-                            break
-                    if self.it:
-                        self._execute()
-                        continue
                     pc = r[15]
-                    entry = code.get(pc) or decode(pc, False)
-                    r[15] = pc + entry[1]
-                    entry[0]()
-                    self.cycles += entry[2]
-                    if self.waiting:
+                    if pc != self.skip and watch(pc):
+                        self.skip, self.stopped = pc, True
                         break
+                    self._execute()
+                    if pc == self.skip:
+                        self.skip = -1
             except _SyncNeeded:
-                if not self.it:
-                    r[15] = pc
                 break
         self._refresh()
         return self.cycles
@@ -927,6 +1041,11 @@ class CortexMCore:
             for (timer, ch), pins in _PWM_PINS.items():
                 if (port_name, bit, function) in pins and self.timers[timer].ccer >> 4 * ch & 1:
                     return port.alt >> bit & 1, pull
+            for unit in self.serial.values():
+                for role, level in unit.level.items():
+                    if function == unit.FUNCTION and (port_name, bit) in unit.PINS[role]:
+                        released = level and (port.otyper >> bit & 1)
+                        return None if released else level, pull
         return None, 0 if mode == 3 else pull
 
     def registers(self) -> dict[str, int]:

@@ -55,8 +55,10 @@ def execute(args: list[str], timeout_s: float = 20, **kwargs) -> subprocess.Comp
     try:
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout_s,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
         raise BackendError(f"backend could not execute within {timeout_s:g}s: {exc}") from exc
+    except OSError as exc:
+        raise BackendError(f"backend could not start {args[0]}: {exc}") from exc
 
 
 class WslRuntime:

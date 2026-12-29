@@ -5,13 +5,17 @@ singleton. Honest limitation: slices are fresh runs seeded with IC= values, not 
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import glob
 import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .base import (ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError,
@@ -70,6 +74,35 @@ def find_library_path() -> str | None:
         if hits:
             return hits[-1]
     return None
+
+
+def _short_name(path: str) -> str:
+    """The 8.3 name of a file or folder; the same name where the drive has none, as many a second drive or USB stick."""
+    short = ctypes.create_unicode_buffer(32768)
+    return short.value if ctypes.windll.kernel32.GetShortPathNameW(path, short, len(short)) else path
+
+
+def _private_copy(path: Path) -> str:
+    """The file in a new folder that only this user can change. It stays in use until the program ends, so old ones go later."""
+    folder = _short_name(tempfile.gettempdir())
+    for old in Path(folder).glob("pyvsm-models-*"):
+        with contextlib.suppress(OSError):              # another program may remove it at the same time
+            if time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+    return shutil.copy2(path, tempfile.mkdtemp(prefix="pyvsm-models-", dir=folder))
+
+
+def _file_name(path: Path) -> bytes:
+    """A path as ngspice can open it. On Windows it takes the code page of the system, not UTF-8 (C:\\Users\\Jörg)."""
+    path = path.resolve()
+    if sys.platform != "win32":
+        return os.fsencode(path.as_posix())
+    for name in (str, lambda p: _short_name(str(p)), _private_copy):    # the last two for letters of another alphabet
+        try:
+            return name(path).replace("\\", "/").encode("mbcs", "strict")
+        except UnicodeEncodeError:
+            pass
+    raise SimulationError(f"ngspice cannot open {path}; set NGSPICE_CODE_MODEL_DIR to a folder with a plain name")
 
 
 def _only_the_time_step(log: str) -> bool:
@@ -153,17 +186,12 @@ class LibNgspiceEngine(SimulationEngine):
                     code_models.append(analog.with_name(extra))
             LibNgspiceEngine._code_models = []
             for model in code_models:
-                model_path = str(model.resolve())
-                if " " in model_path and sys.platform == "win32":
-                    short = ctypes.create_unicode_buffer(32768)
-                    if ctypes.windll.kernel32.GetShortPathNameW(model_path, short, len(short)):
-                        model_path = short.value
-                if any(c.isspace() for c in model_path):
-                    raise SimulationError("ngspice codemodel requires a path without spaces; set NGSPICE_CODE_MODEL_DIR")
-                # ngSpice_Command's codemodel handler retains quote characters
-                # literally. It can also return0 after an actual load error.
                 before = len(LibNgspiceEngine._log)
-                code = lib.ngSpice_Command(f"codemodel {model_path}".encode())
+                # `codemodel` splits its argument at spaces and keeps quotes as part of the name,
+                # but the value of a variable stays one word.
+                lib.ngSpice_Command(b'set pyvsm_model="' + _file_name(model) + b'"')
+                code = lib.ngSpice_Command(b"codemodel $pyvsm_model")
+                # It can also return 0 after an actual load error.
                 output = "\n".join(LibNgspiceEngine._log[before:]).lower()
                 if code != 0 or any(t in output for t in ("error opening", "not found", "failed", "unable", "could not")):
                     raise SimulationError(f"ngspice could not load {model.name} code models: " + output)

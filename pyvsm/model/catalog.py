@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
 
@@ -14,7 +15,7 @@ from .units import parse_spice_value
 class ParamSpec:
     name: str
     default: Any
-    kind: str            # value | number | unit (0..1) | bool | choice | file
+    kind: str            # value | number | unit (0..1) | bool | choice | file | text | time | hex | pads
     label: str
     choices: tuple[str, ...] = ()
     positive: bool = False
@@ -148,7 +149,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
     ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
                   (*_mcu_params("16e6"),
-                   ParamSpec("core", "built-in", "choice", "Core for Run (Capture always uses simavr)", ("built-in", "simavr")),
+                   ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
                    ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))),
                   category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",
@@ -319,18 +320,18 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("script", "pins['D0'] = 1; pins['D1'] = 0", "text", "Controller Python code"),
                    ParamSpec("pins_mask", "auto", "text", "Active D0..D5 bitmask (auto)")),
                   category="Microcontrollers"),
-    ComponentSpec(K.STM32F407, "U", "STM32F407VG (Cortex-M4 integer core, built in)",
+    ComponentSpec(K.STM32F407, "U", "STM32F407VG (Cortex-M4F core, built in)",
                   (Pin("VDD", (-4, -7)), Pin("VSS", (-4, -5)),
-                   *(Pin(f"PA{i}", (-4, -3 + 2 * i)) for i in range(6)),
+                   *(Pin(f"PA{i}", (-4, -3 + 2 * i)) for i in range(8)),
                    *(Pin(f"PB{i}", (4, -7 + 2 * i)) for i in range(6)),
-                   Pin("TX", (4, 5)), Pin("RX", (4, 7))),
+                   Pin("TX", (4, 5)), Pin("RX", (4, 7)), Pin("PB6", (4, 9)), Pin("PB7", (4, 11))),
                   (ParamSpec("firmware", "", "file", "ARM ELF, HEX or BIN firmware"),
                    ParamSpec("clock_hz", "16e6", "number", "SYSCLK (Hz) set by the firmware; 16 MHz after reset", positive=True),
                    ParamSpec("pa_odr", "0", "number", "Initial GPIOA ODR (0..255)")),
                   category="Microcontrollers"),
     ComponentSpec(K.MSP430G2553, "U", "MSP430G2553 (built-in core)",
                   (Pin("VCC", (-4, -7)), Pin("GND", (-4, -5)),
-                   *(Pin(f"P1_{i}", (-4, -3 + 2 * i)) for i in range(6)),
+                   *(Pin(f"P1_{i}", (-4, -3 + 2 * i)) for i in range(8)),
                    *(Pin(f"P2_{i}", (4, -7 + 2 * i)) for i in range(6)),
                    Pin("TXD", (4, 5)), Pin("RXD", (4, 7))),
                   (ParamSpec("firmware", "", "file", "MSP430 ELF, HEX or TI-TXT firmware"),
@@ -339,8 +340,8 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                   category="Microcontrollers"),
     ComponentSpec(K.OLED_128X64, "OLED", "SSD1306 128x64 I2C Graphical OLED Display",
                   (Pin("SCL", (-6, -3)), Pin("SDA", (-6, -1)), Pin("VCC", (-6, 1)), Pin("GND", (-6, 3))),
-                  (ParamSpec("address", "0x3C", "text", "I2C address (hex)"),
-                   ParamSpec("banner", "PyVSM OLED|128x64 Ready", "text", "Display lines (line1|line2)")),
+                  (ParamSpec("address", "0x3C", "choice", "I2C address", ("0x3C", "0x3D")),
+                   ParamSpec("banner", "PyVSM OLED|128x64 Ready", "text", "Text on the drawing while no simulation runs (line1|line2)")),
                   category="Active Indicators"),
     ComponentSpec(K.CAN_TRANSCEIVER, "CAN", "CAN 2.0A/B & FD Bus Transceiver",
                   (Pin("TXD", (-4, -2)), Pin("RXD", (-4, 2)), Pin("CANH", (4, -2)), Pin("CANL", (4, 2))),
@@ -395,6 +396,27 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
 )}
 
 
+def _spec(kind: K) -> ComponentSpec:
+    part = part_of(kind)
+    params = [ParamSpec(name, default, form, label, *more) for name, default, form, label, *more in part.params]
+    return ComponentSpec(kind, part.prefix, part.title, part.pins(), tuple(params), part.category)
+
+
+SPECS.update({kind: _spec(kind) for kind in PARTS})
+
+
+def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:
+    """Values of a saved project that an earlier version accepted. The address of the OLED was free text."""
+    if kind == K.OLED_128X64 and "address" in params:
+        try:
+            number = int(str(params["address"]).strip(), 16)
+        except ValueError:
+            number = 0x3C
+        other = number in (0x3D, 0x7A, 0x61)                # as 7 bits, as 8 bits, or written in decimal
+        params = {**params, "address": "0x3D" if other else "0x3C"}
+    return params
+
+
 def default_params(kind: K) -> dict[str, Any]:
     return {p.name: p.default for p in SPECS[kind].params}
 
@@ -433,9 +455,10 @@ def validate_param(spec: ParamSpec, text: Any) -> Any:
             raise ValueError(f"{spec.label}: must be a boolean")
         return value in ("1", "true", "yes", "on", "closed")
     if spec.kind == "choice":
-        if str(text) not in spec.choices:
+        found = next((choice for choice in spec.choices if choice.lower() == str(text).strip().lower()), None)
+        if found is None:
             raise ValueError(f"{spec.label}: choose one of {', '.join(spec.choices)}")
-        return str(text)
+        return found
     if spec.kind == "value":
         if parse_spice_value(text) <= 0:
             raise ValueError(f"{spec.label}: must be > 0")
@@ -455,6 +478,13 @@ def validate_param(spec: ParamSpec, text: Any) -> Any:
         if not cleaned:
             raise ValueError(f"{spec.label}: cannot be empty")
         return cleaned
+    if spec.kind in ("time", "hex", "pads"):
+        cleaned = str(text).strip()
+        try:
+            {"time": parse_time, "hex": parse_hex, "pads": parse_pads}[spec.kind](cleaned)
+        except ValueError as exc:
+            raise ValueError(f"{spec.label}: {exc}") from None
+        return cleaned or "none"
     if spec.kind == "file":
         return str(text).strip()
     raise ValueError(f"unknown parameter kind {spec.kind}")

@@ -6,17 +6,103 @@ from dataclasses import dataclass
 
 
 class I2CDevice:
+    """A device on an I2C bus. `now` is the time in seconds, or None: then everything is ready at once."""
+
+    now: float | None = None
+
+    def i2c_ready(self, reading: bool = False) -> bool:
+        """Whether the device acknowledges its address."""
+        return True
+
+    def i2c_start_read(self) -> None:
+        """The controller has addressed the device for reading."""
+
     def i2c_write(self, data: bytes) -> None:
+        """All bytes between the address and the stop or repeated start condition."""
         raise NotImplementedError
 
     def i2c_read(self, count: int) -> bytes:
+        """The next `count` bytes; a real bus asks for one byte at a time."""
         raise NotImplementedError
+
+
+class ReplyDevice(I2CDevice):
+    """A device that answers a read with a fixed group of bytes, taken at the start of the read."""
+
+    _reply: bytes | None = None
+    _at = 0
+
+    def reply(self) -> bytes:
+        raise NotImplementedError
+
+    def i2c_start_read(self) -> None:
+        self._reply, self._at = self.reply(), 0
+
+    def i2c_read(self, count: int) -> bytes:
+        data = self._reply if self._reply is not None else self.reply()
+        out = bytes(data[(self._at + i) % len(data)] for i in range(count))
+        self._at += count
+        return out
 
 
 class SPIDevice:
-    def spi_transfer(self, tx: bytes) -> bytes:
-        raise NotImplementedError
+    """A device on an SPI bus, between the falling and the rising edge of its chip select.
 
+    The controller samples `spi_bit_out` and passes its own bit to `spi_bit_in`, once per clock.
+    Most devices override the byte interface: `begin`, `next_byte`, `byte_in` and `end`, or only
+    `latch`, which gets everything that was received when the chip select rises.
+    """
+
+    clock_mode = 0              # clock polarity and phase; a device works in the mode with both bits inverted too
+    now: float | None = None
+
+    def begin(self) -> None:
+        self._received = bytearray()
+
+    def next_byte(self) -> int:
+        return 0
+
+    def byte_in(self, value: int) -> None:
+        self._received.append(value)
+
+    def end(self) -> None:
+        if self._received:
+            self.latch(bytes(self._received))
+
+    def latch(self, data: bytes) -> None:
+        pass
+
+    def spi_open(self) -> None:
+        self._count = self._shift = 0
+        self.begin()
+        self._out = self.next_byte()
+
+    def spi_bit_out(self) -> int:
+        return self._out >> 7 - self._count & 1
+
+    def spi_bit_in(self, bit: int) -> None:
+        self._shift = self._shift << 1 & 0xFF | bit
+        self._count += 1
+        if self._count == 8:
+            self._count = 0
+            self.byte_in(self._shift)
+            self._out = self.next_byte()
+
+    def spi_close(self) -> None:
+        self.end()
+
+    def spi_transfer(self, tx: bytes) -> bytes:
+        """One complete transfer, chip select included."""
+        self.spi_open()
+        out = bytearray()
+        for value in tx:
+            answer = 0
+            for bit in range(7, -1, -1):
+                answer = answer << 1 | self.spi_bit_out()
+                self.spi_bit_in(value >> bit & 1)
+            out.append(answer)
+        self.spi_close()
+        return bytes(out)
 
 class I2CBus:
     """7-bit multi-device I2C bus with transaction trace log."""
@@ -35,7 +121,7 @@ class I2CBus:
 
     def write(self, addr: int, data: bytes) -> bool:
         dev = self.devices.get(addr)
-        if dev is None:
+        if dev is None or not dev.i2c_ready():
             return False
         raw = bytes(data)
         self.log.append(("W", addr, raw))
@@ -44,8 +130,9 @@ class I2CBus:
 
     def read(self, addr: int, count: int) -> bytes | None:
         dev = self.devices.get(addr)
-        if dev is None:
+        if dev is None or not dev.i2c_ready(reading=True):
             return None
+        dev.i2c_start_read()
         raw = dev.i2c_read(count)
         self.log.append(("R", addr, raw))
         return raw

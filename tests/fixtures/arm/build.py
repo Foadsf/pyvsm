@@ -1,6 +1,7 @@
 """Build the Cortex-M self test and record QEMU's output as the reference.
 
     python tests/fixtures/arm/build.py [seed] [-O2]     the committed file: seed 7, -O2
+    python tests/fixtures/arm/build.py fpu [NUMBER]     floating point and DSP; NUMBER prints one instruction in detail
 
 Needs clang, ld.lld and qemu-system-arm. The random block is generated from the seed: straight-line
 data processing, IT blocks, multiplies, bit fields and memory accesses, whose registers are printed.
@@ -91,17 +92,64 @@ def random_block(seed: int, count: int = 900) -> str:
     return "\n".join(out) + "\n"
 
 
-def build(seed: int, opt: str, elf: Path, work: Path) -> None:
+def fpu_probes() -> str:
+    """One small function per instruction. s0 to s3 and r4 to r7 are its operands and results."""
+    plain, flush, up, down, zero = 0, 0x03000000, 0x00400000, 0x00800000, 0x00C00000
+    code = [(f"{op}.f32 s0,s1,s2", mode) for op in ("vadd", "vsub", "vmul", "vnmul", "vdiv", "vmla", "vmls", "vnmla", "vnmls", "vfma",
+                                                    "vfms", "vfnma", "vfnms") for mode in (plain, flush)]
+    code += [(f"{op}.f32 s0,s1", plain) for op in ("vabs", "vneg", "vmov", "vsqrt", "vcmp", "vcmpe")] + [("vsqrt.f32 s0,s1", flush)]
+    code += [("vcmp.f32 s0,#0", plain), ("vcmpe.f32 s0,#0", plain), ("vcmp.f32 s0,s1; vmrs apsr_nzcv,fpscr", plain)]
+    code += [(f"vcvt.{to}.f32 s0,s1", plain) for to in ("s32", "u32")] + [(f"vcvt.f32.{of} s0,s1", plain) for of in ("s32", "u32")]
+    code += [(f"vcvtr.{to}.f32 s0,s1", mode) for to in ("s32", "u32") for mode in (plain, up, down, zero)]
+    code += [(f"vcvt.{kind}.f32 s0,s0,#{n}", plain) for kind in ("s16", "u16", "s32", "u32") for n in (1, 9, 16)]
+    code += [(f"vcvt.f32.{kind} s0,s0,#{n}", plain) for kind in ("s16", "u16", "s32", "u32") for n in (1, 9, 16)]
+    code += [(f"vcvt{half}.{kind} s0,s1", mode) for half in "bt" for kind in ("f16.f32", "f32.f16") for mode in (plain, 0x04000000)]
+    code += [("vmov.f32 s0,#-1.9375; vmov.f32 s1,#0.125; vmov.f32 s2,#31.0", plain), ("vmov r4,s1; vmov s2,r5", plain),
+             ("vmov r4,r5,s1,s2; vmov s0,s1,r6,r7", plain), ("vmov r4,r5,d1; vmov d0,r6,r7", plain),
+             ("vmov.32 r4,d0[1]; vmov.32 d1[0],r5; vmov.32 d1[1],r6", plain), ("vpush {s0-s2}; vpop {s1-s3}", plain),
+             ("vpush {d0-d1}; vldr s3,[sp,#4]; vldr d0,[sp,#8]; add sp,#16", plain),
+             ("sub sp,#16; mov r6,sp; vstmia r6!,{s0-s3}; vldmdb r6!,{s1-s2}; vstr s0,[r6,#4]; vldr s3,[r6,#4]; ldrd r4,r5,[sp,#8]; movs r6,#0; add sp,#16", plain),
+             ("vmsr fpscr,r4; vmrs r5,fpscr", plain), ("movs r5,#0; cmp r5,#0; it ne; vaddne.f32 s0,s1,s2; it eq; vsubeq.f32 s3,s1,s2", plain)]
+    three = [p + k for p in ("s", "q", "sh", "u", "uq", "uh") for k in ("add8", "add16", "asx", "sax", "sub8", "sub16")]
+    code += [(f"{op} r7,r4,r5", plain) for op in (*three, "qadd", "qdadd", "qsub", "qdsub", "smuad", "smuadx", "smusd", "smusdx", "usad8",
+                                                  "smmul", "smmulr", "smulbb", "smulbt", "smultb", "smultt", "smulwb", "smulwt")]
+    code += [(f"{op} r7,r4,r5,r6", plain) for op in ("smlabb", "smlabt", "smlatb", "smlatt", "smlawb", "smlawt", "smlad", "smladx", "smlsd",
+                                                     "smlsdx", "smmla", "smmlar", "smmls", "smmlsr", "usada8")]
+    code += [(f"{op} r6,r7,r4,r5", plain) for op in ("smlalbb", "smlalbt", "smlaltb", "smlaltt", "smlald", "smlaldx", "smlsld", "smlsldx", "umaal")]
+    code += [(f"{op} r7,r4,ror #{n}", plain) for op in ("sxtb16", "uxtb16") for n in (8, 24)]
+    code += [(f"{op} r7,r4,r5,ror #{n}", plain) for op in ("sxtab16", "uxtab16", "sxtab", "uxtah") for n in (8, 16)]
+    code += [(f"{op} r7,#{n},r4", plain) for op, n in (("ssat16", 1), ("ssat16", 9), ("ssat16", 16), ("usat16", 0), ("usat16", 7), ("usat16", 15))]
+    code += [("usub8 r7,r4,r5; sel r6,r4,r5", plain), ("sadd16 r7,r4,r5; mrs r6,apsr; sel r5,r5,r4", plain), ("msr apsr_g,r4; mrs r5,apsr; sel r6,r5,r7", plain),
+             ("pkhbt r7,r4,r5,lsl #5; pkhtb r6,r4,r5,asr #11", plain)]
+    out = [".syntax unified", ".thumb", ".fpu fpv4-sp-d16", ".text"]
+    for i, (body, _) in enumerate(code):
+        out += [".p2align 1", ".thumb_func", f"probe_{i}:", "push {r4-r7,lr}", "vldmia r0,{s0-s3}", "ldrd r4,r5,[r0,#16]", "ldrd r6,r7,[r0,#24]",
+                "ldr r1,[r0,#32]", "vmsr fpscr,r1", "mov.w r1,#0", "msr apsr_nzcvqg,r1", *body.split("; "),
+                "mrs r1,apsr", "vmrs r2,fpscr", "vstmia r0,{s0-s3}", "strd r4,r5,[r0,#16]", "strd r6,r7,[r0,#24]", "strd r2,r1,[r0,#32]",
+                "mov.w r1,#0", "vmsr fpscr,r1", "pop {r4-r7,pc}"]
+    out += [".section .rodata", ".p2align 2", ".globl probes, probes_end", "probes:"]
+    for i, (_, mode) in enumerate(code):
+        out += [f".word probe_{i}, name_{i}, {mode}"]
+    out += ["probes_end:"]
+    for i, (body, mode) in enumerate(code):
+        name = body.replace(" ", "_").replace(";", "") + (f"/{mode >> 20:x}" if mode else "")
+        out += [f'name_{i}: .asciz "{i}:{name}"']
+    return "\n".join(out) + "\n"
+
+
+def build(seed: int | None, opt: str, elf: Path, work: Path, *defines: str) -> None:
     """The ELF keeps its debug information. Its paths are relative to this directory, also those of the compiler headers."""
     work.mkdir(parents=True, exist_ok=True)
+    fpu = seed is None
     asm, obj = work / f"random_{seed}.s", work / f"random_{seed}.o"
-    asm.write_text(random_block(seed), encoding="ascii")
+    asm.write_text(fpu_probes() if fpu else random_block(seed), encoding="ascii")
     target = ["clang", "--target=thumbv7em-none-eabi", "-mcpu=cortex-m4"]
     resources = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    target += ["-mfloat-abi=hard", "-mfpu=fpv4-sp-d16"] if fpu else ["-mfloat-abi=soft"]
     subprocess.run([*target, "-c", str(asm), "-o", str(obj)], check=True)
-    subprocess.run([*target, "-mfloat-abi=soft", "-ffreestanding", "-nostdlib", "-gdwarf-5", "-fdebug-compilation-dir=.",
+    subprocess.run([*target, *defines, "-ffreestanding", "-nostdlib", "-gdwarf-5", "-fdebug-compilation-dir=.",
                     f"-ffile-prefix-map={resources}=clang", "-fuse-ld=lld", "-Wl,-z,max-page-size=16", "-Wno-parentheses", opt,
-                    "-T", "selftest.ld", "selftest.c", str(obj.resolve()), "-o", str(elf.resolve())], check=True, cwd=HERE)
+                    "-T", "selftest.ld", "fpu.c" if fpu else "selftest.c", str(obj.resolve()), "-o", str(elf.resolve())], check=True, cwd=HERE)
     data = elf.read_bytes()
     if str(Path.home()).encode() in data or str(HERE).encode() in data or resources.encode() in data:
         raise SystemExit("the ELF file contains paths of this computer")
@@ -124,6 +172,14 @@ def qemu(elf: Path, seconds: float = 4.0) -> str:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["fpu"]:
+        detail = sys.argv[2:3]
+        elf = HERE / "_build" / "detail.elf" if detail else HERE / "fpu.elf"
+        build(None, "-O2", elf, HERE / "_build", *(f"-DDETAIL={n}" for n in detail))
+        result = qemu(elf, 20)
+        (elf if detail else HERE / "fpu").with_suffix(".expected").write_text(result, encoding="ascii")
+        print(result)
+        raise SystemExit
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 7
     build(seed, sys.argv[2] if len(sys.argv) > 2 else "-O2", HERE / "selftest.elf", HERE / "_build")
     (HERE / "selftest.expected").write_text(qemu(HERE / "selftest.elf"), encoding="ascii")
