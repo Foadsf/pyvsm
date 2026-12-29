@@ -34,8 +34,9 @@ def installed_models() -> list[Path]:
 
 
 @needs_ngspice
-@pytest.mark.parametrize("name", ["Jörg", "Jörg Smith", "Жанна Smith"])
-def test_ngspice_works_in_the_folder_of_any_user(tmp_path, name):
+@pytest.mark.parametrize("name, short", [("Jörg Smith", True), ("Жанна Smith", True), ("Жанна Smith", False)])
+def test_ngspice_works_in_the_folder_of_any_user(tmp_path, name, short):
+    """Without short names as on many a second drive."""
     folder = tmp_path / name
     folder.mkdir()
     models = installed_models()
@@ -44,7 +45,8 @@ def test_ngspice_works_in_the_folder_of_any_user(tmp_path, name):
     for model in models:
         shutil.copy2(model, folder)
     # The library is loaded once per process, so this needs a new one.
-    code = "from pyvsm.selftest import check_library; import os; a = os.getcwd(); print(ascii(check_library())); assert os.getcwd() == a"
+    code = "" if short else "from pyvsm.engine import ngspice_lib; ngspice_lib._short_name = lambda path: path; "
+    code += "from pyvsm.selftest import check_library; import os; a = os.getcwd(); print(ascii(check_library())); assert os.getcwd() == a"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "NGSPICE_CODE_MODEL_DIR": str(folder), "PYTHONUTF8": "1"})
     assert done.returncode == 0, done.stderr[-800:]

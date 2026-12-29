@@ -5,13 +5,17 @@ singleton. Honest limitation: slices are fresh runs seeded with IC= values, not 
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import glob
 import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .base import (ACResult, DCSweepResult, NoiseResult, SimulationEngine, SimulationError,
@@ -72,18 +76,33 @@ def find_library_path() -> str | None:
     return None
 
 
+def _short_name(path: str) -> str:
+    """The 8.3 name of a file or folder; the same name where the drive has none, as many a second drive or USB stick."""
+    short = ctypes.create_unicode_buffer(32768)
+    return short.value if ctypes.windll.kernel32.GetShortPathNameW(path, short, len(short)) else path
+
+
+def _private_copy(path: Path) -> str:
+    """The file in a new folder that only this user can change. It stays in use until the program ends, so old ones go later."""
+    folder = _short_name(tempfile.gettempdir())
+    for old in Path(folder).glob("pyvsm-models-*"):
+        with contextlib.suppress(OSError):              # another program may remove it at the same time
+            if time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+    return shutil.copy2(path, tempfile.mkdtemp(prefix="pyvsm-models-", dir=folder))
+
+
 def _file_name(path: Path) -> bytes:
     """A path as ngspice can open it. On Windows it takes the code page of the system, not UTF-8 (C:\\Users\\Jörg)."""
-    name = path.resolve().as_posix()
+    path = path.resolve()
     if sys.platform != "win32":
-        return os.fsencode(name)
-    try:
-        return name.encode("mbcs", "strict")
-    except UnicodeEncodeError:                      # letters of another alphabet: the short name has none
-        short = ctypes.create_unicode_buffer(32768)
-        if not ctypes.windll.kernel32.GetShortPathNameW(name, short, len(short)):
-            raise SimulationError(f"ngspice cannot open {name}; set NGSPICE_CODE_MODEL_DIR to a folder with a plain name") from None
-        return short.value.replace("\\", "/").encode("mbcs", "replace")
+        return os.fsencode(path.as_posix())
+    for name in (str, lambda p: _short_name(str(p)), _private_copy):    # the last two for letters of another alphabet
+        try:
+            return name(path).replace("\\", "/").encode("mbcs", "strict")
+        except UnicodeEncodeError:
+            pass
+    raise SimulationError(f"ngspice cannot open {path}; set NGSPICE_CODE_MODEL_DIR to a folder with a plain name")
 
 
 def _only_the_time_step(log: str) -> bool:
