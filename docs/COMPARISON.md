@@ -8,7 +8,7 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 |---|---|---|
 | Controllers | 8 | over 750 |
 | Parts and models | 114 schematic parts, plus any SPICE subcircuit | over 10 000 |
-| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for two of the 8 controllers (Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins | source-level debugging, breakpoints on circuit conditions, integrated IDE |
+| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for two of the 8 controllers (Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the built-in Cortex-M4, ATmega328P and MSP430 cores | source-level debugging, breakpoints on circuit conditions, integrated IDE |
 | Peripheral models (displays, SD cards, Ethernet, ...) | [42 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, displays, memories, clocks, CAN, GPS; no Ethernet, no USB | large commercial libraries |
 | Analog engine | ngspice | ProSPICE, commercial |
 | Live edits during a run | values and wiring | see the vendor's manual |
@@ -29,7 +29,6 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 1. Speed of the STM32F407: 2 to 13 million clock cycles per second, while the chip runs at 16 to 168 MHz. Programs that mostly wait are fast enough, long calculations are not ([figures](LIVE_SIMULATION.md#the-other-cores)).
 2. An MCP server on top of the Python API, so that an agent can build, run and measure a circuit.
 3. Reference results stored with a project and compared after each change, so that a circuit has regression tests.
-4. A GDB port on the built-in cores, for debugging from other development environments.
-5. Source-level debugging for the other controllers, and for firmware without DWARF information.
-6. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
-7. More controllers and peripheral parts.
+4. Source-level debugging for the other controllers, and for firmware without DWARF information.
+5. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
+6. More controllers and peripheral parts.
