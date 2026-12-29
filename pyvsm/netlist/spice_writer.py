@@ -57,6 +57,8 @@ R_SCOPE_INPUT = "1G"
 def element_name(kind: K, ref: str) -> str:
     if kind in MCU_KINDS:
         return "X" + ref
+    if kind == K.SHEET_SYMBOL:
+        return ref
     if kind in DEVICE_KINDS:
         return "R" + ref
     if kind in _ELEMENT_PREFIX:
@@ -153,7 +155,7 @@ class NetlistCompiler:
             if kind in MCU_KINDS:
                 if mcu_lines is None or ref not in mcu_lines:
                     raise ValueError(f"{ref}: firmware MCU requires the circuit firmware runner; a static SPICE export cannot execute it")
-            if kind in (K.GND, K.NET_LABEL):
+            if kind in (K.GND, K.NET_LABEL, K.SHEET_SYMBOL):
                 continue
             if kind == K.POWER_RAIL:
                 rail_node = node("P")

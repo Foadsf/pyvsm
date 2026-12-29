@@ -125,6 +125,7 @@ class ComponentKind(str, Enum):
     RFID = "RFID"
     DMX512 = "DMX512"
     MCP2515 = "MCP2515"
+    SHEET_SYMBOL = "SHEET_SYMBOL"      # a child sheet (`hierarchy.py`)
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
@@ -173,6 +174,9 @@ class ComponentInstance:
     def pins(self) -> tuple[Pin, ...]:
         from .catalog import SPECS  # lazy: catalog imports this module
 
+        if self.kind is ComponentKind.SHEET_SYMBOL:         # its pins are its ports
+            from .hierarchy import port_pins
+            return port_pins(self.params)
         return SPECS[self.kind].pins
 
     def pin_world(self, pin_name: str) -> Point:
