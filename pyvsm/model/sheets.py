@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import hierarchy
 from .circuit import CircuitGraph
 
 SHEET_PITCH = 1_000_000         # grid units between two sheets in the common plane
@@ -59,13 +60,27 @@ def unique_refs(sheets: Iterable[Sheet]) -> tuple[list[Sheet], dict[str, dict[st
 
 
 def flatten(sheets: list[Sheet]) -> CircuitGraph:
-    """One circuit with the parts of all sheets. References must be unique (see `unique_refs`)."""
+    """One circuit with the parts of all sheets. References must be unique (see `unique_refs`).
+
+    Child sheets are copied once per sheet symbol (`hierarchy.py`)."""
     circuit = CircuitGraph()
-    if len(sheets) == 1:
+    if hierarchy.needed(sheets):
+        flat, places, problems = hierarchy.expand(sheets)
+        data = _combine(flat)
+        data["problems"] = problems
+        circuit.load_dict(data)
+        circuit.places = places
+    elif len(sheets) == 1:
         circuit.load_dict(sheets[0][1])
-        return circuit
-    data: dict[str, Any] = {"components": [], "wires": [], "probes": [], "current_probes": [],
-                            "simulation": dict(sheets[0][1].get("simulation", {}))}
+    else:
+        circuit.load_dict(_combine(sheets))
+    return circuit
+
+
+def _combine(sheets: list[Sheet]) -> dict[str, Any]:
+    """Every sheet in its own area of the plane."""
+    data: dict[str, Any] = {"components": [], "wires": [], "probes": [], "current_probes": [], "buses": [], "tags": [],
+                            "simulation": dict(sheets[0][1].get("simulation", {})) if sheets else {}}
     labels: set[str] = set()
 
     def label(probe: dict, sheet: str) -> str:
@@ -81,6 +96,9 @@ def flatten(sheets: list[Sheet]) -> CircuitGraph:
         data["components"] += [{**c, "grid_pos": _shift(c["grid_pos"], k)} for c in source.get("components", [])]
         data["wires"] += [{**w, "wire_id": f"s{k}:{w['wire_id']}", "start": _shift(w["start"], k),
                            "end": _shift(w["end"], k)} for w in source.get("wires", [])]
+        data["buses"] += [{**w, "wire_id": f"s{k}:{w['wire_id']}", "start": _shift(w["start"], k),
+                           "end": _shift(w["end"], k)} for w in source.get("buses", [])]
+        data["tags"] += [[x + k * SHEET_PITCH, y, text] for x, y, text in source.get("tags", [])]
         for p in source.get("probes", []):
             moved = {**p, "probe_id": f"s{k}:{p['probe_id']}", "grid_pos": _shift(p["grid_pos"], k), "label": label(p, name)}
             if p.get("reference") is not None:
@@ -88,17 +106,25 @@ def flatten(sheets: list[Sheet]) -> CircuitGraph:
             data["probes"].append(moved)
         data["current_probes"] += [{**p, "probe_id": f"s{k}:{p['probe_id']}", "label": label(p, name)}
                                    for p in source.get("current_probes", [])]
-    circuit.load_dict(data)
-    return circuit
+    return data
 
 
-def sheet_view(extracted, index: int, count: int):
-    """Connectivity of the flat circuit with the points and wires of one sheet in its own coordinates."""
-    if count == 1 or extracted is None:
+def sheet_view(extracted, index: int, count: int, suffix: str = ""):
+    """Connectivity of the flat circuit with the points and wires of one sheet in its own coordinates.
+
+    For a child instance, `suffix` is its name suffix: its pins are also found under the names on the child sheet."""
+    if count == 1 and not suffix or extracted is None:
         return extracted
     prefix, low = f"s{index}:", index * SHEET_PITCH - SHEET_PITCH // 2
-    view = type(extracted)(pin_to_node=extracted.pin_to_node, diagnostics=extracted.diagnostics,
-                           has_ground=extracted.has_ground)
+    pins = extracted.pin_to_node
+    if suffix:
+        pins = dict(pins)
+        for key, node in extracted.pin_to_node.items():
+            ref, _, pin = key.partition(".")
+            if ref.endswith(suffix):
+                pins[f"{ref[:-len(suffix)]}.{pin}"] = node
+    view = type(extracted)(pin_to_node=pins, diagnostics=extracted.diagnostics, has_ground=extracted.has_ground,
+                           suffix=suffix)
     view.point_to_node = {(x - index * SHEET_PITCH, y): node for (x, y), node in extracted.point_to_node.items()
                           if low <= x < low + SHEET_PITCH}
     view.wire_to_node = {w[len(prefix):]: node for w, node in extracted.wire_to_node.items() if w.startswith(prefix)}

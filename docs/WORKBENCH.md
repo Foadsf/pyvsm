@@ -26,9 +26,11 @@ Panels for the graph, the oscilloscope, the other instruments and the debugger o
 | Graph objects on the sheet | the graph panel and the **Graph** menu: transient, digital, frequency, transfer, noise, parametric, Monte Carlo, temperature |
 | Virtual instruments | instrument mode; each has its panel |
 
-Not available: buses, subcircuit sheets, active popups, grouping of parts, and the PCB side.
+Buses and subcircuit sheets work much as in Proteus, with `B` and `S` for the two modes and `Ctrl+PgDown` / `Ctrl+PgUp` for the child and parent sheet: [BUSES_AND_SHEETS.md](BUSES_AND_SHEETS.md).
 
 The sheet has 2D graphics, and you can make your own devices and symbols from them or from a SPICE file, print with a preview, choose sheet sizes and change the keyboard shortcuts: [DRAWING_AND_DEVICES.md](DRAWING_AND_DEVICES.md).
+
+Not available: active popups, grouping of parts, and the PCB side.
 
 ## Quicker than a menu
 

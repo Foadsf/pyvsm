@@ -448,6 +448,9 @@ def _spec(kind: K) -> ComponentSpec:
 
 
 SPECS.update({kind: _spec(kind) for kind in PARTS})
+SPECS[K.SHEET_SYMBOL] = ComponentSpec(K.SHEET_SYMBOL, "SUB", "Subcircuit sheet", (), (
+    ParamSpec("circuit", "CIRCUIT", "text", "Circuit name"), ParamSpec("ports", "none", "text", "Ports (name:in|out|bidir:L|R|T|B:offset;...)"),
+    ParamSpec("width", "12", "number", "Width", positive=True), ParamSpec("height", "10", "number", "Height", positive=True)), "Sheets")
 
 
 def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:

@@ -33,6 +33,11 @@ class CircuitGraph:
     def __init__(self) -> None:
         self.components: dict[str, ComponentInstance] = {}
         self.wires: dict[str, WireSegment] = {}
+        self.buses: dict[str, WireSegment] = {}     # thick lines; `buses.py`
+        self.child = False                          # a child sheet of the project (`hierarchy.py`)
+        self.tags: list[tuple[int, int, str]] = []  # flat circuits only: names at a point, and findings
+        self.problems: list = []
+        self.places: dict = {}                      # flat circuits only: where the sheets are (not saved)
         self.probes: dict[str, VoltageProbe] = {}
         self.current_probes: dict[str, CurrentProbe] = {}
         self.notes: dict[str, TextNote] = {}
@@ -75,6 +80,14 @@ class CircuitGraph:
             "simulation": dict(self.simulation),
             "wire_counter": self._wire_counter,
         }
+        if self.buses:
+            out["buses"] = [b.to_dict() for b in self.buses.values()]
+        if self.child:
+            out["child"] = True
+        if self.tags:
+            out["tags"] = [list(t) for t in self.tags]
+        if self.problems:
+            out["problems"] = [list(p) for p in self.problems]
         if self.notes:
             out["notes"] = [n.to_dict() for n in self.notes.values()]
         if self.drawings:
@@ -101,6 +114,8 @@ class CircuitGraph:
         if len({s.get("id") for s in drawings} - {None}) != len(drawings):
             raise ValueError("duplicate drawing id in project")
         wires = [WireSegment.from_dict(w) for w in d.get("wires", [])]
+        buses = [WireSegment.from_dict(w) for w in d.get("buses", [])]
+        tags = [(int(x), int(y), str(name)) for x, y, name in d.get("tags", [])]
         probes = [VoltageProbe.from_dict(p) for p in d.get("probes", [])]
         currents = [CurrentProbe.from_dict(p) for p in d.get("current_probes", [])]
         simulation = _simulation_settings(d.get("simulation", {}))
@@ -114,7 +129,7 @@ class CircuitGraph:
         labels = [p.label for p in [*probes, *currents]]
         if len(set(labels)) != len(labels):
             raise ValueError("duplicate probe label")
-        for records, key in ((components, "ref"), (wires, "wire_id"), (probes, "probe_id"), (currents, "probe_id")):
+        for records, key in ((components, "ref"), (wires, "wire_id"), (buses, "wire_id"), (probes, "probe_id"), (currents, "probe_id")):
             ids = [getattr(item, key) for item in records]
             if len(set(ids)) != len(ids):
                 raise ValueError(f"duplicate {key} in project")
@@ -122,6 +137,9 @@ class CircuitGraph:
                            max((int(w.wire_id[1:]) for w in wires if w.wire_id[1:].isdigit()), default=0))
         self.components = {c.ref: c for c in components}
         self.wires = {w.wire_id: w for w in wires}
+        self.buses = {b.wire_id: b for b in buses}
+        self.child, self.tags, self.places = bool(d.get("child")), tags, {}
+        self.problems = [list(p) for p in d.get("problems", [])]
         self.probes = {p.probe_id: p for p in probes}
         self.current_probes = {p.probe_id: p for p in currents}
         self.notes = {n.note_id: n for n in (TextNote.from_dict(x) for x in d.get("notes", []))}
@@ -300,7 +318,7 @@ class CircuitGraph:
             for name, new_pt in comp.world_pins().items():
                 remap[old_pins[name]] = new_pt
         if drag_wires:
-            for w in self.wires.values():
+            for w in (*self.wires.values(), *self.buses.values()):
                 w.start = remap.get(w.start, w.start)
                 w.end = remap.get(w.end, w.end)
         self._notify()
@@ -310,6 +328,8 @@ class CircuitGraph:
 
     def rotate_component(self, ref: str, delta_deg: int = 90) -> None:
         comp = self.components[ref]
+        if comp.kind == ComponentKind.SHEET_SYMBOL:      # its ports carry their side themselves
+            return
         self._push(f"rotate {ref}")
         old_pins = comp.world_pins()
         comp.rotation_deg = (comp.rotation_deg + delta_deg) % 360
@@ -326,6 +346,8 @@ class CircuitGraph:
         comp = self.components[ref]
         if axis not in ("x", "y"):
             raise ValueError("mirror axis must be 'x' or 'y'")
+        if comp.kind == ComponentKind.SHEET_SYMBOL:
+            return
         self._push(f"mirror {ref} {axis}")
         old_pins = comp.world_pins()
         if axis == "x":
@@ -386,18 +408,21 @@ class CircuitGraph:
             self._notify()
 
     def copy_selection(self, comp_refs: list[str], wire_ids: list[str], drawing_ids=()) -> dict[str, Any]:
-        return {
+        out = {
             "drawings": [shape for key, shape in self.drawings.items() if key in set(drawing_ids)],   # keeps their order
             "components": [self.components[r].to_dict() for r in comp_refs if r in self.components],
             "wires": [self.wires[w].to_dict() for w in wire_ids if w in self.wires],
         }
+        if buses := [self.buses[w].to_dict() for w in wire_ids if w in self.buses]:
+            out["buses"] = buses
+        return out
 
     def paste_clipboard(self, payload: dict[str, Any], offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
         comps = payload.get("components", [])
         wires = payload.get("wires", [])
-        drawings = payload.get("drawings", [])
+        drawings, buses = payload.get("drawings", []), payload.get("buses", [])
         self.pasted_drawings: list[str] = []
-        if not comps and not wires and not drawings:
+        if not comps and not wires and not drawings and not buses:
             return ([], [])
         dx, dy = offset
         self._push("paste")
@@ -429,6 +454,12 @@ class CircuitGraph:
                 self.pasted_drawings = self.add_drawings([moved(s, dx, dy) for s in drawings])
             finally:
                 self._batch = batch
+        for item in buses:
+            a = (int(item["start"][0]) + dx, int(item["start"][1]) + dy)
+            b = (int(item["end"][0]) + dx, int(item["end"][1]) + dy)
+            wid = self._new_bus_id()
+            self.buses[wid] = WireSegment(wid, a, b)
+            new_wids.append(wid)
         self._notify()
         return (new_refs, new_wids)
 
@@ -479,8 +510,35 @@ class CircuitGraph:
         self._notify()
         return ids
 
+    # ----------------------------------------------------------------- buses
+    def _new_bus_id(self) -> str:
+        n = 1
+        while f"B{n}" in self.buses:
+            n += 1
+        return f"B{n}"
+
+    def add_bus_path(self, points: list[Point]) -> list[str]:
+        """A thick line through these points as one undo step."""
+        existing = {(b.start, b.end) for b in self.buses.values()} | {(b.end, b.start) for b in self.buses.values()}
+        segs = [(a, b) for a, b in zip(points, points[1:]) if a != b and (a, b) not in existing]
+        if not segs:
+            return []
+        self._push("bus")
+        ids = []
+        for a, b in segs:
+            bid = self._new_bus_id()
+            self.buses[bid] = WireSegment(bid, a, b)
+            ids.append(bid)
+        self._notify()
+        return ids
+
     def remove_wire(self, wire_id: str) -> None:
-        if wire_id in self.wires:
+        """A wire or a bus segment."""
+        if wire_id in self.buses:
+            self._push(f"delete {wire_id}")
+            del self.buses[wire_id]
+            self._notify()
+        elif wire_id in self.wires:
             self._push(f"delete {wire_id}")
             del self.wires[wire_id]
             self._notify()

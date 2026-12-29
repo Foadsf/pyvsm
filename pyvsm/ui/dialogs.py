@@ -239,7 +239,7 @@ class PickDeviceDialog(QDialog):
         library = user_devices.library()
         mine = [(n, m) for n, m in library.items() if m["model"]["type"] != "symbol"]
 
-        categories = ["All", *sorted({spec.category for spec in SPECS.values()}), *(["My Devices"] if mine else [])]
+        categories = ["All", *sorted({spec.category for spec in SPECS.values()} - {"Sheets"}), *(["My Devices"] if mine else [])]
         self.category_box = QComboBox()
         self.category_box.setObjectName("pickCategory")
         self.category_box.addItems(categories)
@@ -289,6 +289,8 @@ class PickDeviceDialog(QDialog):
         layout.addWidget(buttons)
 
         for kind, spec in SPECS.items():
+            if kind == ComponentKind.SHEET_SYMBOL:      # drawn in subcircuit mode
+                continue
             it = QListWidgetItem(f"{spec.title}  [{spec.category}]")
             it.setData(Qt.UserRole, kind)
             self.list.addItem(it)

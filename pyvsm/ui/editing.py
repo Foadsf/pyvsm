@@ -442,11 +442,15 @@ class DrawingMixin:
         if not ids:
             self._set_hint("Select a block first: drag a box around it.")
             return
-        transform(self.circuit, ids, operation)
+        try:
+            transform(self.circuit, ids, operation)
+        except ValueError as exc:
+            self._set_hint(str(exc))
+            return
         self._reselect(ids)
 
     def _reselect(self, ids) -> None:
-        for group in (self.scene._items, self.scene._wires, self.scene._probes, self.scene._drawings):
+        for group in (self.scene._items, self.scene._wires, self.scene._buses, self.scene._probes, self.scene._drawings):
             for key in ids:
                 if key in group:
                     group[key].setSelected(True)

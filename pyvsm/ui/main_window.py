@@ -19,11 +19,12 @@ from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
 from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
-                     load_project, parse_spice_value, save_project)
-from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS
+                     load_complete_circuit, load_project,
+                     parse_spice_value, save_project)
+from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
 from ..model.peripheral_demos import PERIPHERAL_DEMOS
 from ..model.kicad_import import load_kicad_schematic
-from ..model.sheets import flatten, load_sheets, relative_firmware, sheet_view, unique_refs
+from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
 from ..netlist import NetlistCompiler
 from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
@@ -44,10 +45,11 @@ from .reference_run import ReferenceRun
 from .script_dock import ScriptingConsoleDock
 from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
-from .palette_dock import PaletteDock, edit_component
+from .palette_dock import PaletteDock
 from .edit_tools import FindDialog, MessagesDialog, PropertyTool
 from .home import HomeDialog
 from .icons import tool_icon
+from .hierarchy import HierarchyMixin
 from .layout import LayoutMixin
 from .editing import DrawingMixin
 
@@ -83,7 +85,7 @@ def lcd_screen(text: bytes) -> tuple[str, str]:
     return lines[0][:16], lines[1][:16]
 
 
-class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
+class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"PyVSM {__version__}")
@@ -110,7 +112,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         self._revealed: set = set()         # instruments this run has already brought to the front
         self._live_shown: dict[str, float] = {}
         self._lcd_text: dict[str, bytearray] = {}
-        self._view_cache = (None, None, None)
+        self._view_cache = (None, None, None, None)
         self._opened_code: set[str] = set()         # of files, not written in this session; kept, as parts can be copied
         self._trusted_code: set[str] = set()
         self._close_after_capture = False
@@ -221,7 +223,8 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         self.palette.library_requested.connect(self.show_library_manager)
         self.scene.sheet_menu_requested.connect(self.show_sheet_menu)
         self.scene.status_message.connect(self._set_hint)
-        self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
+        self.scene.edit_properties_requested.connect(self.edit_part)
+        self._connect_sheet_signals()
         self.scene.placement_finished.connect(self.select_mode)
         self.scene.drawing_edit_requested.connect(self.edit_drawing)
 
@@ -390,7 +393,10 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
             dlg.exec()
 
     def add_sheet(self, name: str | None = None) -> int:
-        title = name or f"SHEET {len(self._sheets) + 1}"
+        title, number = name or f"SHEET {len(self._sheets) + 1}", len(self._sheets) + 1
+        while self._name_taken(-1, title):          # a child sheet is found by its name
+            number += 1
+            title = f"SHEET {number}"
         self._sheets.append((title, CircuitGraph().to_dict()))
         idx = self.sheet_tabs.addTab(title)
         self.sheet_tabs.setCurrentIndex(idx)
@@ -402,9 +408,11 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
             return
         self._project_sheets()
         # Results of a run that knew all sheets can be shown on any of them.
-        whole, shown, _view = self._view_cache
-        keep = shown is not None and shown[1] == len(self._sheets) and self.sim_state != "stopped"
+        whole, shown, *_ = self._view_cache
+        keep = shown is not None and shown == len(self._sheets) and self.sim_state != "stopped"
         self._histories[self._active_sheet_idx] = (self.circuit._undo, self.circuit._redo)
+        self._path = self._wanted_path if self._wanted_path is not None else self._default_path(index)
+        self._wanted_path = None
         self._active_sheet_idx = index
         sname, snap = self._sheets[index]
         self.circuit.load_dict(snap)
@@ -420,7 +428,8 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
             co.extracted = self._sheet_view(whole)
             self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         self.view.fit_all()
-        self._set_hint(f"Switched to {sname}. Net labels and power rails connect the sheets by name.")
+        self._set_hint(f"Switched to {sname}. " + ("Its net labels are local; Ctrl+PgUp goes to the parent." if snap.get("child")
+                                                   else "Net labels and power rails connect the sheets by name."))
 
     def _reserve_refs(self) -> None:
         self.circuit.reserved_refs = {c["ref"] for k, (_name, sheet) in enumerate(self._sheets)
@@ -433,13 +442,19 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
             name, ok = QInputDialog.getText(self, "Rename sheet", "Sheet name:", text=self._sheets[index][0])
             if not ok:
                 return
-        if name.strip():
-            self._sheets[index] = (name.strip(), self._sheets[index][1])
-            self.sheet_tabs.setTabText(index, name.strip())
+        name, old = name.strip(), self._sheets[index][0]
+        child = self._project_sheets()[index][1].get("child")
+        if name and name != old and self._name_taken(index, name):
+            self._set_hint(f"There is a sheet {name} already")
+        elif name:
+            self._sheets[index] = (name, self._sheets[index][1])
+            if child and name != old:
+                self._renamed_circuit(old, name)
+            self._label_tabs()
             self._update_title()
 
     def remove_sheet(self, index: int) -> None:
-        if len(self._sheets) < 2 or not 0 <= index < len(self._sheets):
+        if len(self._sheets) < 2 or not 0 <= index < len(self._sheets) or self._removal_refused(index):
             return
         name = self._sheets[index][0]
         if self._project_sheets()[index][1].get("components") and not self.suppress_dialogs and QMessageBox.question(
@@ -455,6 +470,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         self.sheet_tabs.removeTab(index)
         self.sheet_tabs.setCurrentIndex(self._active_sheet_idx)
         self.sheet_tabs.blockSignals(False)
+        self._path = self._default_path(self._active_sheet_idx)
         self._reserve_refs()
         self._update_title()
         self._update_actions()
@@ -498,7 +514,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def _update_title(self) -> None:
         self.setWindowTitle(f"{'* ' if self.is_dirty else ''}{self.project_name} - PyVSM {__version__}")
-        active_sheet = self._sheets[self._active_sheet_idx][0] if getattr(self, "_sheets", None) else "ROOT SHEET 1"
+        active_sheet = self._sheet_header_name() if getattr(self, "_sheets", None) else "ROOT SHEET 1"
         self.sheet_header.setText(f"{active_sheet}    /    {self.project_name}{'  [modified]' if self.is_dirty else ''}")
 
     def _confirm_discard(self) -> bool:
@@ -548,7 +564,8 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         self.select_mode()
         sheets, renamed = unique_refs(sheets)
         self._sheets, self._active_sheet_idx = list(sheets), 0
-        self._histories, self._view_cache = {}, (None, None, None)
+        self._histories, self._view_cache = {}, (None, None, None, None)
+        self._path = ()
         self.sheet_tabs.blockSignals(True)
         while self.sheet_tabs.count():
             self.sheet_tabs.removeTab(0)
@@ -556,6 +573,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
             self.sheet_tabs.addTab(title)
         self.sheet_tabs.setCurrentIndex(0)
         self.sheet_tabs.blockSignals(False)
+        self._label_tabs()
         self.project_notes, self.project_path, self.project_name = notes, path, name
         self.palette.forget_picks()
         if any(sheet.get("sheet_info", {}).get("frame") for _title, sheet in self._sheets):
@@ -593,6 +611,9 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def load_demo(self, name: str) -> None:
         if self._may_replace():
+            if name in SHEET_DEMOS:
+                self._adopt(SHEET_DEMOS[name](), name)
+                return
             demo = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS, **PERIPHERAL_DEMOS}[name]()
             self._adopt([("ROOT SHEET 1", demo.to_dict())], name)
             if name in FIRMWARE_DEMOS:
@@ -621,7 +642,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         if not self._network_files_allowed(p, sheets) or not self._confirm_discard():
             return
         self._adopt(sheets, p.name, p if ext == ".json" else None, notes)
-        self._opened_code |= set(program_code(self.project_circuit()))
+        self._opened_code |= self._code_of_project()
         self._record_recent_project(p)
 
     def _load_example(self, path: Path, name: str) -> None:
@@ -755,7 +776,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         loaded = load_kicad_schematic(path)
         if self._confirm_discard():
             self._adopt([("ROOT SHEET 1", loaded.to_dict())], Path(path).name)
-            self._opened_code |= set(program_code(self.project_circuit()))
+            self._opened_code |= self._code_of_project()
 
     def import_kicad_dialog(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Import KiCad Schematic", "", "KiCad Schematic (*.kicad_sch)")
@@ -832,6 +853,10 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
     def sample_circuit(self, name: str) -> CircuitGraph | None:
         """First sheet of a sample for its picture, without opening it."""
         from ..model.pdf_mwes import PDF_MWES
+        if name in SHEET_DEMOS:
+            circuit = CircuitGraph()
+            circuit.load_dict(SHEET_DEMOS[name]()[0][1])
+            return circuit
         made = {**DEMOS, **INSTRUMENT_DEMOS, **FIRMWARE_DEMOS, **PERIPHERAL_DEMOS, **PDF_MWES}.get(name)
         if made is not None:
             return made()
@@ -956,7 +981,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def compare_with_project(self, other_path: str | Path):
         from ..model.engineering_tools import diff_circuits
-        other = load_project(other_path)
+        other = load_complete_circuit(other_path)
         return diff_circuits(other, self.project_circuit(), str(Path(other_path).name), self.project_name)
 
     def compare_project_dialog(self) -> None:
@@ -1011,6 +1036,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def _locate_component(self, ref: str) -> None:
         """Select a part and move the view to it, also on another sheet."""
+        ref = self._go_to_ref(ref)
         if ref not in self.circuit.components:
             for index, (_name, sheet) in enumerate(self._sheets):
                 if index != self._active_sheet_idx and any(c["ref"] == ref for c in sheet.get("components", [])):
@@ -1555,7 +1581,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         co.publish_live(store, self._sheet_view(store.extracted))
         self.scene.apply_results(co.extracted, co.latest_node_voltages, co.latest_currents)
         for ref, text in self._lcd_text.items():
-            item = self.scene._items.get(ref)
+            item = self.scene.item_of(ref)
             if item is not None:
                 item.lcd_lines = lcd_screen(bytes(text))
                 item.update()
@@ -1718,7 +1744,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def project_circuit(self) -> CircuitGraph:
         """What is simulated: the sheet, or all sheets as one circuit."""
-        if len(self._sheets) == 1:
+        if len(self._sheets) == 1 and not self._has_symbols():
             return self.circuit
         sheets = self._project_sheets()
         if self._flat[0] != sheets:
@@ -1727,9 +1753,9 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
 
     def _sheet_view(self, extracted):
         """The visible sheet's part of the connectivity of `project_circuit`."""
-        shown = (self._active_sheet_idx, len(self._sheets))
-        if self._view_cache[0] is not extracted or self._view_cache[1] != shown:
-            self._view_cache = (extracted, shown, sheet_view(extracted, *shown))
+        shown = (self._active_sheet_idx, self._path, len(self._sheets))
+        if self._view_cache[0] is not extracted or self._view_cache[3] != shown:
+            self._view_cache = (extracted, len(self._sheets), self._view_of(extracted), shown)
         return self._view_cache[2]
 
     def _reveal_graph(self) -> None:
@@ -1985,7 +2011,7 @@ class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
         if mcus:
             mcu = mcus[0]
             for pin in mcu.pins:
-                node = co.extracted.pin_to_node.get(f"{mcu.ref}.{pin.name}", "?")
+                node = co.extracted.pin_to_node.get(f"{self.scene.local_ref(mcu.ref)}.{pin.name}", "?")
                 v = volts.get(node, 0.0)
                 pin_rows.append((pin.name, node, format_si(v, "V"), "HIGH" if v >= 2.5 else "LOW"))
             summary = f"{mcu.kind.value}  |  t={format_si(co.current_time_s, 's')}  |  {len(co.history_t)} samples"

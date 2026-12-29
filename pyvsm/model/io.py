@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import hierarchy
 from .circuit import CircuitGraph
 from .sheets import absolute_firmware, flatten, load_sheets, relative_firmware, unique_refs
 
@@ -41,4 +42,6 @@ def load_complete_circuit(path: str | Path) -> CircuitGraph:
     """All sheets of a project as one circuit, for simulation without the editor."""
     first = load_project(path)                  # checks the schema
     sheets = load_sheets(path)
-    return flatten(unique_refs(sheets)[0]) if len(sheets) > 1 else first
+    if len(sheets) == 1 and not hierarchy.needed(sheets):
+        return first
+    return flatten(unique_refs(sheets)[0])

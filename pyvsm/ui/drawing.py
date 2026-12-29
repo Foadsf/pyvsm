@@ -378,9 +378,9 @@ class BlockTool:
         circuit = scene.circuit
         if copy:
             self.clip = circuit.copy_selection([i for i in ids if i in circuit.components],
-                                               [i for i in ids if i in circuit.wires],
+                                               [i for i in ids if i in circuit.wires or i in circuit.buses],
                                                [i for i in ids if i in circuit.drawings])
-        items = [it for key in ids for group in (scene._items, scene._wires, scene._probes, scene._drawings)
+        items = [it for key in ids for group in (scene._items, scene._wires, scene._buses, scene._probes, scene._drawings)
                  if (it := group.get(key)) is not None]
         self.area = QRectF()
         for item in items:

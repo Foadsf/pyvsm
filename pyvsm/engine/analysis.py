@@ -22,6 +22,7 @@ from . import best_engine
 from .base import SimulationError
 from .capture import TransientRunner
 from .coordinator import SimulationCoordinator
+from ..model.buses import is_bus_label
 from .foreign_code import without_scripts
 
 # Controllers and parts whose behaviour only a live simulation has.
@@ -36,7 +37,7 @@ def net_labels(circuit: CircuitGraph) -> dict[str, str]:
     out = {}
     for comp in circuit.components.values():
         key = "label" if comp.kind == K.NET_LABEL else "rail" if comp.kind == K.POWER_RAIL else None
-        if key:
+        if key and not (circuit.buses and is_bus_label(str(comp.params[key]))):      # the name of a bus is no net
             out.setdefault(str(comp.params[key]).strip(), f"{comp.ref}.P")
     return out
 

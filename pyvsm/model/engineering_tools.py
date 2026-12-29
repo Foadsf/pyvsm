@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import user_devices
 from .catalog import SPECS
+from . import hierarchy
 from .circuit import CircuitGraph
 from .drawing import outline, sheet_frame
 from .types import ComponentKind
@@ -42,7 +43,7 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
     """Group schematic components into a clean Bill of Materials sorted by category & designator."""
     groups: dict[tuple[str, str, str], list[str]] = {}
     meta: dict[tuple[str, str, str], tuple[str, str]] = {}
-    skip_kinds = {ComponentKind.GND, ComponentKind.NET_LABEL, ComponentKind.POWER_RAIL}
+    skip_kinds = {ComponentKind.GND, ComponentKind.NET_LABEL, ComponentKind.POWER_RAIL, ComponentKind.SHEET_SYMBOL}
     for comp in circuit.components.values():
         if comp.kind in skip_kinds:
             continue
@@ -194,8 +195,8 @@ def diff_circuits(before: CircuitGraph, after: CircuitGraph,
         if changes:
             modified[ref] = changes
 
-    b_wires = {tuple(sorted((w.start, w.end))) for w in before.wires.values()}
-    a_wires = {tuple(sorted((w.start, w.end))) for w in after.wires.values()}
+    b_wires = {tuple(sorted((w.start, w.end))) for w in (*before.wires.values(), *before.buses.values())}
+    a_wires = {tuple(sorted((w.start, w.end))) for w in (*after.wires.values(), *after.buses.values())}
     b_probes = {p.label for p in before.probes.values()}
     a_probes = {p.label for p in after.probes.values()}
 
@@ -294,6 +295,11 @@ def export_circuit_dxf(circuit: CircuitGraph, path: str | Path, scale_mm: float 
 
     for shape in circuit.drawings.values():
         add_shape("GRAPHICS", shape)
+    for w in circuit.buses.values():
+        (x1, y1), (x2, y2) = ((p[0] * scale_mm, p[1] * scale_mm) for p in (w.start, w.end))
+        add_line("BUSES", x1, y1, x2, y2)
+        xs.extend([x1, x2])
+        ys.extend([y1, y2])
 
     for comp in circuit.components.values():
         cx, cy = comp.grid_pos[0] * scale_mm, comp.grid_pos[1] * scale_mm
@@ -303,6 +309,15 @@ def export_circuit_dxf(circuit: CircuitGraph, path: str | Path, scale_mm: float 
             add_text("LABELS", cx, cy - 0.8, 1.8, comp.ref)
             continue
         half = 1.6 * scale_mm
+        if comp.kind == ComponentKind.SHEET_SYMBOL:
+            width, height = (n * scale_mm for n in hierarchy.size(comp.params))
+            add_rect("COMPONENTS", cx, cy, cx + width, cy + height)
+            add_text("LABELS", cx, cy - 0.8, 1.8, f"{comp.ref} {hierarchy.circuit_of(comp.params)}")
+            for pin, (px, py) in comp.world_pins().items():
+                add_text("LABELS", px * scale_mm, py * scale_mm, 1.4, pin)
+            xs.extend([cx, cx + width])
+            ys.extend([cy, cy + height])
+            continue
         add_rect("COMPONENTS", cx - half, cy - half, cx + half, cy + half)
         val = str(comp.params.get("value") or comp.params.get("dc") or "")
         lbl = f"{comp.ref} {val}".strip()

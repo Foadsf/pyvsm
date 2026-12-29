@@ -257,6 +257,48 @@ def avr_source_debugging() -> CircuitGraph:
     return _finish(c)
 
 
+def _dac4(taken) -> CircuitGraph:
+    """Four bus members through resistors that halve from bit to bit: OUT is the number on the bus divided by 3."""
+    c = CircuitGraph()
+    c.child, c.reserved_refs = True, set(taken)
+    c.add_bus_path([(0, -2), (0, 14)])
+    c.add_component(K.NET_LABEL, (0, -2), params={"label": "D[0..3]"})
+    for bit, value in enumerate(("160k", "80k", "40k", "20k")):
+        y = 1 + 4 * bit
+        c.add_component(K.RESISTOR, (10, y), params={"value": value})
+        c.add_wire_path([(8, y), (1, y), (0, y - 1)])
+        c.add_component(K.NET_LABEL, (3, y), params={"label": f"D{bit}"})
+        c.add_wire_path([(12, y), (16, y)])
+    c.add_wire_path([(16, 1), (16, 13)])
+    c.add_wire_path([(16, 5), (22, 5)])
+    c.add_component(K.NET_LABEL, (22, 5), params={"label": "OUT"})
+    c.add_note("Child sheet of DACA and DACB. Ctrl+PgUp goes back.", (0, 16))
+    return _finish(c)
+
+
+def bus_and_subsheets() -> list:
+    """Two 4-bit converters from one child circuit, each fed by its own bus. Returns the sheets of the project."""
+    c = CircuitGraph()
+    for bank, (letter, number, top) in enumerate((("A", 5, 0), ("B", 12, 22))):
+        ref = f"DAC{letter}"
+        for bit in range(4):
+            y = top + 1 + 4 * bit
+            c.add_component(K.LOGIC_STATE, (0, y), params={"high": bool(number >> bit & 1)})
+            c.add_wire_path([(2, y), (11, y), (12, y + 1)])
+            c.add_component(K.NET_LABEL, (5, y), params={"label": f"{letter}{bit}"})
+        c.add_bus_path([(12, top), (12, top + 16)])
+        c.add_bus_path([(12, top + 8), (20, top + 8)])
+        c.add_component(K.NET_LABEL, (12, top), params={"label": f"{letter}[0..3]"})
+        c.add_component(K.SHEET_SYMBOL, (20, top + 4), ref=ref, params={
+            "circuit": "DAC4", "ports": "D[0..3]:in:L:4;OUT:out:R:4", "width": "14", "height": "8"})
+        c.add_wire_path([(34, top + 8), (42, top + 8)])
+        c.add_probe((40, top + 8), f"V{letter}")
+        load = c.add_component(K.RESISTOR, (42, top + 10), 90, {"value": "10Meg"})
+        c.add_component(K.GND, c.components[load].pin_world("B"))
+    c.add_note("Click the logic states during a run (keys 1 to 8). Double-click a sheet symbol to look inside.", (0, -5))
+    return [("ROOT SHEET 1", _finish(c).to_dict()), ("DAC4", _dac4(c.components).to_dict())]
+
+
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "Voltage Divider": voltage_divider,
     "RC Filter + Switch": rc_switch,
@@ -276,6 +318,9 @@ FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "ATmega328P Source Debugging (RC oscillator)": avr_source_debugging,
 }
 
-__all__ = ["DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+# Samples of more than one sheet: name -> sheets.
+SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets}
+
+__all__ = ["SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
            "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
            "msp430_source_debugging", "avr_source_debugging", "Point"]

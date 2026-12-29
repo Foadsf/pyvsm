@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphic
 from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
 from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
+from .buses import BUS, SHEET, SchematicTools, entry_route
 from .device_symbols import symbol_rect
 from .drawing import DEFAULT_STYLE, DrawingItem, refresh_drawings
 from .graphics_items import (GRID, ComponentItem, JunctionDot, ProbeItem, WireItem,
@@ -55,17 +56,23 @@ class _Connections:
 def _shape_of(comp) -> tuple:
     """What an item takes over from its part only when it is made."""
     room = symbol_rect(comp).getRect() if comp.kind in DEVICE_KINDS else ()
+    if comp.kind in (ComponentKind.NET_LABEL, ComponentKind.SHEET_SYMBOL):     # their size follows their texts
+        room = tuple(comp.params.values())
     return (comp.kind, comp.rotation_deg, comp.mirror_x, comp.mirror_y, tuple((p.name, p.rel) for p in comp.pins), room,
             comp.device)
 
 
-class CircuitScene(QGraphicsScene):
+class CircuitScene(SchematicTools, QGraphicsScene):
     status_message = Signal(str)
     edit_properties_requested = Signal(str)   # component ref
     selection_refs_changed = Signal(list)
     placement_finished = Signal()
     sheet_menu_requested = Signal(object, object, object)       # screen position, grid point, wire id or None
     drawing_edit_requested = Signal(str)
+    child_requested = Signal(str)              # sheet symbol to go into
+    symbol_requested = Signal(object)          # (x, y, width, height) of a new sheet symbol
+    port_requested = Signal(str, str, int)     # sheet symbol, side, position
+    bus_label_requested = Signal(str)          # a label was placed on a bus
 
     def __init__(self, circuit: CircuitGraph) -> None:
         super().__init__(-4000, -3000, 8000, 6000)
@@ -99,6 +106,7 @@ class CircuitScene(QGraphicsScene):
         self.snap_step = 1.0                 # of graphics, in grid units; parts use whole units
         self.mono = self.exporting = False   # while printing or exporting
         self._press_at = None
+        self._init_tools()
         self.show_grid = True
         self.grid_style = "dots"             # dots | lines
         self.show_op_annotations = False
@@ -259,7 +267,7 @@ class CircuitScene(QGraphicsScene):
         for it in self.selectedItems():
             if isinstance(it, ComponentItem):
                 out.append(it.ref)
-            elif isinstance(it, WireItem):
+            elif isinstance(it, WireItem):      # and bus segments
                 out.append(it.wire_id)
             elif isinstance(it, ProbeItem):
                 out.append(it.probe_id)
@@ -290,6 +298,7 @@ class CircuitScene(QGraphicsScene):
         self._refresh_probes()
         self._add_junctions()
         refresh_drawings(self)
+        self._refresh_buses()
         for nid, note in self.circuit.notes.items():
             item = self.addSimpleText(note.text, QFont("Segoe UI", note.font_size, QFont.Bold))
             item.setBrush(QBrush(readable(note.color, self.backgroundBrush().color())))
@@ -432,17 +441,29 @@ class CircuitScene(QGraphicsScene):
             it.setFlag(it.GraphicsItemFlag.ItemIsMovable, not on)
 
     def apply_results(self, extracted, node_voltages: dict[str, float], currents: dict[str, float]) -> None:
-        self._results = {"ext": extracted, "v": dict(node_voltages), "i": dict(currents)}
+        volts, amps = dict(node_voltages), dict(currents)
+        if sfx := extracted.suffix.lower():         # a child sheet: also under the names that it uses
+            volts.update({k[:-len(sfx) - 2] + "_w": v for k, v in node_voltages.items() if k.endswith(sfx + "_w")})
+            amps.update({k[:-len(sfx) - 1] + ")": v for k, v in currents.items() if k.endswith(sfx + ")")})
+        self._results = {"ext": extracted, "v": volts, "i": amps}
         self._paint_results()
 
     def show_devices(self, states: dict[str, dict]) -> None:
         """Present state of the peripheral parts; only those that changed are painted again."""
         for ref, state in states.items():
-            item = self._items.get(ref)
+            item = self.item_of(ref)
             if item is not None and item.device != state:
                 item.device = state
                 item.setToolTip("\n".join(state["messages"]))
                 item.update()
+
+    def local_ref(self, ref: str) -> str:
+        """The name on this sheet of a part of the simulated circuit."""
+        sfx = self._results["ext"].suffix if self._results else ""
+        return ref[:-len(sfx)] if sfx and ref.endswith(sfx) else ref
+
+    def item_of(self, ref: str):
+        return self._items.get(self.local_ref(ref))
 
     def clear_results(self) -> None:
         self._results = None
@@ -645,18 +666,19 @@ class CircuitScene(QGraphicsScene):
         self._end_tool()
         self._cancel_wiring()
         self.place_params = dict(params or {})
-        if what is not None:
+        self.counting, self._bus_once = False, False
+        if what is not None and what not in (BUS, SHEET):
             self.last_placed = (what, self.place_params)
         # Qt's item-data transport turns a str Enum into a plain string.
         # Restore the model type before creating a component.
-        self.placing = ComponentKind(what) if what is not None and what != PROBE else what
+        self.placing = ComponentKind(what) if what not in (None, PROBE, BUS, SHEET) else what
         self.place_rotation = 0
         self._update_ghost(None)
         self.status_message.emit("" if what is None else
                                  "Click to place - R rotates - Esc / right-click cancels")
 
     def _cancel_wiring(self, silent: bool = False) -> None:
-        self._wire_start = None
+        self._wire_start = self._bus_start = self._corner = None
         if self._ghost is not None and self._ghost.scene() is self:
             self.removeItem(self._ghost)
         self._ghost = None
@@ -670,6 +692,9 @@ class CircuitScene(QGraphicsScene):
             self.removeItem(self._ghost)
         self._ghost = None
         if pt is None or self.placing is None:
+            return
+        if self.placing in (BUS, SHEET):
+            self._tool_move(pt)
             return
         path = QPainterPath()
         if self.placing == PROBE:
@@ -697,9 +722,10 @@ class CircuitScene(QGraphicsScene):
         self._ghost = self.addPath(path, QPen(theme_color("wire"), 2, Qt.DashLine))
         self._ghost.setZValue(10)
 
-    @staticmethod
-    def _route(a: Point, b: Point) -> list[Point]:
-        """Orthogonal L-route: horizontal first, then vertical."""
+    def _route(self, a: Point, b: Point) -> list[Point]:
+        """Orthogonal L-route: horizontal first, then vertical. A wire enters a bus at 45 degrees."""
+        if self._wire_start is not None and self.on_bus(b):
+            return entry_route(a, b, self._bus_lines, self.circuit.buses)
         if a[0] == b[0] or a[1] == b[1]:
             return [a, b]
         return [a, (b[0], a[1]), b]
@@ -736,7 +762,7 @@ class CircuitScene(QGraphicsScene):
             self._update_ghost(self._part_point(ev.scenePos()))
         elif self._wire_start is not None:
             self._update_wire_preview(pt)
-            self._show_snap(pt if self._connectable(pt) else None)
+            self._show_snap(pt if self._connectable(pt) or self.on_bus(pt) else None)
         else:
             near_pin = self._connectable(pt) and (ev.scenePos() - to_px(pt)).manhattanLength() < 12
             self._show_snap(pt if near_pin else None)
@@ -763,6 +789,14 @@ class CircuitScene(QGraphicsScene):
             self.tool.press(ev.scenePos(), ev.modifiers())
             ev.accept()
             return
+        if self.placing == BUS:
+            self._bus_click(pt)
+            ev.accept()
+            return
+        if self.placing == SHEET:
+            self._sheet_click(pt)
+            ev.accept()
+            return
         if self.placing is not None:
             self._commit_placement(self._part_point(ev.scenePos()))
             ev.accept()
@@ -775,7 +809,11 @@ class CircuitScene(QGraphicsScene):
             ev.accept()
             return
         near_pin = self._connectable(pt) and (ev.scenePos() - to_px(pt)).manhattanLength() < 12
-        if near_pin and not self.interactive:
+        if near_pin and not self.interactive and self.bus_port_at(pt):
+            self.start_bus_at(pt)
+            ev.accept()
+            return
+        if near_pin and not self.interactive and not self.on_bus(pt):     # a label on a bus is picked, not wired from
             self._wire_start = pt
             self.status_message.emit("Wiring: click to bend/finish - Esc cancels")
             ev.accept()
@@ -809,7 +847,8 @@ class CircuitScene(QGraphicsScene):
             ev.accept()
             return
         if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
-            self.edit_properties_requested.emit(item.ref)
+            signal = self.child_requested if item.comp.kind == K.SHEET_SYMBOL else self.edit_properties_requested
+            signal.emit(item.ref)
             ev.accept()
             return
         super().mouseDoubleClickEvent(ev)
@@ -818,8 +857,12 @@ class CircuitScene(QGraphicsScene):
         if self.placing == PROBE:
             self.circuit.add_probe(pt)
         else:
-            self.circuit.add_component(self.placing, pt, self.place_rotation, self.place_params or None,
-                                       auto_split_wire=True)
+            counting = self.counting
+            ref = self.circuit.add_component(self.placing, pt, self.place_rotation, self.place_params or None,
+                                             auto_split_wire=True)
+            self.counting = counting
+            if self.placing == K.NET_LABEL:
+                self._placed_label(ref, pt)
         self._update_ghost(pt)
 
     def _extend_wire(self, pt: Point) -> None:
@@ -828,9 +871,11 @@ class CircuitScene(QGraphicsScene):
         if pt == start:
             self._cancel_wiring()
             return
-        self.circuit.add_wire_path(self._route(start, pt))
+        route = self._route(start, pt)
+        into_bus = self.on_bus(pt)
+        self.circuit.add_wire_path(route)
         # refresh() (via listener) cleared wiring state; continue the chain from empty ground points
-        if not self._connectable_before_last(pt):
+        if not into_bus and not self._connectable_before_last(pt):
             self._wire_start = pt
         else:
             self.status_message.emit("")
@@ -890,7 +935,7 @@ class CircuitScene(QGraphicsScene):
 
     def copy_selection(self) -> int:
         comps = [r for r in self.selected_refs() if r in self.circuit.components]
-        wires = [r for r in self.selected_refs() if r in self.circuit.wires]
+        wires = [r for r in self.selected_refs() if r in self.circuit.wires or r in self.circuit.buses]
         drawings = [r for r in self.selected_refs() if r in self.circuit.drawings]
         if not comps and not wires and not drawings:
             return 0
@@ -908,8 +953,8 @@ class CircuitScene(QGraphicsScene):
             if ref in self._items:
                 self._items[ref].setSelected(True)
         for wid in new_wids:
-            if wid in self._wires:
-                self._wires[wid].setSelected(True)
+            if item := self._wires.get(wid) or self._buses.get(wid):
+                item.setSelected(True)
         for key in self.circuit.pasted_drawings:
             self._drawings[key].setSelected(True)
         return new_refs
@@ -924,7 +969,7 @@ class CircuitScene(QGraphicsScene):
             for r in self.selected_refs():
                 if r in self.circuit.components:
                     self.circuit.remove_component(r)
-                elif r in self.circuit.wires:
+                elif r in self.circuit.wires or r in self.circuit.buses:
                     self.circuit.remove_wire(r)
                 elif r in self.circuit.probes:
                     self.circuit.remove_probe(r)
@@ -936,7 +981,8 @@ class CircuitScene(QGraphicsScene):
             self.delete_selection()
 
     def select_all(self) -> None:
-        for item in (*self._items.values(), *self._wires.values(), *self._probes.values(), *self._drawings.values()):
+        for item in (*self._items.values(), *self._wires.values(), *self._buses.values(), *self._probes.values(),
+                     *self._drawings.values()):
             item.setSelected(True)
 
     def select_refs(self, refs) -> None:
@@ -991,6 +1037,7 @@ class CircuitScene(QGraphicsScene):
             ev.accept()
             return
         menu = QMenu()
+        act_child = menu.addAction("Go to Child Sheet") if item.comp.kind == K.SHEET_SYMBOL else None
         act_prop = menu.addAction("Edit Properties...")
         act_rot = menu.addAction("Rotate 90\u00b0")
         act_mx = menu.addAction("Mirror Horizontal")
@@ -999,7 +1046,9 @@ class CircuitScene(QGraphicsScene):
         menu.addSeparator()
         act_del = menu.addAction("Delete")
         chosen = menu.exec(ev.screenPos())
-        if chosen is act_prop:
+        if chosen is not None and chosen is act_child:
+            self.child_requested.emit(item.ref)
+        elif chosen is act_prop:
             self.edit_properties_requested.emit(item.ref)
         elif chosen is act_rot:
             self.circuit.rotate_component(item.ref)

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFormLay
                                QToolBar, QToolButton, QWidget, QWidgetAction)
 
 from ..model import ComponentKind
-from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS
+from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
 from ..model.peripheral_demos import PERIPHERAL_DEMOS
 from .canvas_scene import PROBE
 from .icons import tool_icon
@@ -138,6 +138,8 @@ class LayoutMixin:
         self.act_shortcuts = act("Keyboard Shortcuts...", self.show_shortcuts_dialog, "F1")
         self.act_setup = act("About ngspice setup...", self.show_install_help)
         self._build_modes()
+        self._build_sheet_actions()
+        self.mode_actions = (*self.mode_actions[:3], self.act_bus, self.act_subsheet, *self.mode_actions[3:])
         self._build_menus()
         self._build_tool_bars()
         self._build_drawing()
@@ -249,7 +251,7 @@ class LayoutMixin:
         align = fill(QMenu("Align", self), *self.act_align)
         fill(mb.addMenu("&Edit"), self.act_undo, self.act_redo, None, self.act_cut, self.act_copy, self.act_paste,
              self.act_duplicate, self.act_delete, self.act_select_all, None, self.act_find, self.act_property_tool, None,
-             self.act_rotate, self.act_mirror_x, self.act_mirror_y, align, None, self.act_repeat)
+             self.act_rotate, self.act_mirror_x, self.act_mirror_y, align, None, self.act_repeat, self.act_numbered)
         m = fill(mb.addMenu("&View"), self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area,
                  self.act_center, None, self.act_grid, self.act_grid_lines, self.act_op_labels, self.act_flow_arrows,
                  self.act_title_block, None)
@@ -269,7 +271,7 @@ class LayoutMixin:
                      self.logic_analyser, self.protocol_debugger, self.can_analyzer, self.terminal, self.debugger,
                      self.script_console):
             panels.addAction(dock.toggleViewAction())
-        fill(mb.addMenu("&Design"), self.act_new_sheet, self.act_sheet_info, self.act_add_note, None, self.act_check,
+        fill(mb.addMenu("&Design"), self.act_new_sheet, self.act_child, self.act_parent, self.act_sheet_info, self.act_add_note, None, self.act_check,
              self.act_export_erc, None, self.act_bom)
         fill(mb.addMenu("&Graph"), self.act_dc_op, self.act_tf, None, self.act_ac_sweep, self.act_dc_sweep,
              self.act_noise, None, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep, None,
@@ -300,12 +302,16 @@ class LayoutMixin:
         controllers["CHC-102WR HMI Thermal Controller (ATmega328P)"] = self.load_chc102_demo
         controllers["CHA-102WR Status & I/O Controller (ATmega328P)"] = self.load_cha102_demo
         return {"Basics": demos((*DEMOS, *INSTRUMENT_DEMOS)),
+                "Buses and subcircuits": demos(SHEET_DEMOS),
                 "Controllers with sensors and displays": demos(PERIPHERAL_DEMOS),
                 "Source debugging": demos(FIRMWARE_DEMOS), "Firmware boards": controllers,
                 "Textbook circuits": {name: (lambda n=name: self.load_pdf_mwe(n)) for name in PDF_MWES}}
 
     def show_sheet_menu(self, position, point, wire_id) -> None:
         """Context menu of the empty sheet or of a wire at grid `point`."""
+        if wire_id in self.circuit.buses:
+            self.show_bus_menu(position, point, wire_id)
+            return
         menu = QMenu(self)
         if wire_id is not None:
             menu.addAction("Measure Voltage Here").triggered.connect(lambda: self.circuit.add_probe(point))
@@ -347,7 +353,7 @@ class LayoutMixin:
             self.act_pick_device, self.act_find, self.act_property_tool, None,
             self.act_check, self.act_bom, self.act_export, None, self.act_theme))
         self._bar("Schematic modes", "ModesToolbar", Qt.LeftToolBarArea, 24, (
-            *self.mode_actions[:4], None, *self.mode_actions[4:]))
+            *self.mode_actions[:6], None, *self.mode_actions[6:]))
         bar = self._bar("Simulation controls", "SimToolbar", Qt.BottomToolBarArea, 20,
                         (self.act_play, self.act_step, self.act_pause, self.act_stop))
         for action, name in ((self.act_play, "runButton"), (self.act_step, "stepButton"),
