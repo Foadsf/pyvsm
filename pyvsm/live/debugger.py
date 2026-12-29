@@ -19,6 +19,42 @@ class DebugError(ValueError):
     """A breakpoint or step that is not possible; the simulation goes on."""
 
 
+class AvrView:
+    """An AVR core as the debug information describes it: registers by their DWARF numbers, one range of addresses for
+    data (from 0x800000), EEPROM (from 0x810000) and, moved out of the way of short pointers, flash (from 0x1000000)."""
+
+    def __init__(self, cpu) -> None:
+        self.cpu, self.regs = cpu, self
+
+    def __len__(self) -> int:
+        return 37
+
+    def __getitem__(self, n: int) -> int:
+        cpu = self.cpu
+        if n >= 37:
+            raise IndexError(n)
+        return cpu.mem[n] if n < 32 else cpu.sp if n == 32 else 2 * cpu.pc if n == 36 else 0
+
+    def peek(self, address: int, size: int) -> bytes | None:
+        cpu = self.cpu
+        if address >= 0x1000000:
+            memory, at = cpu.flash, address - 0x1000000
+        elif address >= 0x810000:
+            memory, at = cpu.eeprom, address - 0x810000
+        else:
+            memory, at = cpu.mem, address & 0xFFFF
+        return bytes(memory[at:at + size]) if 0 <= at and at + size <= len(memory) else None
+
+    def count_handlers(self, stack: list) -> None:
+        """Translated code does not count the ends of interrupts; the call stack knows how many are active."""
+        self.cpu.interrupt_depth = sum(frame.function.startswith("__vector_") for frame in stack)
+
+    interrupt_depth = property(lambda self: self.cpu.interrupt_depth)
+    watch = property(lambda self: self.cpu.watch, lambda self, value: setattr(self.cpu, "watch", value))
+    skip = property(lambda self: self.cpu.skip, lambda self, value: setattr(self.cpu, "skip", value))
+    breakpoints = property(lambda self: self.cpu.breakpoints, lambda self, value: self.cpu.set_breakpoints(value))
+
+
 class CoreDebugger:
     """Stops one CPU at addresses (`breakpoints`), or in a step by asking before every instruction (`watch`)."""
 
@@ -75,6 +111,8 @@ class CoreDebugger:
         if kind not in STEPS:
             raise DebugError(f"unknown step: {kind}")
         cpu, program, registers = self.cpu, self.program, self.cpu.regs
+        if isinstance(cpu, AvrView):
+            cpu.count_handlers(program.stack(registers, self.read))
         depth = cpu.interrupt_depth
         self._step = self._step_out(depth) if kind == "out" else self._step_line(kind, depth)
         cpu.skip = registers[program.target.pc]
@@ -211,4 +249,4 @@ class NetCondition:
         return f"{self.label} {what} (now {format_si(volts, 'V')})"
 
 
-__all__ = ["CoreDebugger", "DebugError", "NET_KINDS", "NetCondition", "STEPS"]
+__all__ = ["AvrView", "CoreDebugger", "DebugError", "NET_KINDS", "NetCondition", "STEPS"]

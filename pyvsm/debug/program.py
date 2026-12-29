@@ -51,9 +51,14 @@ class Target:
     sp: int
     address_size: int
     cortex: bool = False
+    pointer_size: int = 0       # where they differ from an address
+    register_size: int = 0
+    flash: int = 0              # added to the address of a constant in the program memory
 
 
-TARGETS = {40: Target(pc=15, sp=13, address_size=4, cortex=True), 105: Target(pc=0, sp=1, address_size=2)}
+# The registers of the AVR are r0 to r31, the stack pointer and, as the column of the return address, the program counter in bytes.
+TARGETS = {40: Target(pc=15, sp=13, address_size=4, cortex=True), 105: Target(pc=0, sp=1, address_size=2),
+           d.EM_AVR: Target(pc=36, sp=32, address_size=4, pointer_size=2, register_size=1, flash=0x1000000)}
 
 
 @dataclass
@@ -86,8 +91,9 @@ class Program:
     def _load(self) -> None:
         elf = ElfFile(self.path.read_bytes())
         if elf.machine not in TARGETS:
-            raise d.DwarfError("source-level debugging supports ARM and MSP430 firmware")
+            raise d.DwarfError("source-level debugging supports ARM, AVR and MSP430 firmware")
         self.target = TARGETS[elf.machine]
+        self._return_size = 0 if elf.machine != d.EM_AVR else 3 if elf.flags & 0x7F == 6 else 2      # of an AVR, in bytes
         self.dwarf = Dwarf(elf)
         self._functions: dict[int, list[Function]] = {}
         self._at: dict[int, tuple[Function, ...]] = {}
@@ -157,6 +163,8 @@ class Program:
                 holder = owner
                 if child.tag in (d.T_SUBPROGRAM, d.T_INLINED):
                     ranges = sorted(r for r in child.ranges() if self.dwarf.elf.in_image(r[0]))
+                    if not ranges and child.tag == d.T_SUBPROGRAM and child.ranges():
+                        continue                            # removed by the linker, with everything inlined into it
                     if ranges:
                         holder = Function(child.name, ranges, child, child.tag == d.T_INLINED)
                         holder.body = holder.low if holder.inlined else self._body(ranges)
@@ -197,7 +205,8 @@ class Program:
         return chain[0 if physical else -1] if chain else None
     # -------------------------------------------------------------- call stack
     def machine(self, registers: list[int], read) -> Machine:
-        return Machine(registers, read, address_size=self.target.address_size)
+        target = self.target
+        return Machine(registers, read, None, None, target.address_size, target.pointer_size, target.register_size, target.flash)
 
     def caller(self, registers: list[int], read) -> tuple[int | None, list[int] | None]:
         """(canonical frame address, registers of the caller); None for what is not known."""
@@ -208,7 +217,7 @@ class Program:
         machine = self.machine(registers, read)
         try:
             if rules.cfa[0] == "register":
-                cfa = registers[rules.cfa[1]] + rules.cfa[2] & (1 << 8 * target.address_size) - 1
+                cfa = machine.address_in(rules.cfa[1]) + rules.cfa[2] & (1 << 8 * target.address_size) - 1
             elif rules.cfa[0] == "expression":
                 cfa = evaluate(rules.cfa[1], None, machine)[0][1]
             else:
@@ -219,13 +228,18 @@ class Program:
         if first is not None and first.holds(pc):
             return cfa, None                                # started by the hardware: its return address means nothing
         out = list(registers)
+        pushed = self._pushed_by_handler(pc, read) if self._return_size else []
+        if pushed:
+            cfa += len(pushed) - sum(register < 32 and rule[0] == "offset" for register, rule in rules.registers.items())
         out[target.sp] = cfa
-        load = lambda address: int.from_bytes(read(address, target.address_size), "little")
+        load = lambda address: int.from_bytes(read(address, target.register_size or target.address_size), "little")
         try:
             for register, rule in rules.registers.items():
                 if register >= len(out):
                     continue
-                if rule[0] == "offset":
+                if rule[0] == "offset" and register == target.pc and self._return_size:     # in words, the high byte first
+                    out[register] = 2 * int.from_bytes(read(cfa + rule[1], self._return_size), "big")
+                elif rule[0] == "offset":
                     out[register] = load(cfa + rule[1])
                 elif rule[0] == "value offset":
                     out[register] = cfa + rule[1]
@@ -236,6 +250,9 @@ class Program:
                     out[register] = load(value) if rule[0] == "expression" else value
                 elif register == rules.return_register:
                     return cfa, None                        # the outermost function
+            for k, register in enumerate(pushed):
+                if register is not None:
+                    out[register] = load(cfa - self._return_size - k)
             back = out[rules.return_register]
             if target.cortex:
                 if back >= 0xFFFFFFE0:
@@ -245,6 +262,28 @@ class Program:
         except d.DAMAGED:
             return cfa, None
         return cfa, out
+
+    def _pushed_by_handler(self, pc: int, read) -> list[int | None]:
+        """The registers that an interrupt handler of an AVR has saved before `pc`, None for SREG and the like.
+
+        GCC forgets those that are not registers of the CPU in its frame information, so the code itself has to tell."""
+        function = self.function_at(pc, physical=True)
+        if function is None or not function.name.startswith("__vector_"):
+            return []
+        out, special, at = [], set(), function.low
+        while at < pc:
+            code = int.from_bytes(read(self.target.flash + at, 2), "little")
+            register = code >> 4 & 31
+            if code & 0xFE0F == 0x920F:                     # PUSH
+                out.append(None if register in special else register)
+            elif code & 0xF800 == 0xB000:                   # IN: SREG, RAMPZ, or at last the stack pointer
+                special.add(register)
+            elif code & 0xFC00 == 0x2400 and register == (code & 15 | code >> 5 & 16):
+                special.discard(register)                   # CLR
+            else:
+                break
+            at += 2
+        return out
 
     @staticmethod
     def _exception_caller(registers: list[int], code: int, read) -> list[int] | None:
@@ -292,7 +331,7 @@ class Program:
             if base is not None:
                 try:
                     kind, value, _size = evaluate(physical.die.unit.expression(base, pc) or b"", physical.die.unit, machine)[0]
-                    machine.frame_base = registers[value] if kind == "register" else value
+                    machine.frame_base = machine.address_in(value) if kind == "register" else value
                 except d.DAMAGED:
                     pass
             for die in self._in_scope(function.die, pc):
@@ -357,7 +396,7 @@ class Program:
             if place == "memory":
                 data += machine.read(value, count)
             elif place == "register":
-                width = machine.address_size
+                width = machine.register_size or machine.address_size
                 words = machine.registers[value:value + max(1, -(-count // width))]
                 data += b"".join(word.to_bytes(width, "little") for word in words)[:count]
             elif place == "value":
@@ -441,7 +480,8 @@ def byte_size(kind: Die | None) -> int:
         return total
     size = kind.get(d.A_BYTE_SIZE)
     if kind.tag == d.T_POINTER:                 # units for the MSP430 may claim 4-byte addresses
-        size = size or TARGETS[kind.unit.dwarf.elf.machine].address_size
+        target = TARGETS[kind.unit.dwarf.elf.machine]
+        size = size or target.pointer_size or target.address_size
     if not isinstance(size, int):
         raise Unavailable
     return size

@@ -16,7 +16,7 @@ from pyvsm.model.demos import FIRMWARE_DEMOS
 from pyvsm.ui.main_window import MainWindow
 
 needs_ngspice = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
-STM32, MSP430 = FIRMWARE_DEMOS
+STM32, MSP430, AVR = FIRMWARE_DEMOS
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +85,7 @@ def test_the_demo_shows_its_source_and_a_click_sets_a_breakpoint(win):
 
 
 @needs_ngspice
-@pytest.mark.parametrize("name", [STM32, MSP430])
+@pytest.mark.parametrize("name", [STM32, MSP430, AVR])
 def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     win.load_demo(name)
     win.circuit.set_param("C1", "value", "1u")
@@ -104,7 +104,7 @@ def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     assert "paused here" not in table(dock.breakpoints.table).values()
     wait(lambda: win.sim_state == "paused")
     assert panel.view.current == line and dock.tabs.currentWidget() is panel
-    assert panel.position.text().endswith("control < main < " + ("Reset_Handler" if name == STM32 else "start"))
+    assert panel.position.text().endswith("control < main" + {STM32: " < Reset_Handler", MSP430: " < start", AVR: ""}[name])
     shown = table(panel.variables)
     assert shown["direction"] == "DISCHARGING" and shown["periods"] == "0"
     panel.step_buttons["over"].click()

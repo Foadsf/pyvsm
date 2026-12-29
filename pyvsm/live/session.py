@@ -447,13 +447,13 @@ class LiveSession:
         if ref not in self._debuggers:
             core = self.cores.get(ref)
             if core is None or not core.source_level:
-                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4 and MSP430 cores"
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4, AVR and MSP430 cores"
             else:
                 try:
                     path = core.firmware()
                     if path is None:
                         raise DwarfError("no firmware file is set")
-                    self._debuggers[ref] = CoreDebugger(core.cpu, Program(path))
+                    self._debuggers[ref] = CoreDebugger(core.debugged(), Program(path))
                 except (DwarfError, OSError) as exc:
                     self._debuggers[ref] = f"{ref}: {exc}"
         found = self._debuggers[ref]

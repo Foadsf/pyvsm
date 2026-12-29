@@ -108,6 +108,10 @@ class LiveCore:
     def send_uart(self, data: bytes) -> None:
         raise MCUError(f"{self.ref}: this controller has no simulated UART input")
 
+    def debugged(self):
+        """The CPU as `CoreDebugger` uses it, where `source_level` is set."""
+        return self.cpu
+
     def registers(self) -> dict[str, int]:
         return {}
 
@@ -461,6 +465,7 @@ class Msp430Live(_CycleCore):
 
 
 class AvrLive(_CycleCore):
+    source_level = True
     # Flash, decoded and translated code stay; the timers hold the CPU and are saved on their own.
     constant = _CycleCore.constant | {"_decoded", "_handlers", "_writers", "_heat", "blocks", "timers", "_timer_of_pin", "_timer_at",
                                       "_listeners", "chip", "names", "_place", "_pin_at", "_port_bit", "pin_registers", "flag_registers",
@@ -486,6 +491,10 @@ class AvrLive(_CycleCore):
         self.receivers = tuple(receiver for _, receiver, _ in self.cpu.chip.usarts)
         self._places = {name: self.cpu.chip.place[k] for k, name in enumerate(self.names)}
         self.cpu.take_events()
+
+    def debugged(self):
+        from .debugger import AvrView
+        return AvrView(self.cpu)
 
     def link_up(self):
         cpu, names = self.cpu, self.names

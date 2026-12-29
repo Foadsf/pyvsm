@@ -251,7 +251,7 @@ class SourcePanel(QWidget):
 
     def _controller_changed(self) -> None:
         ref = self.controller
-        program = self.program(ref) if ref else "Place an STM32F407 or MSP430G2553 and give it an ELF file compiled with -g."
+        program = self.program(ref) if ref else "Place an STM32F407, an ATmega or an MSP430G2553 and give it an ELF file compiled with -g."
         self.file_box.blockSignals(True)
         self.file_box.clear()
         if isinstance(program, Program):
