@@ -56,6 +56,8 @@ _SHAPES: dict[str, str] = {
     # schematic modes
     "select": '<path d="M6 3l12 10.5h-6.2l3.4 6.3-2.7 1.4-3.3-6.5L6 18.6z" fill="{i}"/>',
     "device": '<rect x="7.5" y="4" width="9" height="16"/><path d="M3 8h4.5M3 12h4.5M3 16h4.5M16.5 8H21M16.5 12H21M16.5 16H21" stroke="{a}"/>',
+    "bus": '<path d="M3 17h18" stroke="{a}" stroke-width="4.4"/><path d="M6 5v7l3.5 4M12 5v7l3.5 4"/>',
+    "sheet": '<rect x="6.5" y="4.5" width="11" height="15"/><path d="M2.5 9h4M2.5 15h4M17.5 12h4" stroke="{a}"/>',
     "label": '<path d="M3 18.5h18" stroke="{g}" stroke-width="2.2"/><path d="M8 14l2.6-9h2.8l2.6 9M9 11h6"/>',
     "text": '<path d="M4 5h16M4 9.5h16M4 14h11M4 18.5h7"/><path d="M20.5 13l-5.6 6.5-2 .7.5-2.1 5.6-6.4z" stroke="{a}"/>',
     "terminal": '<path d="M3 8h9l5 4-5 4H3z"/><path d="M17 12h4.5" stroke="{a}"/>',

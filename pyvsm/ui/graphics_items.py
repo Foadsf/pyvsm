@@ -6,12 +6,13 @@ import colorsys
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject, QGraphicsPathItem,
                                QStyleOptionGraphicsItem, QWidget)
 
-from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si
+from ..model import DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, format_si, hierarchy
 from .device_symbols import WARNING, draw_device, summary, symbol_rect
+from .sheet_symbol import draw_sheet_symbol
 from .themes import THEMES, readable, theme_color, tint
 
 GRID = 20
@@ -29,6 +30,12 @@ def voltage_color(v: float, vmax: float) -> QColor:
     t = 0.0 if vmax <= 0 else min(1.0, max(0.0, v / vmax))
     r, g, b = colorsys.hsv_to_rgb((240.0 * (1.0 - t)) / 360.0, 0.75, 0.95)
     return QColor.fromRgbF(r, g, b)
+
+
+def _net_width(comp) -> float:
+    """Width of the box of a net label: long names such as D[0..7],CS widen it."""
+    text = str(comp.params.get("label", "NET"))
+    return max(44, QFontMetricsF(QFont("Consolas", 8, QFont.Bold)).horizontalAdvance(text) + 10) if len(text) > 5 else 44
 
 
 class WireItem(QGraphicsLineItem):
@@ -131,8 +138,8 @@ class ComponentItem(QGraphicsObject):
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable |
                       QGraphicsItem.ItemSendsGeometryChanges)
         self.setZValue(3)
-        xs = [p.rel[0] * GRID for p in comp.pins]
-        ys = [p.rel[1] * GRID for p in comp.pins]
+        xs = [p.rel[0] * GRID for p in comp.pins] or [0]     # a sheet symbol may have no ports yet
+        ys = [p.rel[1] * GRID for p in comp.pins] or [0]
         self._rect = QRectF(min(xs) - 14, min(ys) - 22, max(xs) - min(xs) + 28, max(ys) - min(ys) + 44)
         self.segments: dict[str, bool] = {}  # SEVEN_SEG: lit state per segment at the shown instant
         self.meter_text: str = ""            # VOLTMETER / AMMETER / WATTMETER / COUNTER_TIMER / DBG
@@ -210,8 +217,12 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-44, -34, 88, 68)
         elif comp.kind == K.WATTMETER:
             self._rect = QRectF(-48, -48, 96, 96)
-        elif comp.kind in (K.NET_LABEL, K.POWER_RAIL):
+        elif comp.kind == K.NET_LABEL:
+            self._rect = QRectF(-36, -34, _net_width(comp) + 46, 44)
+        elif comp.kind == K.POWER_RAIL:
             self._rect = QRectF(-36, -34, 90, 44)
+        elif comp.kind == K.SHEET_SYMBOL:
+            self._rect = QRectF(0, 0, *(n * GRID for n in hierarchy.size(comp.params)))
         elif comp.kind == K.LOGIC_STATE:
             self._rect = QRectF(-34, -22, 80, 44)
         elif comp.kind == K.LOGIC_PROBE:
@@ -246,6 +257,9 @@ class ComponentItem(QGraphicsObject):
     def boundingRect(self) -> QRectF:
         # Include the upright reference/value text, so moving a part never leaves stale label pixels.
         area = self._rect
+        if self.comp.kind == K.SHEET_SYMBOL:        # name above, circuit below, as long as they are
+            texts = max(len(self.ref), len(hierarchy.circuit_of(self.comp.params)))
+            return area.adjusted(-8, -28, max(8, 9 * texts - area.width()), 24)
         if self.comp.kind != K.GND:
             area = area.united(QTransform().rotate(-self.comp.rotation_deg).mapRect(self._label_area()))
         return area.adjusted(-6, -6, 6, 6)
@@ -315,7 +329,7 @@ class ComponentItem(QGraphicsObject):
             p.drawRect(QRectF(pin.rel[0] * GRID - 3.5, pin.rel[1] * GRID - 3.5, 7, 7))
 
     def _draw_labels(self, p: QPainter, col: QColor) -> None:
-        if self.comp.kind in (K.GND, K.NET_LABEL, K.POWER_RAIL):
+        if self.comp.kind in (K.GND, K.NET_LABEL, K.POWER_RAIL, K.SHEET_SYMBOL):
             return
         p.save()
         if self.comp.mirror_x or self.comp.mirror_y:
@@ -493,14 +507,18 @@ class ComponentItem(QGraphicsObject):
         p.drawPolygon(QPolygonF([QPointF(0, 9), QPointF(-4, 2), QPointF(4, 2)]))
         p.setBrush(Qt.NoBrush)
 
+    def _draw_sheet_symbol(self, p, col):
+        draw_sheet_symbol(p, self.comp, col, self.isSelected())
+
     def _draw_net_label(self, p, col):
         _lead(p, (0, 0), (10, -10))
         fill = tint("#eef6fb")
         p.setBrush(QBrush(fill))
-        p.drawRoundedRect(QRectF(10, -20, 44, 18), 3, 3)
+        width = _net_width(self.comp)
+        p.drawRoundedRect(QRectF(10, -20, width, 18), 3, 3)
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.setPen(QPen(readable(theme_color("probe"), fill)))
-        p.drawText(QRectF(12, -20, 40, 18), Qt.AlignCenter, str(self.comp.params.get("label", "NET")))
+        p.drawText(QRectF(12, -20, width - 4, 18), Qt.AlignCenter, str(self.comp.params.get("label", "NET")))
 
     def _draw_power_rail(self, p, col):
         _lead(p, (0, 0), (0, -12))

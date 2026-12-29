@@ -89,6 +89,8 @@ class PaletteDock(QDockWidget):
         category = None
         order = list(dict.fromkeys(spec.category for spec in SPECS.values()))
         for kind, spec in sorted(SPECS.items(), key=lambda item: order.index(item[1].category)):
+            if kind == K.SHEET_SYMBOL:      # drawn in subcircuit mode
+                continue
             if spec.category != category:
                 category = spec.category
                 heading = QListWidgetItem(category.upper())

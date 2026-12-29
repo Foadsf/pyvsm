@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pyvsm.engine import analysis as runs
 from pyvsm.model import CircuitGraph, load_complete_circuit, load_project, save_project
 from pyvsm.model import buses, hierarchy
+from pyvsm.model.demos import bus_and_subsheets
 from pyvsm.model.sheets import flatten, load_sheets
 from pyvsm.model.types import ComponentKind as K
 from pyvsm.netlist import NetlistCompiler, extract_netlist
+from pyvsm.ui.graphics_items import GRID
+from pyvsm.ui.main_window import MainWindow
 
 
 def label(c, pt, text):
@@ -264,3 +271,174 @@ def test_sheets_of_a_saved_project_simulate_from_the_file(tmp_path):
     again = CircuitGraph()
     again.load_dict(flat.to_dict())
     assert extract_netlist(again).pin_to_node == extract_netlist(flat).pin_to_node
+
+
+def test_the_sample_converts_the_numbers_on_its_buses():
+    flat = flatten(bus_and_subsheets())
+    ext = extract_netlist(flat)
+    assert not [d for d in ext.diagnostics if d.severity == "error" or d.code.startswith(("ERC_BUS", "ERC_PORT"))], \
+        [d.message for d in ext.diagnostics]
+    assert voltages(flat, "VA", "VB") == pytest.approx([5 / 3, 4.0], abs=0.02)
+
+
+# ------------------------------------------------------------------ the window
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def win(app):
+    w = MainWindow(circuit=CircuitGraph())
+    w.suppress_dialogs = True
+    w.resize(1400, 900)
+    w.show()
+    app.processEvents()
+    yield w
+    w.stop()
+    w.set_theme("Modern Light")
+    w._mark_saved()
+    w.close()
+    app.processEvents()
+
+
+def click(win, pos, button=Qt.LeftButton):
+    win.view._follow = False
+    point = win.view.mapFromScene(QPointF(pos[0] * GRID, pos[1] * GRID))
+    assert win.view.viewport().rect().contains(point), pos
+    QTest.mouseClick(win.view.viewport(), button, pos=point)
+
+
+def test_drawing_a_bus_and_wires_into_it(win):
+    win.act_bus.trigger()
+    assert win.act_bus.isChecked() and win.scene.placing == "BUS"
+    click(win, (10, 0))
+    click(win, (10, 12))
+    click(win, (10, 12), Qt.RightButton)
+    assert [(b.start, b.end) for b in win.circuit.buses.values()] == [((10, 0), (10, 12))]
+    assert win.act_select.isChecked() and win.scene.placing is None
+    assert win.scene._buses and not win.circuit.wires
+    ref = win.circuit.add_component(K.RESISTOR, (4, 4))
+    click(win, win.circuit.components[ref].pin_world("B"))
+    click(win, (10, 4))                        # a wire into the bus bends in at 45 degrees
+    wires = [(w.start, w.end) for w in win.circuit.wires.values()]
+    assert wires == [((6, 4), (9, 4)), ((9, 4), (10, 5))] and win.scene._wire_start is None
+    win.undo()
+    win.undo()
+    win.undo()
+    assert not win.circuit.buses and not win.circuit.wires
+
+
+def test_numbered_labels_and_place_again(win):
+    win.place_numbered_labels("D0")
+    for y in (0, 4, 8):
+        click(win, (4, y))
+    assert [c.params["label"] for c in win.circuit.components.values()] == ["D0", "D1", "D2"]
+    win.select_mode()
+    win.repeat_placement()
+    click(win, (4, 12))
+    assert [c.params["label"] for c in win.circuit.components.values()][-1] == "D3"
+
+
+def test_sheet_symbol_child_sheet_and_back(win):
+    win.act_subsheet.trigger()
+    click(win, (10, 4))
+    click(win, (22, 12))
+    assert not win.circuit.components             # the dialog is not shown in tests
+    ref = win.add_sheet_symbol((10, 4, 12, 8), "AMP1", "DIV", "IN in\nOUT out")
+    assert ref == "AMP1" and [p.name for p in win.circuit.components[ref].pins] == ["IN", "OUT"]
+    assert win.sheet_tabs.count() == 2 and win.sheet_tabs.tabText(1) == "\u21b3 DIV"
+    win.add_port(ref, "B", 4, "EN", "in")
+    assert win.circuit.components[ref].pin_world("EN") == (14, 12)
+    win.undo()
+    assert len(win.circuit.components[ref].pins) == 2
+    win.go_to_child(ref)
+    assert win.circuit.child and win._path == ("AMP1",) and "AMP1" in win.sheet_header.text()
+    assert sorted(c.params["label"] for c in win.circuit.components.values()) == ["IN", "OUT"]
+    win.exit_to_parent()
+    assert not win.circuit.child and win._path == () and win.scene.selected_refs() == ["AMP1"]
+    # a second instance of the same circuit, and no circuit inside itself
+    assert win.add_sheet_symbol((10, 20, 12, 8), "AMP2", "DIV", "IN in\nOUT out") == "AMP2"
+    assert win.sheet_tabs.count() == 2
+    win.go_to_child("AMP2")
+    assert win._path == ("AMP2",)
+    assert win.add_sheet_symbol((40, 0, 8, 8), "S1", "DIV") is None
+    assert win.add_sheet_symbol((40, 0, 8, 8), "AMP1", "OTHER") is None       # the name is in use
+    assert win.add_sheet_symbol((40, 0, 8, 8), "S1", "STAGE") == "S1"
+    win.go_to_child("S1")
+    assert win._path == ("AMP2", "S1") and win.add_sheet_symbol((0, 0, 8, 8), "S2", "DIV") is None
+    win.exit_to_parent()
+    assert win._path == ("AMP2",) and win.circuit.components["S1"].kind == K.SHEET_SYMBOL
+    win.exit_to_parent()
+    win.rename_sheet(1, "HALVER")
+    assert {hierarchy.circuit_of(win.circuit.components[r].params) for r in ("AMP1", "AMP2")} == {"HALVER"}
+    win.rename_sheet(1, "ROOT SHEET 1")
+    assert win._sheets[1][0] == "HALVER"
+    win.remove_sheet(0)
+    assert len(win._sheets) == 3
+
+
+def test_live_results_of_each_instance_on_its_child_sheet(win, app, tmp_path):
+    sheets = two_dividers()
+    win._adopt(sheets, "two dividers")
+    assert win.project_circuit().components["R1_AMP2"]
+    win.run_dc_op()
+    assert win.scene._probes == {} and win.coordinator.latest_node_voltages
+    for ref, expected in (("AMP1", 5.0), ("AMP2", 2.0)):
+        win.go_to_child(ref)
+        win.run_dc_op()
+        readings = [p.reading for p in win.scene._probes.values()]
+        assert readings == [pytest.approx(expected, abs=1e-6)], ref
+        assert win.scene._results["ext"].pin_to_node["R2.A"] != "0"
+        win.exit_to_parent()
+    win._locate_component("R2_AMP2")
+    assert win._path == ("AMP2",) and win.scene.selected_refs() == ["R2"]
+    # an edit of the child changes every instance
+    win.circuit.set_param("R2", "value", "3k")
+    flat = win.project_circuit()
+    assert flat.components["R2_AMP1"].params["value"] == flat.components["R2_AMP2"].params["value"] == "3k"
+    win.undo()
+    assert win.circuit.components["R2"].params["value"] == "1k"
+    path = tmp_path / "saved.json"
+    win.save_project(path)
+    win.new_project()
+    win.open_project(path)
+    assert [data.get("child", False) for _n, data in win._sheets] == [False, True]
+    assert voltages(load_complete_circuit(path), "Y1", "Y2") == pytest.approx([5, 2], abs=1e-6)
+
+
+def test_a_live_run_reaches_child_sheets(win, app):
+    win.load_demo("Buses and two subcircuits")
+    win.play()
+    end = time.monotonic() + 60
+    while time.monotonic() < end and not (win.coordinator.latest_node_voltages and win.scene._probes):
+        app.processEvents()
+    win.step()
+    values = {p.label: p.reading for p in win.scene._probes.values()}
+    assert values == {"VA": pytest.approx(5 / 3, abs=0.02), "VB": pytest.approx(4.0, abs=0.02)}
+    win.go_to_child("DACB")
+    win.step()
+    node = win.scene._results["ext"].pin_to_node["R4.B"]
+    assert win.scene._results["v"][node] == pytest.approx(4.0, abs=0.02)
+    assert win.live.active
+    win.stop()
+
+
+def test_program_code_of_an_unused_child_sheet_is_not_trusted(win, tmp_path, monkeypatch):
+    root = CircuitGraph()
+    root.add_component(K.GND, (0, 0))
+    child = CircuitGraph()
+    child.child = True
+    child.add_component(K.PYBOARD, (10, 10), params={"script": "print('from a stranger')"})
+    sheets = [("ROOT SHEET 1", root.to_dict()), ("SPARE", child.to_dict())]
+    path = tmp_path / "foreign.json"
+    path.write_text(json.dumps({"schema": 1, **sheets[0][1], "sheets": [{"name": n, "circuit": d} for n, d in sheets]}),
+                    encoding="utf-8")
+    win.open_project(path)
+    assert "print('from a stranger')" in win._opened_code
+    win.add_sheet_symbol((20, 0, 8, 8), "S1", "SPARE")
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.No)
+    win.suppress_dialogs = False
+    assert not win._code_allowed() and "S1" in asked[0]
+    win.suppress_dialogs = True

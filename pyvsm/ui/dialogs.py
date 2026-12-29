@@ -236,7 +236,7 @@ class PickDeviceDialog(QDialog):
         self.resize(720, 460)
         self.selected_kind: ComponentKind | None = None
 
-        categories = ["All", *sorted({spec.category for spec in SPECS.values()})]
+        categories = ["All", *sorted({spec.category for spec in SPECS.values()} - {"Sheets"})]
         self.category_box = QComboBox()
         self.category_box.setObjectName("pickCategory")
         self.category_box.addItems(categories)
@@ -286,6 +286,8 @@ class PickDeviceDialog(QDialog):
         layout.addWidget(buttons)
 
         for kind, spec in SPECS.items():
+            if kind == ComponentKind.SHEET_SYMBOL:      # drawn in subcircuit mode
+                continue
             it = QListWidgetItem(f"{spec.title}  [{spec.category}]")
             it.setData(Qt.UserRole, kind)
             self.list.addItem(it)
