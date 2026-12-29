@@ -393,6 +393,36 @@ def test_8051_moves_every_bit_by_software(tmp_path, fast):
         assert volts(s, port, "P3") > 4 and volts(s, port, "P0") < 0.1
 
 
+@live
+@pytest.mark.parametrize("fast", [False, True])
+def test_all_ports_of_an_at89s52_and_its_reset_pin(fast, tmp_path):
+    # Timer 2 toggles P2.7 every 200 cycles in its interrupt; P0 = 0xFE is open drain, only P0.1 has a pull-up.
+    rom = bytearray(0x60)
+    rom[0:2] = bytes([0x80, 0x3E])
+    rom[0x2B:0x30] = bytes([0xC2, 0xCF, 0xB2, 0xA7, 0x32])
+    main = [0x75, 0x80, 0xFE, 0x75, 0xCA, 0x38, 0x75, 0xCB, 0xFF, 0x75, 0xCD, 0xFF, 0x75, 0xA8, 0xA0, 0xD2, 0xCA, 0x80, 0xFE]
+    rom[0x40:0x40 + len(main)] = bytes(main)
+    path = tmp_path / "a.hex"
+    path.write_text(intel_hex(bytes(rom)))
+    b = Bench()
+    b.supply(5)
+    pins = {**POWER, "P2_7": "OUT", "P0_0": "LOW", "P0_1": "PULLED", "P0_2": "OPEN"}
+    run, held = (b.part(K.AT89S52, {**pins, **more}, firmware=str(path)) for more in
+                 ({}, {"RST": "VCC", "P2_7": "OUT2", "P0_0": "LOW2", "P0_1": "PULLED2", "P0_2": "OPEN2"}))
+    for net in ("LOW", "PULLED", "LOW2"):
+        b.resistor(net, "VCC", "10k")
+    b.resistor("OPEN", "GND", "10k")
+    with b.session(only_connected=fast) as s:
+        s.advance(5e-3)
+        assert volts(s, run, "P0_0") < 0.2 and volts(s, run, "P0_1") > 4.8 and volts(s, run, "P0_2") < 0.2
+        assert s.cores[run].cpu.cycles >= 4990 and s.cores[run].cpu.sfr[0xA0 - 0x80] in (0x7F, 0xFF)
+        assert s.cores[held].cpu.pc == 0 and volts(s, held, "P2_7") > 4.5 and volts(s, held, "P0_0") > 4.5
+        seen = set()
+        for _ in range(8):
+            s.advance(1.1e-4)
+            seen.add(volts(s, run, "P2_7") > 2.5)
+        assert seen == {True, False}
+
 # ------------------------------------------------------------- the electrical side of a digital part
 def scanner(**parts) -> tuple[Bench, str]:
     b = Bench()

@@ -1,8 +1,10 @@
-"""Clean-room, stdlib-only Intel MCS-51 (8051 / AT89C51) CPU core.
+"""Clean-room, stdlib-only Intel MCS-51 (8051 / AT89C51, 8052 / AT89S52) CPU core.
 
 Implements the complete MCS-51 instruction set, the five-source two-level interrupt
 system, timers 0 and 1 in modes 0-3 (including gate and counter inputs), the serial
-port in modes 0-3 with real bit timing on TXD (P3.1), and the idle / power-down modes.
+port in modes 0-3 with real bit timing on TXD (P3.1), and the idle / power-down modes. The 8052
+adds 128 bytes of RAM and timer 2 (reload, capture, up and down, baud rate, counter; not the
+clock output on P1.0) with the sixth interrupt.
 
 Port writes are recorded with the machine cycle at which they happen (`port_events`), so
 a circuit simulator can replay every edge at its exact time. With `lockstep` set, reading
@@ -23,6 +25,9 @@ SFR_P3, SFR_IP, SFR_PSW, SFR_ACC, SFR_B = 0xB0, 0xB8, 0xD0, 0xE0, 0xF0
 
 PORT_SFRS = {"P0": SFR_P0, "P1": SFR_P1, "P2": SFR_P2, "P3": SFR_P3}
 _PORT_NAMES = {addr: name for name, addr in PORT_SFRS.items()}
+SFR_T2CON, SFR_T2MOD, SFR_RCAP2L, SFR_RCAP2H, SFR_TL2, SFR_TH2 = 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD
+TF2, EXF2, RCLK, TCLK, EXEN2, TR2, CT2, CPRL2 = 0x80, 0x40, 0x20, 0x10, 8, 4, 2, 1       # bits of T2CON
+_TIMER2_SFRS = frozenset(range(SFR_T2CON, SFR_TH2 + 1))
 _TIMER_SFRS = frozenset((SFR_TCON, SFR_TMOD, SFR_TL0, SFR_TL1, SFR_TH0, SFR_TH1))
 _IRQ_SFRS = frozenset((SFR_TCON, SFR_SCON, SFR_IE, SFR_IP))
 _CY, _AC, _OV = 0x80, 0x40, 0x04
@@ -75,10 +80,11 @@ def parse_intel_hex(text: str) -> bytes:
 class MCS51Core:
     """Cycle-counted MCS-51 interpreter; one machine cycle is 12 oscillator periods."""
 
-    def __init__(self, clock_hz: float = 12e6, iram_size: int = 128) -> None:
+    def __init__(self, clock_hz: float = 12e6, iram_size: int = 128, timer2: bool = False) -> None:
         if iram_size not in (128, 256):
             raise ValueError("internal RAM must be 128 or 256 bytes")
-        self.clock_hz = clock_hz
+        self.clock_hz, self.timer2 = clock_hz, timer2
+        self._timed = _TIMER_SFRS | _TIMER2_SFRS if timer2 else _TIMER_SFRS
         self.rom = bytearray(65536)
         self.iram = bytearray(iram_size)
         self.xram = bytearray(65536)
@@ -93,16 +99,30 @@ class MCS51Core:
 
     def reset(self) -> None:
         self.iram[:] = bytes(len(self.iram))
+        self.cycles = 0
+        self.uart_tx.clear()
+        self.uart_rx: deque[int] = deque()
+        self.port_events.clear()
+        self.in_reset = False
+        self.notes: dict[str, str] = {}
+        self._reset_cpu()
+
+    def hold_reset(self, active: bool) -> None:
+        """Level of the RST pin. The clock goes on, and the RAM keeps its contents."""
+        if active and not self.in_reset:
+            before = {port: self._pin_latch(port) for port in PORT_SFRS}
+            self._reset_cpu()
+            self.port_events += [(self.cycles, port, 0xFF) for port, old in before.items() if old != 0xFF]
+        self.in_reset = active
+
+    def _reset_cpu(self) -> None:
         self.sfr[:] = bytes(128)
         for addr in PORT_SFRS.values():
             self.sfr[addr - 0x80] = 0xFF
         self.sfr[SFR_SP - 0x80] = 7
-        self.pc = self.cycles = 0
+        self.pc = 0
         self.halted = False
-        self.uart_tx.clear()
-        self.uart_rx: deque[int] = deque()
-        self.port_events.clear()
-        self._timer_sync = 0
+        self._timer_sync = self.cycles
         self._irq_check = False
         self._in_service: list[int] = []       # priority levels being serviced
         self._irq_hold = False                 # one instruction runs after RETI / IE / IP writes
@@ -111,7 +131,8 @@ class MCS51Core:
         self._rx_sbuf = 0
         self._txd = 1
         self._t1_overflow_carry = 0
-        self._ext_levels = 0xFF
+        self._ext_levels = self.pin_inputs["P3"]
+        self._t2_levels = self.pin_inputs["P1"]
 
     # ------------------------------------------------------------------ images
     def load_hex_file(self, path: str | Path) -> None:
@@ -136,13 +157,16 @@ class MCS51Core:
             return 256 - sfr[SFR_TH1 - 0x80]
         return {0: 8192, 1: 65536}.get(mode, 0)
 
-    def _bit_cycles(self) -> float:
-        """Length of one serial bit in machine cycles; 0 while no baud clock runs."""
+    def _bit_cycles(self, clock: int = TCLK) -> float:
+        """Length of one serial bit in machine cycles; 0 while no baud clock runs. `clock`: TCLK or RCLK."""
         mode, smod = self.sfr[SFR_SCON - 0x80] >> 6, self.sfr[SFR_PCON - 0x80] >> 7
         if mode == 0:
             return 1.0
         if mode == 2:
             return (32 if smod else 64) / 12.0
+        if self.timer2 and self.sfr[SFR_T2CON - 0x80] & clock:      # timer 2 counts every second clock period
+            running = self.sfr[SFR_T2CON - 0x80] & (TR2 | CT2) == TR2
+            return 32 * (65536 - self._reload2()) / 12.0 if running else 0
         return self._t1_period() * (16 if smod else 32)
 
     def _count(self, tl: int, th: int, mode: int, n: int) -> int:
@@ -166,6 +190,50 @@ class MCS51Core:
             sfr[tl] = hi + rest
             return over + 1
         return 0
+
+    def _reload2(self) -> int:
+        return self.sfr[SFR_RCAP2H - 0x80] << 8 | self.sfr[SFR_RCAP2L - 0x80]
+
+    def _down2(self) -> bool:
+        """Timer 2 counts down: DCEN is set and T2EX (P1.1) is low."""
+        return bool(self.sfr[SFR_T2MOD - 0x80] & 1) and not self._t2_levels & 2 and not self.sfr[SFR_T2CON - 0x80] & (RCLK | TCLK | CPRL2)
+
+    def _count2(self, n: int) -> None:
+        sfr = self.sfr
+        control, value = sfr[SFR_T2CON - 0x80], sfr[SFR_TH2 - 0x80] << 8 | sfr[SFR_TL2 - 0x80]
+        baud, reload, overflow = control & (RCLK | TCLK), self._reload2(), False
+        if self._down2():                                   # it reloads 0xFFFF after it has met RCAP2
+            left = (value - reload & 0xFFFF) + 1
+            overflow = n >= left
+            value = 0xFFFF - (n - left) % (65536 - reload) if overflow else value - n & 0xFFFF
+        else:
+            begin = 0 if control & CPRL2 and not baud else reload
+            overflow = value + n > 0xFFFF
+            value = begin + (value + n - 65536) % (65536 - begin) if overflow else value + n
+        sfr[SFR_TH2 - 0x80], sfr[SFR_TL2 - 0x80] = value >> 8, value & 0xFF
+        if overflow and not baud:
+            sfr[SFR_T2CON - 0x80] |= TF2
+            if sfr[SFR_T2MOD - 0x80] & 1:
+                sfr[SFR_T2CON - 0x80] ^= EXF2               # a 17th bit, without an interrupt
+            self._irq_check = True
+
+    def _timer2_inputs(self, value: int) -> None:
+        """P1.0 is the counter input T2, P1.1 the capture or reload input T2EX."""
+        if value & 3 == self._t2_levels & 3:
+            return
+        self._sync_timers()
+        falling, self._t2_levels = self._t2_levels & ~value, value
+        sfr = self.sfr
+        control = sfr[SFR_T2CON - 0x80]
+        if falling & 1 and control & (TR2 | CT2) == TR2 | CT2:
+            self._count2(1)
+        if falling & 2 and control & EXEN2 and not sfr[SFR_T2MOD - 0x80] & 1:
+            if not control & (RCLK | TCLK):
+                counter, capture = (SFR_TL2 - 0x80, SFR_TH2 - 0x80), (SFR_RCAP2L - 0x80, SFR_RCAP2H - 0x80)
+                source, target = (counter, capture) if control & CPRL2 else (capture, counter)
+                sfr[target[0]], sfr[target[1]] = sfr[source[0]], sfr[source[1]]
+            sfr[SFR_T2CON - 0x80] |= EXF2
+        self._irq_check = True
 
     def _gated(self, n: int) -> bool:
         gate = self.sfr[SFR_TMOD - 0x80] & (8 << 4 * n)
@@ -198,11 +266,15 @@ class MCS51Core:
             if self._count(SFR_TL1 - 0x80, SFR_TH1 - 0x80, tmod >> 4 & 3, elapsed) and mode0 != 3:
                 sfr[SFR_TCON - 0x80] |= 0x80
                 self._irq_check = True
+        if self.timer2:
+            control = sfr[SFR_T2CON - 0x80]
+            if control & (TR2 | CT2) == TR2:
+                self._count2(6 * elapsed if control & (RCLK | TCLK) else elapsed)
 
     def _next_timer_event(self) -> int:
         """Cycle of the next overflow that can interrupt; polled flags are brought up to date on access."""
         ie = self.sfr[SFR_IE - 0x80]
-        if not ie & 0x80 or not ie & 0x0A:
+        if not ie & 0x80 or not ie & (0x2A if self.timer2 else 0x0A):
             return _NEVER
         self._sync_timers()
         sfr, tcon, tmod, due = self.sfr, self.sfr[SFR_TCON - 0x80], self.sfr[SFR_TMOD - 0x80], _NEVER
@@ -219,6 +291,9 @@ class MCS51Core:
                 due = min(due, self.cycles + 256 - sfr[SFR_TH0 - 0x80])
             elif tmod >> 4 & 3 != 3 and not tmod & 0x40 and not self._gated(1):
                 due = min(due, self.cycles + left(SFR_TL1 - 0x80, SFR_TH1 - 0x80, tmod >> 4 & 3))
+        if self.timer2 and ie & 0x20 and sfr[SFR_T2CON - 0x80] & (TR2 | CT2 | RCLK | TCLK) == TR2:
+            value = sfr[SFR_TH2 - 0x80] << 8 | sfr[SFR_TL2 - 0x80]
+            due = min(due, self.cycles + ((value - self._reload2() & 0xFFFF) + 1 if self._down2() else 65536 - value))
         return due
 
     # ------------------------------------------------------------- pins and UART
@@ -226,6 +301,8 @@ class MCS51Core:
         """Levels the circuit puts on a port. P3 also feeds INT0/INT1 and the counter inputs."""
         value &= 0xFF
         self.pin_inputs[port] = value
+        if port == "P1" and self.timer2:
+            self._timer2_inputs(value)
         if port != "P3" or value == self._ext_levels:
             return
         self._sync_timers()
@@ -252,7 +329,7 @@ class MCS51Core:
         return (8, 10, 11, 11)[self.sfr[SFR_SCON - 0x80] >> 6]
 
     def _schedule_rx(self) -> None:
-        bit = self._bit_cycles()
+        bit = self._bit_cycles(RCLK)
         ready = self.uart_rx and bit and self.sfr[SFR_SCON - 0x80] & 0x10
         self._rx_due = self.cycles + max(1, round(bit * self._frame_bits())) if ready else _NEVER
 
@@ -304,7 +381,7 @@ class MCS51Core:
             if self.lockstep and self.port_events:
                 raise _SyncNeeded
             return self.sfr[addr - 0x80] & self.pin_inputs[port]
-        if addr in _TIMER_SFRS:
+        if addr in self._timed:
             self._sync_timers()
         elif addr == SFR_SBUF:
             return self._rx_sbuf
@@ -330,10 +407,14 @@ class MCS51Core:
             self._start_tx(val)
             self._irq_check = True
             return
-        if addr in _TIMER_SFRS:
+        if addr in self._timed:
             self._sync_timers()
+            if addr == SFR_T2MOD:
+                val &= 3
+                if val & 2 and self.timer2:
+                    self.notes["T2"] = "the clock output of timer 2 on P1.0 is not simulated"
         self.sfr[i] = val
-        if addr in _TIMER_SFRS or addr in _IRQ_SFRS:
+        if addr in self._timed or addr in _IRQ_SFRS:
             self._irq_check = True
             if addr in (SFR_IE, SFR_IP):
                 self._irq_hold = True
@@ -788,13 +869,16 @@ class MCS51Core:
             return
         pending = (tcon >> 1 & 1) | (tcon >> 5 & 1) << 1 | (tcon >> 3 & 1) << 2 | (tcon >> 7) << 3 | \
                   (1 if scon & 3 else 0) << 4
+        if self.timer2 and sfr[SFR_T2CON - 0x80] & (TF2 | EXF2) and not (
+                sfr[SFR_T2MOD - 0x80] & 1 and not sfr[SFR_T2CON - 0x80] & TF2):
+            pending |= 0x20
         pending &= ie
         if not pending:
             return
         current = self._in_service[-1] if self._in_service else -1
         for level, mask in ((1, pending & ip), (0, pending & ~ip)):
             if mask and level > current:
-                source = next(n for n in range(5) if mask >> n & 1)
+                source = next(n for n in range(6) if mask >> n & 1)
                 break
         else:
             return
@@ -846,7 +930,7 @@ class MCS51Core:
         """Run to machine cycle `target`. Stops earlier only for lockstep; returns the cycle reached."""
         sfr = self.sfr
         while self.cycles < target:
-            if self.halted:                                 # power down: the oscillator stands still
+            if self.halted or self.in_reset:                # power down: the oscillator stands still
                 self.cycles = self._timer_sync = target
                 break
             self._service_uart()
@@ -882,7 +966,7 @@ class MCS51Core:
             except _SyncNeeded:
                 self.pc = pc
                 break
-            if self.halted or sfr[SFR_IE - 0x80] & 0x8A > 0x80:
+            if self.halted or sfr[SFR_IE - 0x80] & 0xAA > 0x80:
                 self._sync_timers()
         self._service_uart()
         return self.cycles
@@ -903,7 +987,8 @@ class MCS51Core:
     def registers(self) -> dict[str, int]:
         self._sync_timers()
         names = {"ACC": SFR_ACC, "B": SFR_B, "PSW": SFR_PSW, "SP": SFR_SP, "P0": SFR_P0, "P1": SFR_P1,
-                 "P2": SFR_P2, "P3": SFR_P3, "TCON": SFR_TCON, "TMOD": SFR_TMOD, "SCON": SFR_SCON, "IE": SFR_IE}
+                 "P2": SFR_P2, "P3": SFR_P3, "TCON": SFR_TCON, "TMOD": SFR_TMOD, "SCON": SFR_SCON, "IE": SFR_IE,
+                 **({"T2CON": SFR_T2CON, "TL2": SFR_TL2, "TH2": SFR_TH2} if self.timer2 else {})}
         regs = {"PC": self.pc, **{name: self.sfr[addr - 0x80] for name, addr in names.items()}}
         regs["DPTR"] = self.sfr[SFR_DPH - 0x80] << 8 | self.sfr[SFR_DPL - 0x80]
         base = self.sfr[SFR_PSW - 0x80] & 0x18

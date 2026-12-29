@@ -54,27 +54,30 @@ def _port_pins(supply: tuple[str, ...], ports: tuple[tuple[str, int], ...], pitc
                  for index, name in enumerate(names))
 
 
-# The megaAVR chips of each part; they differ in their memories, and those of the Mega in nothing else.
-_AVR_CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
-              K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
-              K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560")}
+# The chips of each part. Those of one part have the same pins; most differ in their memories only.
+_CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
+          K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
+          K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
+          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
 
 
 def _chip(kind: K) -> ParamSpec:
-    return ParamSpec("chip", _AVR_CHIPS[kind][-1], "choice", "Chip", _AVR_CHIPS[kind])
+    return ParamSpec("chip", _CHIPS[kind][-1], "choice", "Chip", _CHIPS[kind])
 
 
 def chip_name(comp) -> str:
     """The chip a microcontroller part stands for."""
-    return str(comp.params.get("chip") or (_AVR_CHIPS[comp.kind][-1] if comp.kind in _AVR_CHIPS else comp.kind.value))
+    return str(comp.params.get("chip") or (_CHIPS[comp.kind][-1] if comp.kind in _CHIPS else comp.kind.value))
 
 
-def avr_part(text: str) -> tuple[K, dict[str, str]] | None:
+def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
-    found = re.search(r"ATMEGA(\d+)", text.upper())
-    for kind, chips in _AVR_CHIPS.items():
+    found = re.search(r"ATMEGA(\d+)|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
+    if found and found[2]:
+        return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[2]}"}
+    for kind, chips in _CHIPS.items():
         for chip in chips:
-            if found and re.sub(r"\D", "", chip) == found[1]:
+            if found and chip.startswith("ATmega") and re.sub(r"\D", "", chip) == found[1]:
                 return kind, {"chip": chip}
     return None
 
@@ -339,7 +342,14 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                              "text", "Inline SPICE .subckt (used if no file)")),
                   category="Semiconductors"),
     # Self-contained pure-Python MCUs (zero external emulator required)
-    ComponentSpec(K.AT89C51, "U", "AT89C51 (built-in MCS-51 core)",
+    ComponentSpec(K.AT89S52, "U", "AT89C51 / C52 / S51 / S52, all pins (built-in MCS-51 core)",
+                  (*(Pin(name, (-4, 2 * i - 18)) for i, name in enumerate(["VCC", "GND", "RST", *(f"P1_{i}" for i in range(8)),
+                                                                           *(f"P3_{i}" for i in range(8))])),
+                   *(Pin(name, (4, 2 * i - 12)) for i, name in enumerate([*(f"P0_{i}" for i in range(8)), *(f"P2_{i}" for i in range(8))]))),
+                  (ParamSpec("firmware", "", "file", "Intel HEX firmware file"),
+                   ParamSpec("clock_hz", "12e6", "number", "Clock (Hz)", positive=True), _chip(K.AT89S52)),
+                  category="Microcontrollers"),
+    ComponentSpec(K.AT89C51, "U", "AT89C51, small symbol (built-in MCS-51 core)",
                   (Pin("VCC", (-4, -7)), Pin("GND", (-4, -5)),
                    *(Pin(f"P1_{i}", (-4, -3 + 2 * i)) for i in range(6)),
                    *(Pin(f"P3_{i}", (4, -7 + 2 * i)) for i in range(8))),

@@ -13,7 +13,7 @@ from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.live.cores import make_core
 from pyvsm.mcu.common import MCUError
 from pyvsm.model import CircuitGraph, ComponentKind as K, chip_name, create_component
-from pyvsm.model.catalog import avr_part
+from pyvsm.model.catalog import chip_part
 from pyvsm.netlist import NetlistCompiler
 from pyvsm.silicon.avr_chips import CHIPS
 from pyvsm.silicon.avr_core import DRIVE_HIGH, DRIVE_LOW, AVRError, AvrCore, load_image
@@ -134,13 +134,14 @@ def test_files_that_do_not_fit(tmp_path):
 # ------------------------------------------------------------------- the parts
 @pytest.mark.parametrize("text, kind, chip", [
     ("ATMEGA168PA-PU", K.ATMEGA328P, "ATmega168"), ("MCU_Microchip_ATmega:ATmega2560-16A", K.ATMEGA2560, "ATmega2560"),
-    ("atmega1284p", K.ATMEGA1284P, "ATmega1284P"), ("ATmega328", K.ATMEGA328P, "ATmega328P"), ("ATmega640V", K.ATMEGA2560, "ATmega640")])
+    ("atmega1284p", K.ATMEGA1284P, "ATmega1284P"), ("ATmega328", K.ATMEGA328P, "ATmega328P"), ("ATmega640V", K.ATMEGA2560, "ATmega640"),
+    ("AT89C52-24PI", K.AT89S52, "AT89C52"), ("AT89S51", K.AT89S52, "AT89S51"), ("80C51", K.AT89S52, "AT89C51"), ("8052", K.AT89S52, "AT89C52")])
 def test_part_names_of_other_programs(text, kind, chip):
-    assert avr_part(text) == (kind, {"chip": chip})
+    assert chip_part(text) == (kind, {"chip": chip})
 
 
 def test_unknown_part_names():
-    assert avr_part("ATMEGA32") is None and avr_part("ATMEGA32808") is None and avr_part("ATTINY85") is None
+    assert chip_part("ATMEGA32") is None and chip_part("ATMEGA32808") is None and chip_part("ATTINY85") is None and chip_part("AT89C5131") is None
 
 
 @pytest.mark.parametrize("kind", [K.ATMEGA1284P, K.ATMEGA2560])

@@ -458,6 +458,10 @@ class NetlistCompiler:
                     lines.append(f"R{ref}_P1_{i} {node(f'P1_{i}')} {ref}_P1_{i}_d 100")
                 for pin in (*(f"P2_{i}" for i in range(6)), "TXD", "RXD"):
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind == K.AT89S52:                         # after a reset ports 1 to 3 are weakly high, port 0 is open
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                lines += [f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node('GND')} 10Meg" if pin.name[:2] == "P0" else f"{node('GND')} 100k" if
+                          pin.name == "RST" else f"{node('VCC')} 30k") for pin in comp.pins if pin.name not in ("VCC", "GND")]
             elif kind in (K.ATMEGA1284P, K.ATMEGA2560):     # after a reset every pin is an input
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]

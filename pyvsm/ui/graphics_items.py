@@ -1244,6 +1244,11 @@ class ComponentItem(QGraphicsObject):
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         p.drawText(QRectF(-48, -24, 96, 48), Qt.AlignCenter, "MSP430\n16-bit RISC")
 
+    def _draw_at89s52(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.drawText(QRectF(-4, -300, 60, 40), Qt.AlignRight, f"{chip_name(self.comp)}\n8051")
+
     def _draw_atmega1284p(self, p, col):
         self._draw_logic_box(p, col)
         p.setFont(QFont("Consolas", 8, QFont.Bold))

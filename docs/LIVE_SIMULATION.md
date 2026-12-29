@@ -50,11 +50,11 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 
 | Part | Runs as | Notes |
 |---|---|---|
-| AT89C51 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART |
+| AT89C51, AT89C52, AT89S51, AT89S52 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART. The 52 types also have 256 bytes of RAM and timer 2 (reload, capture, up and down, counter, baud rate; not its clock output). One part has all ports and the reset pin, a smaller AT89C51 symbol has P1.0 to P1.5 and P3. External memory works as data only, without bus signals on P0 and P2. The watchdog, second data pointer and SPI programming of the S types are missing |
 | STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |

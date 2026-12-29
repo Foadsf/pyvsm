@@ -298,18 +298,23 @@ class Mcs51Live(_CycleCore):
 
     def __init__(self, comp, base_dir):
         from ..mcu.mcs51_core import MCS51Core
-        clock = parse_spice_value(comp.params["clock_hz"])
-        super().__init__(comp, base_dir, MCS51Core(clock_hz=clock), clock / 12)
+        clock, chip = parse_spice_value(comp.params["clock_hz"]), chip_name(comp)
+        large = chip.endswith("52")
+        super().__init__(comp, base_dir, MCS51Core(clock, 256 if large else 128, large), clock / 12)
+        self.label = f"built-in {chip}"
+        self.digital_pins = tuple(pin for pin in self.io_pins if pin != "RST")
+        self.ports = tuple(dict.fromkeys(pin[:2] for pin in self.digital_pins))
         firmware = self.firmware()
         if firmware:
             self.cpu.load_hex_file(firmware)
         else:
             self.cpu.load_binary(b"\x80\xFE")               # SJMP $: only the initial latch is visible
-            self.cpu.write_direct(0x90, int(parse_spice_value(comp.params["p1_latch"])) & 0xFF)
+            self.cpu.write_direct(0x90, int(parse_spice_value(comp.params.get("p1_latch", "255"))) & 0xFF)
         self.attach()
 
     def set_inputs(self, volts, vdd):
-        for port in ("P1", "P3"):
+        self.cpu.hold_reset(volts.get("RST", 0.0) > 0.7 * vdd)
+        for port in self.ports:
             value = 0xFF
             for bit in range(8):
                 if volts.get(f"{port}_{bit}", vdd) < vdd / 2:
@@ -327,15 +332,17 @@ class Mcs51Live(_CycleCore):
         self.cpu._irq_check = True
 
     def receiver_baud(self, pin):
-        bit = self.cpu._bit_cycles() if pin == "P3_0" and self.cpu.sfr[0x98 - 0x80] & 0x10 else 0
+        bit = self.cpu._bit_cycles(0x20) if pin == "P3_0" and self.cpu.sfr[0x98 - 0x80] & 0x10 else 0
         return self.cycle_hz / bit if bit else 0.0
 
     def messages(self):
-        return [self.baud_note] if self.baud_note else []
+        return [*self.cpu.notes.values(), *([self.baud_note] if self.baud_note else [])]
 
     def pins(self):
         levels = self.cpu.port_outputs()
-        return {pin: QUASI_HIGH if levels[pin] else LOW for pin in self.io_pins}
+        # Port 0 is open drain; the reset input has a resistor to ground.
+        return {pin: PULL_DOWN if pin == "RST" else LOW if not levels[pin] else FLOATING if pin[:2] == "P0" else QUASI_HIGH
+                for pin in self.io_pins}
 
     def memory(self):
         return bytes(self.cpu.iram)
@@ -789,7 +796,7 @@ def unit_volts(unit, pin: str) -> float | None:
     return None if net is None else net.volts - unit.vss
 
 
-CORES = {K.AT89C51: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
+CORES = {K.AT89C51: Mcs51Live, K.AT89S52: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
          K.ATMEGA328P: AvrLive, K.ATMEGA1284P: AvrLive, K.ATMEGA2560: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
 
 
