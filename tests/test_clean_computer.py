@@ -1,6 +1,7 @@
 """The program works on a computer that has nothing but PyVSM, whatever the user is called."""
 from __future__ import annotations
 
+import io
 import math
 import os
 import shutil
@@ -79,6 +80,16 @@ def test_atmega_capture_uses_simavr_where_it_works(monkeypatch):
 @needs_ngspice
 def test_self_test_runs_a_live_simulation():
     assert selftest.check_live(voltage_divider(), 0.01) >= 0.01
+
+
+def test_self_test_prints_a_folder_that_the_output_cannot_spell(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    monkeypatch.setattr(selftest, "check_library", lambda: "libngspice=C:/Жанна/ngspice.dll")
+    monkeypatch.setattr(selftest, "check_live", lambda *a: 0.02)
+    assert selftest.main() == 0
+    sys.stdout.flush()
+    assert raw.getvalue().startswith(b"SELF-TEST OK: libngspice=C:/\\u0416")
 
 
 def test_self_test_fails_when_the_live_worker_does_not_start(monkeypatch):

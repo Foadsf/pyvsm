@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 
@@ -41,6 +42,8 @@ def main() -> int:
     from .model.demos import INSTRUMENT_DEMOS, stm32_source_debugging
     from .model.io import load_complete_circuit
     uno = Path(__file__).with_name("mcu") / "examples" / "ATMEGA328P" / "uno_io" / "uno_io.json"
+    if hasattr(sys.stdout, "reconfigure"):      # a file or pipe may not know the letters of the folder
+        sys.stdout.reconfigure(errors="backslashreplace")
     lines = [check_library()]
     for name, circuit in (("analog", next(iter(INSTRUMENT_DEMOS.values()))()), ("STM32F407", stm32_source_debugging()),
                           ("ATmega328P", load_complete_circuit(uno))):
