@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QVBoxLayout)
 
 from .themes import theme_color
-from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value
+from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value, user_devices
 
 
 class SimulationLogDialog(QDialog):
@@ -235,8 +235,11 @@ class PickDeviceDialog(QDialog):
         self.setWindowTitle("Pick Devices")
         self.resize(720, 460)
         self.selected_kind: ComponentKind | None = None
+        self.selected_device = ""
+        library = user_devices.library()
+        mine = [(n, m) for n, m in library.items() if m["model"]["type"] != "symbol"]
 
-        categories = ["All", *sorted({spec.category for spec in SPECS.values()})]
+        categories = ["All", *sorted({spec.category for spec in SPECS.values()}), *(["My Devices"] if mine else [])]
         self.category_box = QComboBox()
         self.category_box.setObjectName("pickCategory")
         self.category_box.addItems(categories)
@@ -289,6 +292,11 @@ class PickDeviceDialog(QDialog):
             it = QListWidgetItem(f"{spec.title}  [{spec.category}]")
             it.setData(Qt.UserRole, kind)
             self.list.addItem(it)
+        for name, made in mine:
+            it = QListWidgetItem(f"{name}  [My Devices]")
+            it.setData(Qt.UserRole, user_devices.kind_of(made))
+            it.setData(Qt.UserRole + 1, user_devices.register(made))
+            self.list.addItem(it)
         self._filter()
 
     def _filter(self) -> None:
@@ -299,10 +307,13 @@ class PickDeviceDialog(QDialog):
             item = self.list.item(i)
             kind = ComponentKind(item.data(Qt.UserRole))
             spec = SPECS[kind]
-            ok = (cat == "All" or spec.category == cat) and (
-                not needle or needle in spec.title.casefold() or needle in kind.value.casefold()
-                or needle in spec.category.casefold()
-            )
+            if item.data(Qt.UserRole + 1):
+                ok = cat in ("All", "My Devices") and needle in item.text().casefold()
+            else:
+                ok = (cat == "All" or spec.category == cat) and (
+                    not needle or needle in spec.title.casefold() or needle in kind.value.casefold()
+                    or needle in spec.category.casefold()
+                )
             item.setHidden(not ok)
             if ok and first is None:
                 first = item
@@ -321,19 +332,22 @@ class PickDeviceDialog(QDialog):
         class _DummyScene:
             interactive = False
 
-        comp = create_component(kind, f"{spec.prefix}1", (0, 0))
+        device = current.data(Qt.UserRole + 1) or ""
+        comp = create_component(kind, f"{spec.prefix}1", (0, 0), device=device)
         item = ComponentItem(comp, _DummyScene())
         self._preview_scene.addItem(item)
         rect = item.boundingRect().adjusted(-20, -20, 20, 20)
         self._preview_scene.setSceneRect(rect)
         self.preview.fitInView(rect, Qt.KeepAspectRatio)
-        pins = ", ".join(p.name for p in spec.pins)
-        self.details.setText(f"{kind.value} ({spec.category})\nPins ({len(spec.pins)}): {pins}")
+        pins = ", ".join(p.name for p in comp.pins)
+        title = f"{user_devices.definition(device)['name']} (My Devices)" if device else f"{kind.value} ({spec.category})"
+        self.details.setText(f"{title}\nPins ({len(comp.pins)}): {pins}")
 
     def _accept_current(self) -> None:
         item = self.list.currentItem()
         if item is not None and not item.isHidden():
             self.selected_kind = ComponentKind(item.data(Qt.UserRole))
+            self.selected_device = item.data(Qt.UserRole + 1) or ""
             self.accept()
 
 

@@ -13,8 +13,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import user_devices
 from .catalog import SPECS
 from .circuit import CircuitGraph
+from .drawing import outline, sheet_frame
 from .types import ComponentKind
 
 
@@ -54,9 +56,15 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
             or ""
         ).strip()
         summary = ", ".join(f"{k}={v}" for k, v in sorted(comp.params.items()) if str(v).strip())
-        key = (comp.kind.value, primary_val, summary)
+        title, category = spec.title, spec.category
+        if comp.device:                 # a drawn device is listed by its own name, value and package
+            made = user_devices.definition(comp.device)
+            title, category = made["name"], "My Devices"
+            primary_val = made["value"] if made["model"]["type"] != "kind" else primary_val or made["value"]
+            summary = f"package={made['package']}" if made["package"] else ""
+        key = (f"{comp.kind.value} {comp.device}".strip(), primary_val, summary)
         groups.setdefault(key, []).append(comp.ref)
-        meta[key] = (spec.title, spec.category)
+        meta[key] = (title, category)
 
     rows: list[BomRow] = []
     for key, refs in groups.items():
@@ -66,7 +74,7 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
         rows.append(BomRow(
             qty=len(sorted_refs),
             refs=sorted_refs,
-            kind=kind_s,
+            kind=kind_s.split(" ")[0],
             part_title=title,
             category=cat,
             value=val_s,
@@ -269,8 +277,31 @@ def export_circuit_dxf(circuit: CircuitGraph, path: str | Path, scale_mm: float 
         xs.extend([x1, x2])
         ys.extend([y1, y2])
 
+    def add_shape(layer: str, shape: dict) -> None:
+        for line in outline(shape):
+            for (ax, ay), (bx, by) in zip(line, line[1:]):
+                add_line(layer, ax * scale_mm, ay * scale_mm, bx * scale_mm, by * scale_mm)
+        for px, py in shape["pts"]:
+            xs.append(px * scale_mm)
+            ys.append(py * scale_mm)
+        x, y = shape["pts"][0][0] * scale_mm, shape["pts"][0][1] * scale_mm
+        if shape["type"] == "text":
+            size = shape["size"] / 10 * scale_mm
+            for row, line in enumerate(shape["text"].split("\n")):
+                add_text(layer, x, y + row * size * 1.4 + size / 2, size, line)
+        elif shape["type"] == "pin" and (shape["name"] or shape["number"]):
+            add_text(layer, x, y - 0.4, 0.5 * scale_mm, shape["name"] or shape["number"])
+
+    for shape in circuit.drawings.values():
+        add_shape("GRAPHICS", shape)
+
     for comp in circuit.components.values():
         cx, cy = comp.grid_pos[0] * scale_mm, comp.grid_pos[1] * scale_mm
+        if comp.device:
+            for shape in user_devices.decomposed(comp):
+                add_shape("COMPONENTS", shape)
+            add_text("LABELS", cx, cy - 0.8, 1.8, comp.ref)
+            continue
         half = 1.6 * scale_mm
         add_rect("COMPONENTS", cx - half, cy - half, cx + half, cy + half)
         val = str(comp.params.get("value") or comp.params.get("dc") or "")
@@ -287,10 +318,15 @@ def export_circuit_dxf(circuit: CircuitGraph, path: str | Path, scale_mm: float 
         xs.append(px)
         ys.append(py)
 
-    if xs and ys:
-        pad = 6.0 * scale_mm
-        x0, x1 = min(xs) - pad, max(xs) + pad
-        y0, y1 = min(ys) - pad, max(ys) + pad
+    page = sheet_frame(circuit.sheet_info)
+    if page or xs and ys:
+        if page:
+            x0, y0 = page[0] * scale_mm, page[1] * scale_mm
+            x1, y1 = x0 + page[2] * scale_mm, y0 + page[3] * scale_mm
+        else:
+            pad = 6.0 * scale_mm
+            x0, x1 = min(xs) - pad, max(xs) + pad
+            y0, y1 = min(ys) - pad, max(ys) + pad
         add_rect("TITLEBLOCK", x0, y0, x1, y1)
         info = getattr(circuit, "sheet_info", None) or {}
         title = info.get("title") or "PyVSM Schematic"

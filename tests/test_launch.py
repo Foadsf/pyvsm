@@ -1,5 +1,4 @@
 """Exercise the real package entry point, including failure and visual launch."""
-from pathlib import Path
 import json
 import subprocess
 import sys

@@ -35,3 +35,9 @@ def _require_engine(request):
 def tol(engine):
     """Millivolt tolerance; looser only for the backward-Euler test fallback."""
     return 12.0 if isinstance(engine, TestFallbackEngine) else 1.0
+
+
+@pytest.fixture(autouse=True)
+def _own_user_data(tmp_path_factory, monkeypatch):
+    """Tests never read or write the device library and shortcuts of the user."""
+    monkeypatch.setenv("PYVSM_USER_DATA", str(tmp_path_factory.mktemp("userdata")))

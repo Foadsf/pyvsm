@@ -122,6 +122,7 @@ class NetlistCompiler:
                 if gk in used:
                     lines.append(GATE_SUBCKTS[gk.value])
         driven_rails: set[str] = set()
+        subcircuits: dict[str, str] = {}        # by name, those that stand in the deck
         from .native_models import ne555_model, lm741_model, tlc555_model
         def timer_resolver(comp):
             resolver = tlc555_model if comp.params.get("model_variant", "TLC555ng") == "TLC555ng" else ne555_model
@@ -138,7 +139,7 @@ class NetlistCompiler:
             ref, kind = comp.ref, comp.kind
             # Validate here as well: callers can modify the plain-data params dictionary directly.
             from ..model.catalog import create_component
-            p = create_component(kind, ref, comp.grid_pos, comp.rotation_deg, comp.params).params
+            p = create_component(kind, ref, comp.grid_pos, comp.rotation_deg, comp.params, device=comp.device).params
             p = {key: value.replace("µ", "u") if isinstance(value, str) else value
                  for key, value in p.items()}
 
@@ -388,14 +389,20 @@ class NetlistCompiler:
                         f"*0.5*(1+tanh(20*(V({node(inp)},{gnd_n})-{vt:.6g})))*max(V({vs_n},{gnd_n})-1.2, 0)"
                     )
                     lines.append(f"R{ref}_ro{idx} {ref}_i{idx} {node(outp)} 2")
+            elif kind == K.SPICE_SUBCKT and comp.device:
+                from ..model.user_devices import netlist_lines
+                lines += netlist_lines(comp, p, node, subcircuits)
             elif kind == K.SPICE_SUBCKT:
                 from pathlib import Path
                 sub_name = str(p["subckt_name"]).strip()
                 lib_file = str(p.get("lib_file", "")).strip()
                 if lib_file and Path(lib_file).is_file():
-                    lines.append(Path(lib_file).read_text(encoding="utf-8"))
+                    text = Path(lib_file).read_text(encoding="utf-8")
                 else:
-                    lines.append(str(p["definition"]).replace("\\n", "\n"))
+                    text = str(p["definition"]).replace("\\n", "\n")
+                if text not in lines:           # a second part of the same subcircuit
+                    lines.append(text)
+                    subcircuits[sub_name.lower()] = text
                 lines.append(f"X{ref} {node('P1')} {node('P2')} {node('P3')} {node('P4')} {sub_name}")
             elif kind == K.AT89C51:
                 from ..mcu.mcs51_core import MCS51Core

@@ -173,9 +173,14 @@ class ComponentInstance:
     params: dict[str, Any] = field(default_factory=dict)
     mirror_x: bool = False
     mirror_y: bool = False
+    device: str = ""          # key of a drawn device (`user_devices.py`); its symbol and pins replace those of the kind
 
     @property
     def pins(self) -> tuple[Pin, ...]:
+        if self.device:
+            from .user_devices import pins_of
+
+            return pins_of(self.device)
         from .catalog import SPECS  # lazy: catalog imports this module
 
         return SPECS[self.kind].pins
@@ -204,6 +209,8 @@ class ComponentInstance:
             out["mirror_x"] = True
         if self.mirror_y:
             out["mirror_y"] = True
+        if self.device:
+            out["device"] = self.device
         return out
 
     @staticmethod
@@ -217,6 +224,7 @@ class ComponentInstance:
             params=upgrade_params(ComponentKind(d["kind"]), dict(d.get("params", {}))),
             mirror_x=bool(d.get("mirror_x", False)),
             mirror_y=bool(d.get("mirror_y", False)),
+            device=str(d.get("device", "")),
         )
 
 

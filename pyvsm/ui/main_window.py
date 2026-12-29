@@ -29,9 +29,9 @@ from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
 from .canvas_view import CircuitView
 from .counter_dock import CounterTimerDock
-from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog, KeyboardShortcutsDialog,
+from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog,
                       LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
-                      ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog, SheetInfoDialog,
+                      ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog,
                       SimulationLogDialog, TemperatureSweepDialog)
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
@@ -49,6 +49,7 @@ from .edit_tools import FindDialog, MessagesDialog, PropertyTool
 from .home import HomeDialog
 from .icons import tool_icon
 from .layout import LayoutMixin
+from .editing import DrawingMixin
 
 SLICE_DT = 1e-3        # simulated seconds per slice
 TICK_MS = 30           # wall-clock pause between slices while playing
@@ -82,7 +83,7 @@ def lcd_screen(text: bytes) -> tuple[str, str]:
     return lines[0][:16], lines[1][:16]
 
 
-class MainWindow(LayoutMixin, QMainWindow):
+class MainWindow(DrawingMixin, LayoutMixin, QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"PyVSM {__version__}")
@@ -222,6 +223,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(lambda ref: edit_component(self.circuit, ref, self))
         self.scene.placement_finished.connect(self.select_mode)
+        self.scene.drawing_edit_requested.connect(self.edit_drawing)
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -323,9 +325,10 @@ class MainWindow(LayoutMixin, QMainWindow):
         if pos is not None:
             self._cursor_pos = self.scene.snap(pos)
         x, y = getattr(self, "_cursor_pos", (0, 0))
+        ox, oy = self.origin
         hover = self.scene.hover_net_text((x, y))
         tail = f"  |  {hover}" if hover else ""
-        self.cursor_label.setText(f"X {x}  Y {y}  |  {self.view.transform().m11() * 100:.0f}%{tail}")
+        self.cursor_label.setText(f"X {x - ox}  Y {y - oy}{' from origin' if self.origin != (0, 0) else ''}  |  {self.view.transform().m11() * 100:.0f}%{tail}")
 
     def _script_namespace(self) -> dict:
         return {
@@ -465,23 +468,11 @@ class MainWindow(LayoutMixin, QMainWindow):
         menu.addAction("Remove", lambda: self.remove_sheet(index)).setEnabled(len(self._sheets) > 1)
         menu.exec(self.sheet_tabs.mapToGlobal(pos))
 
-    def show_shortcuts_dialog(self) -> None:
-        dlg = KeyboardShortcutsDialog(self.actions(), self)
-        if not self.suppress_dialogs:
-            dlg.exec()
-
     def add_text_note_dialog(self) -> None:
         text, ok = QInputDialog.getText(self, "Add Schematic Text Note", "Note text:")
         if ok and text.strip():
             pos = getattr(self, "_cursor_pos", (6, 2))
             self.circuit.add_note(text.strip(), pos)
-
-    def edit_sheet_info_dialog(self) -> None:
-        dlg = SheetInfoDialog(self.circuit.sheet_info, self)
-        if not self.suppress_dialogs and dlg.exec() == dlg.DialogCode.Accepted:
-            self.circuit.set_sheet_info(**dlg.values())
-            self.act_title_block.setChecked(True)
-            self.scene.set_show_title_block(True)
 
     def _on_selection_changed(self, refs: list[str]) -> None:
         self.selection_label.setText(f"{len(refs)} selected")
@@ -567,6 +558,10 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.sheet_tabs.setCurrentIndex(0)
         self.sheet_tabs.blockSignals(False)
         self.project_notes, self.project_path, self.project_name = notes, path, name
+        self.palette.forget_picks()
+        if any(sheet.get("sheet_info", {}).get("frame") for _title, sheet in self._sheets):
+            self.act_title_block.setChecked(True)
+            self.scene.show_title_block = True
         self._close_unused_instruments()
         self.circuit.load_dict(self._sheets[0][1])
         self.circuit.clear_history()
@@ -806,7 +801,7 @@ class MainWindow(LayoutMixin, QMainWindow):
 
     def _after_edit(self) -> None:
         if self.circuit.last_change == "structure":
-            self.palette.show_used(c.kind for c in self.circuit.components.values())
+            self.palette.show_used(self.used_entries())
             self._check_timer.start()
 
     # ------------------------------------------------------------ diagnostics
@@ -1012,7 +1007,8 @@ class MainWindow(LayoutMixin, QMainWindow):
     def open_pick_device_dialog(self) -> None:
         dlg = PickDeviceDialog(self)
         if not self.suppress_dialogs and dlg.exec() == dlg.DialogCode.Accepted and dlg.selected_kind is not None:
-            self._on_palette(dlg.selected_kind)
+            self.palette.pick(dlg.selected_kind, dlg.selected_device)
+            self._on_palette(dlg.selected_kind, {"@device": dlg.selected_device} if dlg.selected_device else None)
 
     def _locate_component(self, ref: str) -> None:
         """Select a part and move the view to it, also on another sheet."""

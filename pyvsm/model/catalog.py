@@ -458,13 +458,20 @@ def default_params(kind: K) -> dict[str, Any]:
 
 def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
                      params: dict[str, Any] | None = None,
-                     mirror_x: bool = False, mirror_y: bool = False) -> ComponentInstance:
+                     mirror_x: bool = False, mirror_y: bool = False, device: str = "") -> ComponentInstance:
+    params = dict(params or {})
+    device = params.pop("@device", "") or device         # how a placement says that the part is a drawn device
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", ref):
         raise ValueError("component reference must contain only letters, digits and underscores")
     if rotation_deg % 90:
         raise ValueError("rotation must be a multiple of 90 degrees")
     merged = default_params(kind)
-    merged.update(params or {})
+    if device:
+        from . import user_devices
+        if user_devices.kind_of(user_devices.definition(device)) != kind:
+            raise ValueError(f"{ref}: the device does not fit a {kind.value}")
+        merged.update(user_devices.default_params(device))
+    merged.update(params)
     specs = {spec.name: spec for spec in SPECS[kind].params}
     if merged.keys() - specs.keys():
         raise ValueError(f"unknown parameters for {ref}: {sorted(merged.keys() - specs.keys())}")
@@ -477,7 +484,7 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
         if merged["waveform"] == "PULSE":
             if sum(parse_spice_value(merged[key]) for key in ("rise", "width", "fall")) > parse_spice_value(merged["period"]):
                 raise ValueError("PULSE rise + width + fall must be <= period")
-    return ComponentInstance(ref, kind, grid_pos, rotation_deg, merged, bool(mirror_x), bool(mirror_y))
+    return ComponentInstance(ref, kind, grid_pos, rotation_deg, merged, bool(mirror_x), bool(mirror_y), device)
 
 
 def validate_param(spec: ParamSpec, text: Any) -> Any:

@@ -1,7 +1,6 @@
 """Actual native firmware execution; opt in with RUN_MCU_INTEGRATION=1."""
 import os
 from pathlib import Path
-import subprocess
 import time
 
 import pytest
