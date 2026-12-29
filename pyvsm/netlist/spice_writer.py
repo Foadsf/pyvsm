@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from ..model import (DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
+from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
 from .extractor import ExtractedNetlist, extract_netlist
 
@@ -39,8 +39,7 @@ _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.P
                    K.TRANSFORMER: "L", K.REGULATOR_7805: "B", K.LED_BARGRAPH: "D", K.LCD_16X2: "R",
                    K.TMP36: "B", K.LDR: "R", K.SERVO_MOTOR: "R", K.STEPPER_MOTOR: "R",
                    K.KEYPAD_4X4: "R", K.DIP_SWITCH_4: "R", K.H_BRIDGE_L293D: "B",
-                   K.SPICE_SUBCKT: "X", K.AT89C51: "V", K.PYBOARD: "V",
-                   K.STM32F407: "V", K.MSP430G2553: "V", K.CAN_TRANSCEIVER: "R",
+                   K.SPICE_SUBCKT: "X", **dict.fromkeys(BUILT_IN_MCUS, "V"), K.CAN_TRANSCEIVER: "R",
                    K.CD4518: "X", K.SN7448: "X", K.SEVEN_SEG: "D", K.PNP: "Q", K.NMOS: "M",
                    K.PMOS: "M", K.I_SOURCE: "I", K.NET_LABEL: "N", K.POWER_RAIL: "V", K.AND2: "X",
                    K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X"}
@@ -452,6 +451,9 @@ class NetlistCompiler:
                     lines.append(f"R{ref}_P1_{i} {node(f'P1_{i}')} {ref}_P1_{i}_d 100")
                 for pin in (*(f"P2_{i}" for i in range(6)), "TXD", "RXD"):
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 10Meg")
+            elif kind in (K.ATMEGA1284P, K.ATMEGA2560):     # after a reset every pin is an input
+                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
+                lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]
             elif kind in DEVICE_KINDS:                      # as after power-on; only a live simulation runs the model
                 from ..live.devices import make_device
                 bare = replace(comp, params={**p, "image": ""}) if "image" in p else comp   # the contents do not matter here

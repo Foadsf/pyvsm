@@ -1,4 +1,4 @@
-"""Timer/Counter 0, 1 and 2 of the ATmega328P, computed from event to event instead of tick by tick.
+"""The timers of the megaAVR chips, computed from event to event instead of tick by tick.
 
 A timer is a position within its period. Counting up only (normal, CTC, fast PWM) a period has
 TOP + 1 positions; in the phase correct modes it has 2 TOP. `marks` are the positions where
@@ -9,8 +9,9 @@ All of them lie one timer clock after the counter value they belong to (datashee
 from __future__ import annotations
 
 NEVER = 1 << 62
-_PRESCALE = ((0, 1, 8, 64, 256, 1024, 0, 0), (0, 1, 8, 64, 256, 1024, 0, 0), (0, 1, 8, 32, 64, 128, 256, 1024))
-TOV, OCFA, OCFB, ICF = 1, 2, 4, 0x20
+_PRESCALE, _PRESCALE2 = (0, 1, 8, 64, 256, 1024, 0, 0), (0, 1, 8, 32, 64, 128, 256, 1024)      # of timer 2
+TOV, ICF = 1, 0x20
+OCF = (2, 4, 8)
 # mode: (slopes, top, when a new compare value takes effect); a top of "A" is OCRnA, "I" is ICR1
 _MODES8 = {0: (1, 0xFF, ""), 1: (2, 0xFF, "top"), 2: (1, "A", ""), 3: (1, 0xFF, "end"), 5: (2, "A", "top"), 7: (1, "A", "end")}
 _MODES16 = {0: (1, 0xFFFF, ""), 1: (2, 0xFF, "top"), 2: (2, 0x1FF, "top"), 3: (2, 0x3FF, "top"), 4: (1, "A", ""),
@@ -19,9 +20,10 @@ _MODES16 = {0: (1, 0xFFFF, ""), 1: (2, 0xFF, "top"), 2: (2, 0x1FF, "top"), 3: (2
 
 
 class Timer:
-    def __init__(self, core, number: int, control: int, compare: int, mask: int, flags: int, pins: tuple[int, int]) -> None:
+    def __init__(self, core, number: int, control: int, compare: int, mask: int, flags: int, pins: tuple[int, ...]) -> None:
         self.core, self.number = core, number
-        self.wide = number == 1
+        self.wide = compare - control == 8         # 16 bits
+        self.channels = range(len(pins))
         self.max = 0xFFFF if self.wide else 0xFF
         self.control, self.compare, self.mask, self.flags, self.pins = control, compare, mask, flags, pins
         self.reset()
@@ -31,8 +33,8 @@ class Timer:
         self.divider = 0
         self.ticks = 0                          # prescaled clocks since `origin` that are accounted for
         self.position, self.period = 0, self.max + 1
-        self.ocr, self.level = [0, 0], [0, 0]   # compare values in effect; states of the waveform generators
-        self.active = [False, False]            # output pins under control of the timer
+        self.ocr, self.level = [0] * len(self.pins), [0] * len(self.pins)   # compare values in effect; states of the waveform generators
+        self.active = [False] * len(self.pins)       # output pins under control of the timer
         self.core.state[3 + self.number] = 0
         self.watch = 0                          # flags the program polls or that trigger the ADC
         self.blocked = False                    # a write to the counter blocks the next compare match
@@ -45,7 +47,7 @@ class Timer:
     # ------------------------------------------------------------ registers
     def _compare_registers(self) -> list[int]:
         m, at = self.core.mem, self.compare
-        return [m[at] | m[at + 1] << 8, m[at + 2] | m[at + 3] << 8] if self.wide else [m[at], m[at + 1]]
+        return [m[at + 2 * k] | m[at + 2 * k + 1] << 8 for k in self.channels] if self.wide else [m[at], m[at + 1]]
 
     @property
     def counter(self) -> int:
@@ -76,7 +78,7 @@ class Timer:
         self.icr_top = top == "I"
         self.top_is_a = top == "A"
         if self.icr_top:
-            top = m[0x86] | m[0x87] << 8
+            top = m[a + 6] | m[a + 7] << 8
         elif self.top_is_a:
             top = self.ocr[0]
         self.over = self.slopes == 1 and counter > top      # it has to run to its maximum first
@@ -87,9 +89,9 @@ class Timer:
             counter = min(counter, top)
             self.period = 2 * top
             self.position = (2 * top - counter if down else counter) % self.period
-        com = m[a] >> 6 & 3, m[a] >> 4 & 3
+        com = tuple(m[a] >> 6 - 2 * k & 3 for k in self.channels)
         pwm = bool(self.update)
-        for channel in (0, 1):
+        for channel in self.channels:
             toggles = channel == 0 and (self.top_is_a or self.wide and self.icr_top)
             now = bool(com[channel]) and (not pwm or com[channel] > 1 or toggles)
             if now != self.active[channel]:
@@ -109,7 +111,7 @@ class Timer:
                 entry[1].append(action)
 
         top, period = self.top, self.period
-        for channel, flag in ((0, OCFA), (1, OCFB)):
+        for channel, flag in zip(self.channels, OCF):
             ocr, com = self.ocr[channel], self.com[channel] if self.active[channel] else 0
             if self.over and self.slopes == 1 and ocr > self.max:
                 continue
@@ -151,25 +153,26 @@ class Timer:
         """Offer the duty cycles of the outputs to the core, which may use them instead of the edges."""
         limit = self.core.average_above
         fast = limit is not None and self.pwm and self.divider and self.core.clock_hz / (self.divider * self.period) > limit
-        for channel in (0, 1):
+        for channel in self.channels:
             duty = None
             if fast and self.active[channel] and self.com[channel] > 1:
                 ocr = min(self.ocr[channel], self.top)
                 duty = (ocr + 1) / (self.top + 1) if self.slopes == 1 else ocr / self.top
                 duty = duty if self.com[channel] == 2 else 1 - duty
-            self.core.average(self.pins[channel], duty)
+            if len(self.core._timer_of_pin.get(self.pins[channel], ())) < 2:
+                self.core.average(self.pins[channel], duty)
 
     def select_clock(self) -> None:
         select = self.core.mem[self.control + 1] & 7
-        self.divider = _PRESCALE[self.number][select]
+        self.divider = (_PRESCALE2 if self.number == 2 else _PRESCALE)[select]
         if self.divider:
             self.ticks = (self.core.now - self.origin) // self.divider
         self._average()
         self.schedule()
 
     def external_edge(self, rising: bool) -> None:
-        """An edge on T0 or T1 counts when it is selected as the clock."""
-        if self.number < 2 and self.core.mem[self.control + 1] & 7 == (7 if rising else 6):
+        """An edge on the clock pin counts when it is selected as the clock."""
+        if self.number != 2 and self.core.mem[self.control + 1] & 7 == (7 if rising else 6):
             self._count(1, lambda tick: self.core.now)
             self.schedule()
             self.core.state[1] = 1
@@ -222,8 +225,8 @@ class Timer:
             walked += 1
             position = p if p < self.period else 0
             if self.blocked:
-                if step == 1 and flag & 6:
-                    flag, actions = flag & ~6, ()
+                if step == 1 and flag & 14:
+                    flag, actions = flag & ~14, ()
                 self.blocked = False
             if flag:
                 mem[flag_register] |= flag
@@ -245,13 +248,13 @@ class Timer:
         before = level[:]
         for channel, new in actions:
             level[channel] = level[channel] ^ 1 if new == "toggle" else new
-        for channel in (0, 1):
+        for channel in self.channels:
             if level[channel] != before[channel]:
                 self.core.waveform(self.pins[channel], level[channel], cycle)
 
     def _bulk(self, position: int, done: int, periods: int, when) -> None:
         """Whole periods of a PWM with constant registers."""
-        for channel in (0, 1):
+        for channel in self.channels:
             plan, level = [], self.level[channel]
             order = [m for m in self.marks if m[0] > position] + [(p + self.period, f, a) for p, f, a in self.marks if p <= position]
             before = level
