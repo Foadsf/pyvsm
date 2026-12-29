@@ -105,7 +105,7 @@ class LayoutMixin:
         self.act_op_labels = act("Show Operating Point Labels", scene.set_show_op_annotations, None, True)
         self.act_flow_arrows = act("Show Current Flow Arrows", scene.set_show_current_arrows, None, True)
         self.act_flow_arrows.setChecked(True)
-        self.act_title_block = act("Show Title Block & Sheet Frame", scene.set_show_title_block, None, True)
+        self.act_title_block = act("Show Title Block and Sheet Frame", scene.set_show_title_block, None, True)
         self.act_theme = act("Light / Dark", self.toggle_theme, "Ctrl+T", icon="theme")
         # Run
         self.act_play = act("Run", self.play, "F12", icon="run", tip="Run the simulation")
@@ -288,7 +288,7 @@ class LayoutMixin:
         for title, loaders in self.samples().items():
             part = menu.addMenu(title)
             for name, load in loaders.items():
-                part.addAction(name).triggered.connect(lambda _=False, run=load: run())
+                part.addAction(name.replace("&", "&&")).triggered.connect(lambda _=False, run=load: run())
         return menu
 
     def samples(self) -> dict[str, dict]:
