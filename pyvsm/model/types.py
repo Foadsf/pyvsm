@@ -71,6 +71,8 @@ class ComponentKind(str, Enum):
     PYBOARD = "PYBOARD"
     STM32F407 = "STM32F407"
     MSP430G2553 = "MSP430G2553"
+    ATMEGA1284P = "ATMEGA1284P"
+    ATMEGA2560 = "ATMEGA2560"
     OLED_128X64 = "OLED_128X64"
     CAN_TRANSCEIVER = "CAN_TRANSCEIVER"
     AND2 = "AND2"
@@ -138,6 +140,9 @@ LOGIC_ANALYSER_CHANNELS = tuple(f"D{i}" for i in range(8))
 
 MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
                        ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
+# Controllers that only the live simulation runs; to a SPICE deck they are pins after a reset.
+BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
+                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560))
 
 
 def rotate_point(p: Point, rotation_deg: int) -> Point:

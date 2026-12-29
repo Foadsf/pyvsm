@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point
+from ..model import BUILT_IN_MCUS, DEVICE_KINDS, CircuitGraph, ComponentKind, Point
 
 GROUND = "0"
 
@@ -182,9 +182,7 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
                     ComponentKind.I2C_DEBUGGER, ComponentKind.SPI_DEBUGGER,
                     ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2,
                     ComponentKind.KEYPAD_4X4, ComponentKind.DIP_SWITCH_4,
-                    ComponentKind.SPICE_SUBCKT, ComponentKind.AT89C51, ComponentKind.PYBOARD,
-                    ComponentKind.STM32F407, ComponentKind.MSP430G2553,
-                    ComponentKind.CAN_TRANSCEIVER):
+                    ComponentKind.SPICE_SUBCKT, ComponentKind.CAN_TRANSCEIVER) or kind in BUILT_IN_MCUS:
             continue
         # A peripheral part needs its supply; other pins may stay open.
         if kind in DEVICE_KINDS and pin not in ("VCC", "GND"):
