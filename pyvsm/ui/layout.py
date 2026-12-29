@@ -127,6 +127,10 @@ class LayoutMixin:
         self.act_temp_sweep = act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
         self.act_current_probe = act("Add current probe...", self.add_current_probe_dialog)
         self.act_differential_probe = act("Add differential voltage probe...", self.add_differential_probe_dialog)
+        self.act_save_reference = act("Save Results as Reference", lambda: self.run_reference(True),
+                                      tip="Store the results in the project, to compare later versions with them")
+        self.act_check_reference = act("Check Against Reference", lambda: self.run_reference(False), "Ctrl+R",
+                                       tip="Simulate again and report every result that has changed")
         self.act_pic_firmware = act("PIC12F629 circuit transient...", self.open_pic_firmware)
         self.act_mcu_backends = act("AVR / PIC18 firmware debugger...", self.open_mcu_backends)
         self.act_shortcuts = act("Keyboard Shortcuts...", self.show_shortcuts_dialog, "F1")
@@ -266,7 +270,8 @@ class LayoutMixin:
              self.act_export_erc, None, self.act_bom)
         fill(mb.addMenu("&Graph"), self.act_dc_op, self.act_tf, None, self.act_ac_sweep, self.act_dc_sweep,
              self.act_noise, None, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep, None,
-             self.act_current_probe, self.act_differential_probe)
+             self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
+             self.act_check_reference)
         fill(mb.addMenu("De&bug"), self.act_play, self.act_step, self.act_pause, self.act_stop, None, self.act_capture,
              None, self.debugger.toggleViewAction(), self.act_pic_firmware, self.act_mcu_backends, None, self.act_sim_log)
         fill(mb.addMenu("&Library"), self.act_pick_device, self.act_lib_manager, self.act_plugin_manager)

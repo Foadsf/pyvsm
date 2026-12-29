@@ -379,3 +379,30 @@ def test_grid_styles(win, app):
             win.view.scale(scale, scale)
             assert not win.view.grab().isNull()
     assert canvas_scene.GRID == GRID
+
+
+def test_reference_results_from_the_window(win, app, tmp_path):
+    def wait():
+        deadline = time.monotonic() + 60
+        while win._reference_run.isRunning() or win.last_reference is None:
+            app.processEvents()
+            time.sleep(0.005)
+            assert time.monotonic() < deadline
+        title, win.last_reference = win.last_reference[0], None
+        return title
+
+    win.load_demo("Voltage Divider")
+    win.act_save_reference.trigger()
+    assert win._reference_run is None                       # nothing to store it in yet
+    win.save_project(tmp_path / "divider.json")
+    win.act_save_reference.trigger()
+    assert wait() == "Reference saved"
+    win.act_check_reference.trigger()
+    assert wait() == "Same as the reference"
+    win.circuit.set_param("R1", "value", "1.1k")
+    win.act_check_reference.trigger()                       # the unsaved change is what is checked
+    assert wait() == "Different from the reference"
+    win.undo()
+    win.save_project(tmp_path / "copy.json")                # Save As takes the reference along
+    win.act_check_reference.trigger()
+    assert wait() == "Same as the reference"

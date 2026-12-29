@@ -39,6 +39,7 @@ from .live_run import LiveRun
 from .logic_analyser import LogicAnalyserDock
 from .oscilloscope import CHANNELS as SCOPE_CHANNELS, OscilloscopeDock
 from .protocol_dock import ProtocolDebuggerDock
+from .reference_run import ReferenceRun
 from .script_dock import ScriptingConsoleDock
 from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
@@ -230,6 +231,8 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.messages_button.setAutoRaise(True)
         self.messages_button.clicked.connect(lambda: self.show_erc())
         self._diagnostics: list = []
+        self._reference_run: ReferenceRun | None = None
+        self.last_reference: tuple[str, str] | None = None
         self._check_timer = QTimer(self)        # the circuit is checked once the user pauses, not at every edit
         self._check_timer.setSingleShot(True)
         self._check_timer.setInterval(500)
@@ -536,6 +539,8 @@ class MainWindow(LayoutMixin, QMainWindow):
             return
         if self._confirm_discard():
             self.stop()
+            if self._reference_run is not None:
+                self._reference_run.wait()
             event.accept()
         else:
             event.ignore()
@@ -679,7 +684,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         sheets = self._project_sheets()
         root = CircuitGraph()
         root.load_dict(sheets[0][1])
-        save_project(root, path)
+        save_project(root, path, keep_from=self.project_path)       # reference results stay in the project
         if len(sheets) > 1 or self.project_notes:
             data = json.loads(path.read_text(encoding="utf-8"))
             if len(sheets) > 1:
@@ -842,6 +847,28 @@ class MainWindow(LayoutMixin, QMainWindow):
         dlg = FindDialog(self.circuit, self)
         if not self.suppress_dialogs and dlg.exec() == FindDialog.Accepted and dlg.chosen:
             self._locate_component(dlg.chosen)
+
+    def run_reference(self, save: bool) -> None:
+        """Store the results of the circuit in its project, or compare the present circuit with them."""
+        if self._reference_run is not None and self._reference_run.isRunning():
+            self._set_hint("The reference results are still being calculated.")
+            return
+        if self.project_path is None or (save and self.is_dirty):
+            self._set_hint("Save the project first; its reference results are stored in the same file.")
+            return
+        if not self._ensure_engine() or not self._scripts_allowed():
+            return
+        self.stop()
+        self._set_hint("Simulating for the reference results...")
+        self._reference_run = ReferenceRun(self.project_path, self.project_circuit(), save, self)
+        self._reference_run.done.connect(self._show_reference)
+        self._reference_run.start()
+
+    def _show_reference(self, title: str, text: str) -> None:
+        self._set_hint(f"{title}. {text.splitlines()[0] if text else ''}")
+        self.last_reference = (title, text)
+        if not self.suppress_dialogs:
+            QMessageBox.information(self, title, text)
 
     def show_property_tool(self) -> None:
         dlg = PropertyTool(self)
