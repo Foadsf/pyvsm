@@ -131,3 +131,8 @@ def test_build_stops_when_a_file_needs_a_newer_macos(tmp_path):
     assert mod.check_macos_needed(tmp_path, "x64") == (14, 0)
     with pytest.raises(SystemExit, match=r"both\.so needs macOS 26\.0"):
         mod.check_macos_needed(tmp_path, "arm64")
+
+    packages = tmp_path / "lib" / "site-packages"          # chosen by the macOS their publisher names
+    packages.mkdir(parents=True)
+    (tmp_path / "both.so").rename(packages / "both.so")
+    assert mod.check_macos_needed(tmp_path, "arm64") == (14, 0)

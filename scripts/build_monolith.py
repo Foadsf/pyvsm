@@ -42,7 +42,7 @@ _LINUX_CORE_SO_PREFIXES = (
 )
 
 
-MACOS_OLDEST = (14, 0)          # Qt and numpy need this one too
+MACOS_OLDEST = (14, 0)          # the oldest that Qt and numpy are published for
 
 
 def host_target() -> tuple[str, str, str]:
@@ -335,13 +335,18 @@ def macos_needed(path: Path, arch: str) -> tuple[int, int]:
 
 
 def check_macos_needed(portable_dir: Path, arch: str) -> tuple[int, int]:
-    """Stop the build when a packed file needs a newer macOS than the README promises."""
-    needed = {p: macos_needed(p, arch) for p in portable_dir.rglob("*") if p.is_file() and not p.is_symlink()}
+    """Stop the build when Python or ngspice was built for a newer macOS.
+
+    The Python packages are left out: Qt marks its files macOS 26 although it publishes them for 14, and they load on 15.
+    For those, uv picks by the macOS their publisher names.
+    """
+    needed = {p: macos_needed(p, arch) for p in portable_dir.rglob("*")
+              if p.is_file() and not p.is_symlink() and "site-packages" not in p.parts}
     too_new = [f"{p.relative_to(portable_dir)} needs macOS {v[0]}.{v[1]}" for p, v in needed.items() if v > MACOS_OLDEST]
     if too_new:
         raise SystemExit(f"Must run on macOS {MACOS_OLDEST[0]}, but: " + "; ".join(too_new[:10]))
     oldest = max(needed.values(), default=(0, 0))
-    print(f"Runs on macOS {oldest[0]}.{oldest[1]} and later")
+    print(f"Python and ngspice are built for macOS {oldest[0]}.{oldest[1]} and later")
     return oldest
 
 
@@ -436,8 +441,12 @@ def stage_portable_runtime(
 
     print("Installing PySide6-Essentials, numpy, pyqtgraph, pygdbmi, and pyvsm...")
     deps = ["PySide6-Essentials>=6.6", "numpy", "pyqtgraph", "pygdbmi"]
+    wheels_for = []
+    if platform.system() == "Darwin":            # not whatever macOS the build machine has
+        env["MACOSX_DEPLOYMENT_TARGET"] = f"{MACOS_OLDEST[0]}.{MACOS_OLDEST[1]}"
+        wheels_for = ["--python-platform", f"{'aarch64' if host_target()[1] == 'arm64' else 'x86_64'}-apple-darwin"]
     subprocess.check_call(
-        [uv, "pip", "install", "--python", str(bundled_py), "--break-system-packages", "--no-cache", *deps],
+        [uv, "pip", "install", "--python", str(bundled_py), "--break-system-packages", "--no-cache", *wheels_for, *deps],
         env=env,
     )
     subprocess.check_call(
