@@ -80,6 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
     parser.add_argument("--inspect-pdsprj", metavar="FILE", help="inspect a .pdsprj project container and emit a JSON report")
     parser.add_argument("--convert-pdsprj", metavar="FILE", help="convert a .pdsprj project into a PyVSM JSON schematic")
+    parser.add_argument("--mcp", action="store_true", help="serve the Model Context Protocol on standard input and output")
+    parser.add_argument("--workspace", default=".", help="folder that the MCP server may read and write (default: current folder)")
+    parser.add_argument("--allow-scripts", action="store_true",
+                        help="let the MCP server run circuits that carry program code (Python script parts, SPICE commands)")
     parser.add_argument("--save-reference", action="store_true", help="record reference results in the project")
     parser.add_argument("--check-reference", action="store_true", help="compare with the reference results; exit code 1 on deviation")
     parser.add_argument("--analysis", choices=("tran", "live", "op", "ac", "dc"), help="analysis to record (default: by circuit)")
@@ -91,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--register", action="append", metavar="REF.NAME", help="controller register to record (live); repeatable")
     parser.add_argument("--json", action="store_true", help="print the reference report as JSON")
     args = parser.parse_args(argv)
+    if args.mcp:
+        from .mcp import serve
+        return serve(args.workspace, allow_scripts=args.allow_scripts)
     if args.save_reference or args.check_reference:
         if not args.project:
             parser.error("--save-reference and --check-reference require a project JSON")
