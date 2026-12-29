@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable
 
 from . import logic_parts
+from .part_numbers import RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
@@ -419,6 +420,68 @@ SPECS[K.LOGIC_IC] = ComponentSpec(
     (ParamSpec("device", "74HC00", "choice", "Part", tuple(sorted(logic_parts.DEVICES))),
      ParamSpec("vcc", "5", "number", "Supply voltage (V); the supply pins are hidden", positive=True)),
     "Digital Logic", _logic_pins)
+
+
+def _part(kind: K, label: str = "Part") -> ParamSpec:
+    every = choices(kind.value)
+    return ParamSpec("part", TABLES[kind.value][1] or every[0], "choice", label, every)
+
+
+def _named(*names: str, rows: tuple = ()) -> tuple[Pin, ...]:
+    """Pins given as "name x y"."""
+    return tuple(Pin(name, (int(x), int(y))) for name, x, y in (text.split() for text in names))
+
+
+def _relay_pins(params: dict) -> tuple[Pin, ...]:
+    contacts = RELAYS[params.get("part", "SRD-05VDC")]["contacts"]
+    pins = ["COIL+ -4 -2", "COIL- -4 2"]
+    if contacts == "DPDT":
+        pins += ["NO1 4 -4", "COM1 4 -3", "NC1 4 -2", "NO2 4 2", "COM2 4 3", "NC2 4 4"]
+    else:
+        pins += ["COM 4 0", *([] if contacts == "SPST-NC" else ["NO 4 -2"]), *([] if contacts == "SPST-NO" else ["NC 4 2"])]
+    return _named(*pins)
+
+
+_OPAMP_PINS = _named("IN+ -2 -1", "IN- -2 1", "OUT 2 0", "V+ 0 -2", "V- 0 2")
+_TWO = _two("A", "B")
+# kind: (reference letter, title, pins, further parameters, category)
+_LIBRARY = {
+    K.NJFET: ("J", "N-channel JFET", _named("D 2 -2", "G -2 0", "S 2 2"), (), "Semiconductors"),
+    K.PJFET: ("J", "P-channel JFET", _named("D 2 2", "G -2 0", "S 2 -2"), (), "Semiconductors"),
+    K.IGBT: ("Q", "IGBT", _named("C 2 -2", "G -2 0", "E 2 2"), (), "Semiconductors"),
+    K.SCR: ("Q", "Thyristor (SCR)", _named("A -2 0", "K 2 0", "G 2 2"), (), "Semiconductors"),
+    K.TRIAC: ("Q", "Triac", _named("MT2 -2 0", "MT1 2 0", "G 2 2"), (), "Semiconductors"),
+    K.DIAC: ("D", "Diac", _TWO, (), "Semiconductors"),
+    K.BRIDGE: ("BR", "Bridge rectifier", _named("AC1 0 -3", "AC2 0 3", "+ 3 0", "- -3 0"), (), "Semiconductors"),
+    K.REGULATOR: ("U", "Voltage regulator (78xx, 79xx, LM317, LDO)", _named("IN -4 0", "COM 0 3", "OUT 4 0"), (), "Analog ICs"),
+    K.SHUNT_REF: ("U", "Shunt regulator (TL431)", _named("K 0 -2", "REF -2 0", "A 0 2"), (), "Analog ICs"),
+    K.COMPARATOR: ("U", "Comparator", _OPAMP_PINS, (), "Analog ICs"),
+    K.INAMP: ("U", "Instrumentation amplifier", _named("IN- -4 -3", "RG1 -4 -1", "RG2 -4 1", "IN+ -4 3", "OUT 4 0", "REF 2 3",
+                                                       "V+ 0 -3", "V- 0 3"), (), "Analog ICs"),
+    K.MULTIPLIER: ("U", "Analog multiplier", _named("X1 -4 -4", "X2 -4 -2", "Y1 -4 0", "Y2 -4 2", "Z -4 4", "W 4 0",
+                                                    "V+ 0 -6", "V- 0 6"), (), "Analog ICs"),
+    K.TIMER555: ("U", "555 timer (built-in model)", _named("GND 0 4", "TRIG -4 -2", "OUT 4 0", "RESET -2 -4", "CTRL 4 2",
+                                                           "THR -4 0", "DIS -4 2", "VCC 0 -4"), (), "Analog ICs"),
+    K.RELAY: ("RL", "Relay", _relay_pins({}), (), "Electromechanical"),
+    K.LAMP: ("LA", "Filament lamp", _TWO, (), "Active Indicators"),
+    K.FUSE: ("F", "Fuse", _TWO, (), "Passives"),
+    K.VARISTOR: ("RV", "Varistor", _TWO, (), "Passives"),
+    K.NTC: ("RT", "NTC thermistor", _TWO, (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
+    K.PTC: ("RT", "PTC thermistor / Pt100", _TWO, (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
+    K.CRYSTAL: ("Y", "Quartz crystal", _TWO, (), "Passives"),
+    K.TLINE: ("TL", "Transmission line (lossless)", _named("A+ -3 -1", "A- -3 1", "B+ 3 -1", "B- 3 1"),
+              (ParamSpec("z0", "50", "number", "Impedance (ohm)", positive=True),
+               ParamSpec("delay", "10n", "number", "Delay (s)", positive=True)), "Passives"),
+    K.SEVEN_SEG_CA: ("DS", "7-segment display, common anode", SPECS[K.SEVEN_SEG].pins, (), "Active Indicators"),
+}
+for _kind, (_prefix, _title, _pins, _more, _category) in _LIBRARY.items():
+    _params = ((_part(_kind),) if _kind.value in TABLES else ()) + _more
+    SPECS[_kind] = ComponentSpec(_kind, _prefix, _title, _pins, _params, _category, _relay_pins if _kind == K.RELAY else None)
+# Kinds that had one fixed model now offer part numbers; the first choice is that model.
+for _name in TABLES:
+    _kind = K(_name)
+    if _kind not in _LIBRARY:
+        SPECS[_kind] = replace(SPECS[_kind], params=(_part(_kind, "Colour" if _kind == K.LED else "Part"), *SPECS[_kind].params))
 
 
 def pins_of(kind: K, params: dict[str, Any] | None = None) -> tuple[Pin, ...]:
