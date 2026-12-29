@@ -4,7 +4,7 @@ The **VSM Debugger** shows the C source of the firmware next to the running circ
 
 ![A breakpoint in the STM32 example](ui/source_debugging.png)
 
-Try it: **Demos > STM32 Source Debugging (RC oscillator)**, or the MSP430 version of the same circuit. The firmware charges a capacitor through a resistor, measures it and turns at 1 V and 2 V.
+Try it: **Samples > STM32 Source Debugging (RC oscillator)**, or the MSP430 version of the same circuit. The firmware charges a capacitor through a resistor, measures it and turns at 1 V and 2 V.
 
 ## Use
 

@@ -32,7 +32,7 @@ pyvsm project.json --gdb U1:3333
 
 Ctrl-C in this terminal, or `monitor shutdown` in the debugger, ends the simulation. After `detach`, `kill` or a lost connection the breakpoints are removed and the circuit runs on.
 
-To get a project with firmware and source, open **Demos > STM32 Source Debugging (RC oscillator)** in the window and save it, or:
+To get a project with firmware and source, open **Samples > STM32 Source Debugging (RC oscillator)** in the window and save it, or:
 
 ```
 python -c "from pyvsm.model.demos import stm32_source_debugging as demo; from pyvsm.model.io import save_project; save_project(demo(), 'oscillator.json')"

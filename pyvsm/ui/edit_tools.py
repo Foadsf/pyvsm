@@ -1,4 +1,4 @@
-"""Finding parts, and changing one property of many parts at once."""
+"""Finding parts, changing one property of many parts at once, and the messages of the circuit check."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QDialogButtonBox,
                                QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
 from ..model import SPECS, CircuitGraph, parse_spice_value, validate_param
+from .icons import tool_icon
 
 REFERENCE, KIND = "Reference", "Device"
 CONDITIONS = ("contains", "equals", "begins with", "is greater than", "is less than")
@@ -98,6 +99,39 @@ class FindDialog(QDialog):
         if item is not None and not item.isHidden():
             self.chosen = item.data(Qt.UserRole)
             self.accept()
+
+
+class MessagesDialog(QDialog):
+    """The findings of the circuit check. A click on one shows its part; the list stays open beside the sheet."""
+
+    def __init__(self, window, diagnostics) -> None:
+        super().__init__(window)
+        self.setWindowTitle("Circuit Check")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.resize(520, 300)
+        self.window_ = window
+        self.list = QListWidget()
+        self.list.setWordWrap(True)
+        for d in sorted(diagnostics, key=lambda d: d.severity.lower() != "error"):
+            error = d.severity.lower() == "error"
+            item = QListWidgetItem(tool_icon("message_error" if error else "message_warning"), d.message)
+            item.setData(Qt.UserRole, d.involved_refs[0] if d.involved_refs else None)
+            if d.involved_refs:
+                item.setToolTip(f"Show {d.involved_refs[0]}")
+            self.list.addItem(item)
+        self.list.itemClicked.connect(self._show)
+        self.list.itemActivated.connect(self._show)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.close)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Errors prevent a simulation, the other messages do not. Click one to see its part."))
+        lay.addWidget(self.list)
+        lay.addWidget(buttons)
+
+    def _show(self, item) -> None:
+        ref = item.data(Qt.UserRole)
+        if ref:
+            self.window_._locate_component(ref)
 
 
 class PropertyTool(QDialog):

@@ -1,6 +1,6 @@
 # Peripheral parts
 
-42 sensors, converters, memories, clocks, displays and communication parts answer the firmware of a controller in the circuit. They are in **Pick Devices** (`Ctrl+P`) and in the DEVICES list; type `sensors` or `BME280` to find them. Three demos show them with firmware and its C source (`pyvsm/examples/peripherals`): **Demos > ATmega328P Weather Station**, **Signal Generator** and **LCD Thermometer**.
+42 sensors, converters, memories, clocks, displays and communication parts answer the firmware of a controller in the circuit. They are in **Pick Devices** (`Ctrl+P`) and in the DEVICES list; type `sensors` or `BME280` to find them. Three samples show them with firmware and its C source (`pyvsm/examples/peripherals`): **Samples > ATmega328P Weather Station**, **Signal Generator** and **LCD Thermometer**.
 
 ## Use
 

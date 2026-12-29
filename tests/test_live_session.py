@@ -348,3 +348,22 @@ def test_a_breakpoint_on_a_pin_without_a_wire(tmp_path):
         s.set_breakpoints([], [("U1.PD7", "rising", 5, "")])
         s.advance(0.001)
         assert s.halt["reason"] == "net" and s.time - CPU_START == pytest.approx(54 / 16e6, abs=1e-7)
+
+
+def test_too_little_memory_is_said_in_plain_words():
+    circuit = CircuitGraph()
+    circuit.add_component(K.V_SOURCE, (0, 0), ref="V1")
+    circuit.add_component(K.GND, (0, 2))
+    with LiveSession(circuit) as s:
+        class Refuses:
+            def ngSpice_Command(self, _text):
+                LibNgspiceEngine._log.append("stderr Error: memory required (3718232 Bytes)")
+                LibNgspiceEngine._log.append("stderr is more than memory available (2883584 Bytes)!")
+                return 1
+
+        real, s._lib = s._lib, Refuses()
+        try:
+            with pytest.raises(LiveError, match="too little free memory"):
+                s._command("run", runs=True)
+        finally:
+            s._lib, s._running = real, True

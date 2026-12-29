@@ -44,7 +44,7 @@ from .script_dock import ScriptingConsoleDock
 from .siggen_dock import SignalGeneratorDock
 from .terminal_dock import VirtualTerminalDock
 from .palette_dock import PaletteDock, edit_component
-from .edit_tools import FindDialog, PropertyTool
+from .edit_tools import FindDialog, MessagesDialog, PropertyTool
 from .home import HomeDialog
 from .icons import tool_icon
 from .layout import LayoutMixin
@@ -96,6 +96,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         self.coordinator = SimulationCoordinator(self.engine) if self.engine else None
         self.project_path: Path | None = None
         self.sim_state = "stopped"          # stopped | running | paused
+        self._messages_dialog: MessagesDialog | None = None
         self.suppress_dialogs = False       # tests set this to avoid modal boxes
         self._capture_worker = None
         self.live = LiveRun(self)
@@ -845,7 +846,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         return circuit
 
     def find_component_dialog(self) -> None:
-        dlg = FindDialog(self.circuit, self)
+        dlg = FindDialog(self.project_circuit(), self)
         if not self.suppress_dialogs and dlg.exec() == FindDialog.Accepted and dlg.chosen:
             self._locate_component(dlg.chosen)
 
@@ -885,9 +886,17 @@ class MainWindow(LayoutMixin, QMainWindow):
             return True
         text = "\n".join(f"[{d.severity.upper()}] {d.message}" for d in ext.diagnostics)
         if not self.suppress_dialogs and (ext.has_errors or not errors_only):
-            QMessageBox.warning(self, "Circuit check", text)
+            if self._messages_dialog is not None:
+                self._messages_dialog.close()
+            self._messages_dialog = MessagesDialog(self, ext.diagnostics)
+            self._messages_dialog.finished.connect(lambda _result, dialog=self._messages_dialog: self._messages_closed(dialog))
+            self._messages_dialog.show()
         self.statusBar().showMessage(text.splitlines()[0], 6000)
         return not ext.has_errors
+
+    def _messages_closed(self, dialog) -> None:
+        if self._messages_dialog is dialog:
+            self._messages_dialog = None
 
     def show_install_help(self) -> None:
         if not self.suppress_dialogs:
@@ -1001,6 +1010,12 @@ class MainWindow(LayoutMixin, QMainWindow):
             self._on_palette(dlg.selected_kind)
 
     def _locate_component(self, ref: str) -> None:
+        """Select a part and move the view to it, also on another sheet."""
+        if ref not in self.circuit.components:
+            for index, (_name, sheet) in enumerate(self._sheets):
+                if index != self._active_sheet_idx and any(c["ref"] == ref for c in sheet.get("components", [])):
+                    self.sheet_tabs.setCurrentIndex(index)
+                    break
         item = self.scene._items.get(ref)
         if item is not None:
             self.scene.clearSelection()
@@ -1013,7 +1028,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         """Run a real ngspice AC frequency sweep and publish Bode curves to GraphDock."""
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.coordinator is not None
         ac_res, ext = self.coordinator.run_ac(self.project_circuit(), sweep_mode, points, f_start, f_stop, ac_source)
@@ -1052,7 +1067,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         """Run a real ngspice DC transfer sweep (.dc) and publish curves to GraphDock."""
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.coordinator is not None
         dc_res, ext = self.coordinator.run_dc_sweep(self.project_circuit(), source, v_start, v_stop, v_step)
@@ -1088,7 +1103,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         """Run a real ngspice spectral noise analysis (.noise) and publish to GraphDock."""
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.coordinator is not None
         res, _ext = self.coordinator.run_noise(self.project_circuit(), out_node, source, sweep_mode, points, f_start, f_stop)
@@ -1115,7 +1130,7 @@ class MainWindow(LayoutMixin, QMainWindow):
         """Run a real ngspice DC operating point (.op), annotate schematic, and return SimulationResult."""
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.coordinator is not None
         if self.live.active:
@@ -1144,7 +1159,7 @@ class MainWindow(LayoutMixin, QMainWindow):
     def run_parametric_sweep(self, ref: str, param_name: str, values: list[str], analysis: str = "ac"):
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.engine is not None
         res = run_parametric_sweep(self.engine, self.project_circuit(), ref, param_name, values, analysis=analysis)
@@ -1170,7 +1185,7 @@ class MainWindow(LayoutMixin, QMainWindow):
     def run_monte_carlo(self, tolerance_pct: float = 5.0, runs: int = 8, analysis: str = "ac", seed: int = 42):
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.engine is not None
         res = run_monte_carlo(self.engine, self.project_circuit(), tolerance_pct=tolerance_pct,
@@ -1197,7 +1212,7 @@ class MainWindow(LayoutMixin, QMainWindow):
     def run_temperature_sweep(self, temps_c: list[float], analysis: str = "dc"):
         if not self._ensure_engine():
             return None
-        if not self.show_erc():
+        if not self.show_erc(errors_only=True):
             return None
         assert self.engine is not None
         res = run_temperature_sweep(self.engine, self.project_circuit(), temps_c=temps_c, analysis=analysis)

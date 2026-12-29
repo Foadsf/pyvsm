@@ -308,6 +308,8 @@ class LiveSession:
             self._running = False
             self.failed = True
             self.log.append(output)
+            if "is more than memory available" in output:
+                raise LiveError("The computer has too little free memory for the simulation. Close other programs, then press Run again.")
             raise LiveError(f"ngspice stopped at t = {self.time:.6g} s: " + (output.strip()[-600:] or text))
         return output
 

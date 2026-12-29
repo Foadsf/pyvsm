@@ -406,3 +406,25 @@ def test_reference_results_from_the_window(win, app, tmp_path):
     win.save_project(tmp_path / "copy.json")                # Save As takes the reference along
     win.act_check_reference.trigger()
     assert wait() == "Same as the reference"
+
+
+def test_a_message_of_the_check_leads_to_its_part_on_any_sheet(win, app):
+    win.circuit.add_component(K.RESISTOR, (0, 0), ref="R1")
+    win.circuit.add_component(K.GND, (0, 10))
+    win.add_sheet("SECOND")
+    win.circuit.add_component(K.RESISTOR, (40, 40), ref="R2")
+    win.suppress_dialogs = False
+    try:
+        win.show_erc()
+        dialog = win._messages_dialog
+        assert dialog.isVisible() and not dialog.isModal()
+        texts = [dialog.list.item(i).text() for i in range(dialog.list.count())]
+        for ref, sheet in (("R1", 0), ("R2", 1)):
+            dialog.list.itemClicked.emit(dialog.list.item(next(i for i, t in enumerate(texts) if t.startswith(f"{ref}."))))
+            assert win.sheet_tabs.currentIndex() == sheet and win.scene.selected_refs() == [ref]
+        dialog.close()
+        assert win._messages_dialog is None
+        win.show_erc(errors_only=True)          # warnings do not stop an analysis
+        assert win._messages_dialog is None
+    finally:
+        win.suppress_dialogs = True
