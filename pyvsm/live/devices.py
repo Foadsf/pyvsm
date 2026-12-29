@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import catalog as models
 from ..model import ComponentKind as K, parse_spice_value
-from ..model.parts import parse_hex, parse_pads, parse_time, part_of
+from ..model.parts import EEPROM_SIZES, parse_hex, parse_pads, parse_time, part_of
 from ..mcu.common import MCUError
 from .cores import FLOATING, HIGH, LOW, PULL_UP, Ohms, PinState, Volts, element_id
 
@@ -255,6 +255,9 @@ class I2CPart(Device):
     def apply(self, params):
         self.address = int(params["address"], 16) if "address" in params else self.model.DEFAULT_ADDR
 
+    def addressed(self, address: int) -> bool:
+        return address == self.address
+
     def moved(self, pin, level, time):
         if pin == "SCL":
             self._rise() if level else self._fall(time)
@@ -295,7 +298,7 @@ class I2CPart(Device):
                 return
             if not self._acking:
                 if self._phase == "address":
-                    accept = self._shift >> 1 == self.address and self.model.i2c_ready(bool(self._shift & 1))
+                    accept = self.addressed(self._shift >> 1) and self.model.i2c_ready(bool(self._shift & 1))
                     self.transfers += accept
                 else:
                     accept = True
@@ -562,15 +565,24 @@ class SquareClockPart(ClockPart):
 class EepromPart(I2CPart):
     digital, keeps = "SCL SDA WP", True
 
+    def addressed(self, address: int) -> bool:
+        """With one address byte, the chips above 256 bytes take the rest of the address from the device address."""
+        blocks = self.model.size // 256 if self.model.address_bytes == 1 else 1
+        mask = max(blocks, 1) - 1
+        if address | mask != self.address | mask:
+            return False
+        self.model.block = address & mask
+        return True
+
     def make(self):
-        model, image = models.EEPROM24C256(), _file(self, "image")
+        model, image = models.EEPROM24C256(*EEPROM_SIZES[self.comp.params["chip"]]), _file(self, "image")
         model.mem[:len(image)] = image[:model.size]
         self._image = self.comp.params["image"]
         return model
 
     def apply(self, params):
         super().apply(params)
-        if params["image"] != self._image:
+        if params["image"] != self._image or self.model.size != EEPROM_SIZES[params["chip"]][0]:
             self.model = self.make()
             self.model.protected = self.level["WP"]
 

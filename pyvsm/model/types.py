@@ -151,6 +151,8 @@ class ComponentKind(str, Enum):
     CRYSTAL = "CRYSTAL"
     TLINE = "TLINE"
     SEVEN_SEG_CA = "SEVEN_SEG_CA"
+    DRIVER_ARRAY = "DRIVER_ARRAY"
+    LM35 = "LM35"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).

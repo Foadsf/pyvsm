@@ -8,6 +8,7 @@ from functools import lru_cache
 from . import logic_parts
 from .catalog import AVR_CHIPS, SPECS
 from .part_numbers import TABLES, figures, parts_of
+from .parts import EEPROM_SIZES
 from .types import ComponentKind as K
 
 
@@ -46,7 +47,7 @@ def _analog_entries():
         for part, row in parts_of(name).items():
             colour = part.replace("_", " ")
             label, text = (f"LED {colour}", row["text"]) if kind == K.LED else (part, row["text"])
-            yield Entry(label, text, SPECS[kind].category, kind, {"part": part}, _other_names(name, part), figures(name, part))
+            yield Entry(label, text, SPECS[kind].category, kind, {"part": part}, f"{SPECS[kind].title} {_other_names(name, part)}", figures(name, part))
 
 
 def _other_names(kind: str, part: str) -> str:
@@ -61,7 +62,9 @@ def _other_names(kind: str, part: str) -> str:
 
 
 def _chip_entries():
-    return (Entry(chip, "AVR microcontroller (built-in core)", "Microcontrollers", kind, {"chip": chip}, "avr atmega arduino")
+    yield from (Entry(chip, f"{size} byte I2C EEPROM", SPECS[K.EEPROM_24C256].category, K.EEPROM_24C256, {"chip": chip},
+                      f"eeprom memory at24 m24 {chip.replace('24C', '24LC')}") for chip, (size, *_) in EEPROM_SIZES.items())
+    yield from (Entry(chip, "AVR microcontroller (built-in core)", "Microcontrollers", kind, {"chip": chip}, "avr atmega arduino")
             for kind, chips in AVR_CHIPS.items() for chip in chips)
 
 

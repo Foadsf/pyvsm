@@ -338,6 +338,12 @@ CRYSTALS = _rows("freq esr c1 c0", """
 20MHz | 20M 30 0.018p 5p | quartz crystal
 """)
 
+# Darlington sink drivers: channels, series resistor at each input.
+DRIVER_ARRAYS = _rows("channels rin", """
+ULN2003A | 7 2.7k | 7 Darlington drivers 500 mA with clamp diodes
+ULN2803A | 8 2.7k | 8 Darlington drivers 500 mA with clamp diodes
+""")
+
 # Which table a kind of part takes its part numbers from, and what stands for the model of the earlier versions.
 TABLES: dict[str, tuple[tuple[dict, ...], str]] = {
     "DIODE": ((DIODES,), "1N4148"), "SCHOTTKY": ((SCHOTTKY,), "1N5819"), "ZENER": ((ZENERS,), "generic"),
@@ -348,7 +354,7 @@ TABLES: dict[str, tuple[tuple[dict, ...], str]] = {
     "REGULATOR": ((REGULATORS,), ""), "SHUNT_REF": ((SHUNTS,), ""), "COMPARATOR": ((COMPARATORS,), ""),
     "INAMP": ((INAMPS,), ""), "MULTIPLIER": ((MULTIPLIERS,), ""), "TIMER555": ((TIMERS,), ""),
     "BRIDGE": ((BRIDGES,), ""), "RELAY": ((RELAYS,), ""), "LAMP": ((LAMPS,), ""), "FUSE": ((FUSES,), ""),
-    "VARISTOR": ((VARISTORS,), ""), "NTC": ((NTCS,), ""), "PTC": ((PTCS,), ""), "CRYSTAL": ((CRYSTALS,), ""),
+    "DRIVER_ARRAY": ((DRIVER_ARRAYS,), ""), "VARISTOR": ((VARISTORS,), ""), "NTC": ((NTCS,), ""), "PTC": ((PTCS,), ""), "CRYSTAL": ((CRYSTALS,), ""),
 }
 _POLARITY = {"NPN": "NPN", "PNP": "PNP", "NMOS": "N", "PMOS": "P", "NJFET": "N", "PJFET": "P"}
 

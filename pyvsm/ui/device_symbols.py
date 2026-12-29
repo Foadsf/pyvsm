@@ -20,7 +20,7 @@ _UNITS = (("address", ""), ("temp_c", " C"), ("thermocouple_c", " C"), ("humidit
 
 def box_name(comp: ComponentInstance) -> str:
     """What is written on the box of a part that is drawn as one."""
-    return comp.params["device"] if "device" in comp.params else part_of(comp.kind).name
+    return comp.params.get("device") or comp.params.get("chip") or part_of(comp.kind).name
 
 
 def symbol_rect(comp: ComponentInstance) -> QRectF:
@@ -70,7 +70,7 @@ def _face(comp: ComponentInstance) -> QRectF:
     return _FACE.united(QRectF(_FACE.left(), min(ys) - 14, _FACE.width(), max(ys) - min(ys) + 28))
 
 
-def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor) -> None:
+def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor, name: str = "") -> None:
     ys = [pin.rel[1] * GRID for pin in comp.pins]
     top, bottom = min(ys) - 34, max(ys) + 14
     p.setBrush(QBrush(BODY))
@@ -87,7 +87,7 @@ def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor) -> None:
         p.drawText(QRectF(-55 if x < 0 else 0, y - 9, 55, 18), (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter,
                    pin.name.lstrip("/"))
     p.setFont(QFont("Consolas", 8, QFont.Bold))
-    p.drawText(QRectF(-60, top + 3, 120, 18), Qt.AlignCenter, box_name(comp))
+    p.drawText(QRectF(-60, top + 3, 120, 18), Qt.AlignCenter, name or box_name(comp))
 
 
 def _draw_oled(p: QPainter, comp: ComponentInstance, room: QRectF, shown: tuple | None) -> None:

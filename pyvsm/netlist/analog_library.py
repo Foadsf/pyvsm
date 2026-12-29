@@ -49,9 +49,10 @@ def transistor(kind: K, ref: str, part: str, c: str, b: str, e: str) -> list[str
     if "cob" in row:
         return [_bjt(model, row), f"Q{ref} {c} {b} {e} {model}"]
     # A Darlington: two transistors with the usual base-emitter resistors in one case.
-    stage = {**row, "ic": row["ic"], "vcesat": 0.3, "vbe": 0.75, "type": row["type"]}
-    return [_bjt(model, stage, math.sqrt(row["hfe"])), f"Q{ref}_a {c} {b} {ref}_d {model}", f"Q{ref}_b {c} {ref}_d {e} {model}",
-            f"R{ref}_a {b} {ref}_d 8k", f"R{ref}_b {ref}_d {e} 120"]
+    stage = {**row, "vcesat": 0.3, "vbe": 0.75}
+    pair = [_bjt(model, stage, math.sqrt(row["hfe"])), f"Q{ref}_a {c} {b} {ref}_d {model}", f"Q{ref}_b {c} {ref}_d {e} {model}"]
+    # The power types (TIP) have base-emitter resistors in the case, the small ones do not.
+    return pair + ([f"R{ref}_a {b} {ref}_d 8k", f"R{ref}_b {ref}_d {e} 120"] if part.startswith("TIP") else [])
 
 
 def mosfet(part: str, ref: str, d: str, g: str, s: str) -> list[str]:
@@ -60,10 +61,10 @@ def mosfet(part: str, ref: str, d: str, g: str, s: str) -> list[str]:
     on = row["rds"] / 2                          # half of RDS(on) is the channel, half the drain
     gain = 1 / (on * (row["vgs"] - abs(row["vth"])))
     body = (s, d) if n_channel else (d, s)
-    return [f".model {model} {'NMOS' if n_channel else 'PMOS'}(LEVEL=1 VTO={row['vth']:g} KP={gain:.4g} RD={on:.4g} LAMBDA=0.01)",
+    return [f".model {model} {'NMOS' if n_channel else 'PMOS'}(LEVEL=1 VTO={row['vth']:g} KP={gain:.4g} RD={on:.4g} LAMBDA=0.01 "
+            f"CGSO={row['ciss'] - row['crss']:.4g} CGDO={row['crss']:.4g})",     # in the model: they are not power-on state
             f".model DB_{_name(part)} D(IS=1n N=1.3 RS={on / 2 + 0.005:.4g} BV={1.1 * row['vds']:g} IBV=250u)",
-            f"M{ref} {d} {g} {s} {s} {model}", f"D{ref}_body {body[0]} {body[1]} DB_{_name(part)}",
-            f"C{ref}_gs {g} {s} {row['ciss'] - row['crss']:.4g}", f"C{ref}_gd {g} {d} {row['crss']:.4g}"]
+            f"M{ref} {d} {g} {s} {s} {model} W=1 L=1", f"D{ref}_body {body[0]} {body[1]} DB_{_name(part)}"]
 
 
 def _is_n(part: str) -> bool:
@@ -82,15 +83,14 @@ def igbt(part: str, ref: str, c: str, g: str, e: str) -> list[str]:
     half = row["ic"] / 2
     on = max(1e-3, (row["vcesat"] - 0.8) / half)
     return [f".model QI_{name} PNP(IS={half / math.exp(0.8 / VT):.4g} BF=1 TF={row['toff'] / 5:.4g} CJC=100p)",
-            f".model MI_{name} NMOS(LEVEL=1 VTO={row['vth']:g} KP={1 / (on * (15 - row['vth'])):.4g})",
-            f"Q{ref}_p {e} {ref}_b {c} QI_{name}", f"M{ref}_n {ref}_b {g} {e} {e} MI_{name}",
-            f"C{ref}_ge {g} {e} {row['cies']:.4g}", f"R{ref}_ce {c} {e} 10Meg"]
+            f".model MI_{name} NMOS(LEVEL=1 VTO={row['vth']:g} KP={1 / (on * (15 - row['vth'])):.4g} CGSO={row['cies']:.4g})",
+            f"Q{ref}_p {e} {ref}_b {c} QI_{name}", f"M{ref}_n {ref}_b {g} {e} {e} MI_{name} W=1 L=1", f"R{ref}_ce {c} {e} 10Meg"]
 
 
 def _latch_switch(ref: str, control: str, a: str, b: str, on_ohms: float) -> list[str]:
     """A switch that closes when `control` passes 1 and opens when it falls below 1, delayed by 1 us."""
     return [f"B{ref}_ctl {ref}_c 0 V = {control}", f"R{ref}_ctl {ref}_c {ref}_cd 1k", f"C{ref}_ctl {ref}_cd 0 1n",
-            f".model SW_{ref} SW(VT=1 VH=0.05 RON={on_ohms:.4g} ROFF=10Meg)", f"S{ref} {a} {b} {ref}_cd 0 SW_{ref} OFF"]
+            f".model SW_{ref} SW(VT=1 VH=0.01 RON={on_ohms:.4g} ROFF=10Meg)", f"S{ref} {a} {b} {ref}_cd 0 SW_{ref} OFF"]
 
 
 def thyristor(kind: K, part: str, ref: str, a: str, k: str, g: str) -> list[str]:
@@ -165,7 +165,7 @@ def opamp_subckt(part: str) -> tuple[str, str]:
         f"Rin inp inn {row['rin']:g}",
         f"Bbp inp vn I = {row['ib']:g} * tanh(max(v(vp,vn), 0))",
         f"Bbn inn vn I = {row['ib']:g} * tanh(max(v(vp,vn), 0))",
-        f"Bg 0 x I = {most:.4g}*tanh({gm / most:.4g}*(v(inp,inn) + {row['vos']:g}))",
+        f"Bg 0 x I = {most:.4g}*(tanh({gm / most:.4g}*(v(inp,inn) + {row['vos']:g})) + 1e-4*{gm / most:.4g}*(v(inp,inn) + {row['vos']:g}))",
         "Bm m 0 V = (v(vp) + v(vn))/2",
         f"Rc x m {row['aol'] / gm:.4g}",
         f"Cc x 0 {capacitor:.4g}",
@@ -221,11 +221,36 @@ def timer555(part: str, ref: str, gnd: str, trig: str, out: str, reset: str, ctr
     return [f"R{ref}_1 {vcc} {ctrl} {third:g}", f"R{ref}_2 {ctrl} {ref}_m {third:g}", f"R{ref}_3 {ref}_m {gnd} {third:g}",
             f"R{ref}_rs {reset} {vcc} 100k", f"R{ref}_tr {trig} {gnd} 100Meg", f"R{ref}_th {thr} {gnd} 100Meg",
             f"B{ref}_s {ref}_s 0 V = (1 - {low})*{set_}", f"B{ref}_c {ref}_c 0 V = {low} + (1 - {low})*(1 - v({ref}_s))*{clear}",
-            f"B{ref}_q 0 {ref}_q I = {1e-9 / row['tpd']:.4g}*(v({ref}_s)*(1 - v({ref}_q)) - v({ref}_c)*v({ref}_q))",
+            # The last term makes the latch bistable: it goes on to 0 or 1 once it has passed the middle.
+            f"B{ref}_q 0 {ref}_q I = {1e-9 / row['tpd']:.4g}*(v({ref}_s)*(1 - v({ref}_q)) - v({ref}_c)*v({ref}_q)"
+            f" + 2*v({ref}_q)*(1 - v({ref}_q))*(v({ref}_q) - 0.5))",
             f"C{ref}_q {ref}_q 0 1n", f"R{ref}_q {ref}_q 0 1e12",
             f"B{ref}_o {ref}_o {gnd} V = max(v({vcc},{gnd}) - {row['drop']:g}, 0)*{high}", f"R{ref}_o {ref}_o {out} {row['rlow']:g}",
-            f"B{ref}_n {ref}_n 0 V = 1 - {high}", f".model SWD_{ref} SW(VT=0.5 VH=0.1 RON={row['rlow']:g} ROFF=100Meg)",
-            f"S{ref}_d {dis} {gnd} {ref}_n 0 SWD_{ref}", f"B{ref}_i {vcc} {gnd} I = {row['icc']:g} * tanh(max(v({vcc},{gnd}), 0))"]
+            # The discharge transistor is a source, not a switch: after a live session ngspice can hang at a switch here. It
+            # follows the latch with a delay, so that a change of the latch is complete before the capacitor turns.
+            f"R{ref}_d {ref}_q {ref}_d 100k", f"C{ref}_d {ref}_d 0 {10 * row['tpd'] / 1e5:.4g}",
+            f"B{ref}_dis {dis} {gnd} I = v({dis},{gnd})*(1e-8 + {0.5 / row['rlow']:.4g}*(1 - tanh(40*(v({ref}_d) - 0.5))))",
+            f"B{ref}_i {vcc} {gnd} I = {row['icc']:g} * tanh(max(v({vcc},{gnd}), 0))"]
+
+
+def driver_array(part: str, ref: str, node) -> list[str]:
+    """ULN2003A / ULN2803A data sheet schematic: 2.7 kohm, a Darlington pair with 7.2 k and 3 k, a clamp diode to COM."""
+    row = parts_of("DRIVER_ARRAY")[part]
+    ground, common = node("GND"), node("COM")
+    lines = [".model QULN NPN(IS=10f BF=80 RC=1.5 RB=10 CJC=5p CJE=10p TF=0.5n TR=200n)", ".model DULN D(IS=1n N=1.6 RS=0.5 BV=60)"]
+    for n in range(1, int(row["channels"]) + 1):
+        i, b, e, out = node(f"IN{n}"), f"{ref}_{n}b", f"{ref}_{n}e", node(f"OUT{n}")
+        lines += [f"R{ref}_{n}i {i} {b} {row['rin']:g}", f"R{ref}_{n}1 {b} {e} 7.2k", f"R{ref}_{n}2 {e} {ground} 3k",
+                  f"R{ref}_{n}c {out} {ref}_{n}c 1.2", f"Q{ref}_{n}a {ref}_{n}c {b} {e} QULN", f"Q{ref}_{n}b {ref}_{n}c {e} {ground} QULN",
+                  f"D{ref}_{n} {out} {common} DULN",
+                  f"R{ref}_{n}o {out} {ground} 10Meg"]
+    return lines + [f"R{ref}_com {common} {ground} 10Meg"]
+
+
+def lm35(ref: str, vcc: str, out: str, gnd: str, temp: float) -> list[str]:
+    """10 mV per degree Celsius; with a single supply it cannot go below 0 V."""
+    return [f"B{ref} {ref}_o {gnd} V = min({max(0.0, 0.01 * temp):.6g}, max(v({vcc},{gnd}) - 1, 0))", f"R{ref} {ref}_o {out} 1",
+            f"B{ref}_i {vcc} {gnd} I = 60u * tanh(max(v({vcc},{gnd}), 0))"]
 
 
 def relay(part: str, ref: str, node) -> list[str]:
@@ -333,6 +358,10 @@ def lines(comp, params: dict, node) -> list[str] | None:
         return multiplier(part, ref, *n("X1", "X2", "Y1", "Y2", "Z", "W", "V+", "V-"))
     if kind == K.TIMER555:
         return timer555(part, ref, *n("GND", "TRIG", "OUT", "RESET", "CTRL", "THR", "DIS", "VCC"))
+    if kind == K.DRIVER_ARRAY:
+        return driver_array(part, ref, node)
+    if kind == K.LM35:
+        return lm35(ref, *n("VCC", "OUT", "GND"), parse_spice_value(params["temp_c"]))
     if kind == K.RELAY:
         return relay(part, ref, node)
     if kind == K.LAMP:

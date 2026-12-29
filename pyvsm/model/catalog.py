@@ -7,7 +7,7 @@ import re
 from typing import Any, Callable
 
 from . import logic_parts
-from .part_numbers import RELAYS, TABLES, choices
+from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
@@ -477,6 +477,12 @@ def _relay_pins(params: dict) -> tuple[Pin, ...]:
     return _named(*pins)
 
 
+def _driver_pins(params: dict) -> tuple[Pin, ...]:
+    count = int(DRIVER_ARRAYS[params.get("part", "ULN2003A")]["channels"])
+    return _named(*[f"IN{n + 1} -4 {2 * n - count}" for n in range(count)], f"GND -4 {count}",
+                  *[f"OUT{n + 1} 4 {2 * n - count}" for n in range(count)], f"COM 4 {count}")
+
+
 _OPAMP_PINS = _named("IN+ -2 -1", "IN- -2 1", "OUT 2 0", "V+ 0 -2", "V- 0 2")
 _TWO = _two("A", "B")
 # kind: (reference letter, title, pins, further parameters, category)
@@ -494,7 +500,7 @@ _LIBRARY = {
     K.INAMP: ("U", "Instrumentation amplifier", _named("IN- -4 -3", "RG1 -4 -1", "RG2 -4 1", "IN+ -4 3", "OUT 4 0", "REF 2 3",
                                                        "V+ 0 -3", "V- 0 3"), (), "Analog ICs"),
     K.MULTIPLIER: ("U", "Analog multiplier", _named("X1 -4 -4", "X2 -4 -2", "Y1 -4 0", "Y2 -4 2", "Z -4 4", "W 4 0",
-                                                    "V+ 0 -6", "V- 0 6"), (), "Analog ICs"),
+                                                    "V+ 4 -4", "V- 4 4"), (), "Analog ICs"),
     K.TIMER555: ("U", "555 timer (built-in model)", _named("GND 0 4", "TRIG -4 -2", "OUT 4 0", "RESET -2 -4", "CTRL 4 2",
                                                            "THR -4 0", "DIS -4 2", "VCC 0 -4"), (), "Analog ICs"),
     K.RELAY: ("RL", "Relay", _relay_pins({}), (), "Electromechanical"),
@@ -507,11 +513,15 @@ _LIBRARY = {
     K.TLINE: ("TL", "Transmission line (lossless)", _named("A+ -3 -1", "A- -3 1", "B+ 3 -1", "B- 3 1"),
               (ParamSpec("z0", "50", "number", "Impedance (ohm)", positive=True),
                ParamSpec("delay", "10n", "number", "Delay (s)", positive=True)), "Passives"),
+    K.DRIVER_ARRAY: ("U", "Darlington driver array (ULN2003, ULN2803)", _driver_pins({}), (), "Electromechanical"),
+    K.LM35: ("U", "LM35 temperature sensor, 10 mV per degree", _named("VCC -4 -2", "OUT 4 0", "GND -4 2"),
+             (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
     K.SEVEN_SEG_CA: ("DS", "7-segment display, common anode", SPECS[K.SEVEN_SEG].pins, (), "Active Indicators"),
 }
 for _kind, (_prefix, _title, _pins, _more, _category) in _LIBRARY.items():
     _params = ((_part(_kind),) if _kind.value in TABLES else ()) + _more
-    SPECS[_kind] = ComponentSpec(_kind, _prefix, _title, _pins, _params, _category, _relay_pins if _kind == K.RELAY else None)
+    SPECS[_kind] = ComponentSpec(_kind, _prefix, _title, _pins, _params, _category,
+                                 {K.RELAY: _relay_pins, K.DRIVER_ARRAY: _driver_pins}.get(_kind))
 # Kinds that had one fixed model now offer part numbers; the first choice is that model.
 for _name in TABLES:
     _kind = K(_name)

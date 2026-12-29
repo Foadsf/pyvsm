@@ -1,6 +1,6 @@
 # Parts library
 
-Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name.
+Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 141 kinds of part and 536 part numbers (287 logic packages, 11 AVR chips, 10 EEPROM sizes, the rest analog).
 
 ## 74 and 4000 series logic
 
@@ -44,3 +44,39 @@ Larger functions take 1.6 to 3 gate delays. Monostable pulses are K R C with K =
 - Flip-flops and counters start at zero; real parts start at random.
 - The 4046 phase-locked loop is not there.
 - Analog switches (4051, 4052, 4053, 4066) are resistances of 50 to 400 ohm with no charge injection and no voltage limit.
+
+## Analog parts by part number
+
+The kinds below have a parameter `part`. Their data-sheet figures are one table per family in `pyvsm/model/part_numbers.py`; Pick Devices shows the figures of the selected part. `pyvsm/netlist/analog_library.py` computes the SPICE model from them. All models are written for this program: no vendor, Proteus or third-party model is copied. The figures are typical (where none is given, limit) values at 25 C, rounded. They were entered from knowledge of the data sheets and have not been checked line by line against the current documents; treat a figure that matters as something to verify. The tests (`tests/test_analog_parts.py`) compare what ngspice computes with the figures in the tables.
+
+Where a kind existed before, its first choice (1N4148, 1N5819, red LED, 2N2222, 2N2907, 2N7000, BS250, generic Zener, op-amp and optocoupler) is still the earlier model, so saved projects simulate as before.
+
+| Kind | Part numbers | Model | Tested against | Left out |
+| --- | --- | --- | --- | --- |
+| Diodes, Schottky, bridges | 1N400x, 1N540x, 1N914, BAV21, UF4007, FR107, 1N581x, BAT54/85, SS14, MBR20100, W10M, DB107, KBP307, KBPC3510 | diode equation through two forward points | forward voltage at both currents | reverse leakage, surge ratings |
+| Zener | 1N47xxA, BZX55C | breakdown with the test current and resistance | voltage at the test current | temperature coefficient |
+| LED | 9 colours | diode through the voltage at 20 mA | that voltage | light output, reverse rating |
+| Bipolar, Darlington | 2N, BC, BD, TIP, S80x0, MPSA14 | Gummel-Poon with hFE, VCE(sat), fT, capacitances | gain within 35 %, VCE(sat) | hFE over current, breakdown |
+| MOSFET, JFET, IGBT | 2N7000 to IRF840, BF245, J201, IRG4PC40U, FGA25N120 | level 1 MOS, JFET, MOS plus PNP | RDS(on), threshold, IDSS, pinch-off, VCE(sat) | breakdown (except the body diode), safe area, gate charge curve |
+| SCR, triac, diac | 2N5064, MCR100-6, BT151, TIC106D, BT136/139, BTA16, MAC97A6, DB3/4 | switch latched by gate or holding current | firing, holding, release, breakover | dv/dt, quadrants differ, turn-off time |
+| Regulators | 78xx, 79xx, 78L, 79L, LM317, LM317L, LM337, LD1117, AMS1117, LM2940, LP2950, MCP1700, HT7333 | voltage, dropout, current limit, quiescent current | regulation, dropout, limit, divider formula | ripple rejection, thermal shutdown |
+| Shunt regulators | TL431, TLV431 | reference and transconductance | divider formula | minimum cathode current |
+| Op-amps | LM741, LM358/324, TL07x/08x, NE5532/4, OP07/27, LF356, CA3140, LM833, OPA2134, OPA340, MCP6001/601, LMV358, TLV2372 | one pole, slew limit, offset, bias current, swing, current limit | offset, swing, bandwidth, slew rate | input common-mode range, noise, second pole, load current from the supply pins |
+| Comparators | LM311, LM339, LM393, LM2903, TLV3201, MCP6541 | decision, delay, open collector or push-pull | threshold, VOL, response time | offset, input range, LM311 strobe and balance |
+| Instrumentation, multiplier | AD620, INA128, INA126, AD623, AD633, MPY634 | three-amplifier circuit; product with one pole | gain, product | gain-dependent bandwidth, slew rate, offset |
+| 555 | NE555, LM555, SA555, NE556 (one half), TLC555, ICM7555, LMC555 | divider, comparators, latch, discharge source | astable frequency, monostable width, high level | discharge follows the latch 0.8 to 1 us late, so very fast oscillators are slow; the older `NE555` kind with a model file is unchanged |
+| Optocouplers | 4N25, 4N35, PC817, CNY17-3, MCT6, 4N33 | current transfer ratio | ratio at 2 mA | ratio over current, speed |
+| Darlington arrays | ULN2003A, ULN2803A | 2.7 k, two transistors, clamp diode | VCE(sat) at 100 and 350 mA | |
+| Relays | SRD, G5V, G2R, reed; SPST, SPDT, DPDT | coil R and L, contacts with pull-in and drop-out | both voltages | bounce |
+| Lamps, fuses | 6 V to 230 V lamps; F and T fuses | filament temperature; I squared t | rated and cold resistance, melting time within 25 % | lamp inrush curve, fuse curve at small overload |
+| Varistors, thermistors, PTC, Pt100, KTY | S05K11 to S14K275, NTC, PTC, PT100/1000, KTY81 | breakdown pair; resistance by formula | voltage at 1 mA, resistance at temperatures | self-heating; temperature is the parameter `temp_c`, not the simulation temperature |
+| Crystals, line, display | 32.768 kHz to 20 MHz; lossless line; common-anode 7-segment | RLC with holder capacitance; ngspice `T` | resonance, delay, lit segment | overtones, line loss |
+| LM35 | LM35 | 10 mV per degree | output at temperatures | negative temperatures |
+
+## Memory sizes
+
+The I2C EEPROM kind takes `chip` 24C01 to 24C512. Chips up to 24C16 have one address byte and take the upper address bits from the device address, as their data sheets describe.
+
+## Not there yet
+
+4046 PLL; TRS232 and RS-485 line drivers; 25xx SPI and 93xx Microwire EEPROM, 23LC1024 SRAM; DS1302; PCF8575, PCA9555, MCP23008, MCP23S17; ADC0804/0808/0831, TLC549, PCF8591, ADS1110, MCP3421, MCP300x/320x other than the 3008 and 3208; DAC0808/0832, TLC5615, MCP4921, MCP48xx, AD5160; DS1621, TC74, TMP102, DS18S20, SHT21, BMP085; L298, A4988; ILI9341, ST7735, PCD8544, KS0108 displays, WS2812; joystick, rotary encoder, PIR and other analog sensors, microphone; AC meters; coupled inductors with more than two windings; photodiode, phototransistor, solar cell; OTA (LM13700), audio amplifiers (LM386), switching regulator ICs.

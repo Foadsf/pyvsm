@@ -80,8 +80,9 @@ class NetlistCompiler:
 
     @staticmethod
     def live_nodes(circuit: CircuitGraph) -> list[str]:
-        """Internal nodes the animation needs: motor speeds in rad/s."""
-        return [f"{c.ref.lower()}_w" for c in circuit.components.values() if c.kind == K.DC_MOTOR]
+        """Internal nodes the animation needs: motor speeds in rad/s, filament temperatures, blown fuses, relay coils."""
+        suffix = {K.DC_MOTOR: "w", K.LAMP: "x", K.FUSE: "lat", K.RELAY: "d"}
+        return [f"{c.ref.lower()}_{suffix[c.kind]}" for c in circuit.components.values() if c.kind in suffix]
 
     @staticmethod
     def live_currents(circuit: CircuitGraph) -> list[str]:
@@ -163,7 +164,7 @@ class NetlistCompiler:
                         lines.append(MODELS[K.LED])
                     lines += [line for line in made if not (line.startswith((".model", ".subckt")) and line in lines)]
                     continue
-            if kind in (K.TLINE, K.SEVEN_SEG_CA):
+            if kind in (K.TLINE, K.SEVEN_SEG_CA, K.LM35):
                 from .analog_library import lines as library_lines
                 if kind == K.SEVEN_SEG_CA and MODELS[K.LED] not in lines:
                     lines.append(MODELS[K.LED])

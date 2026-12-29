@@ -191,7 +191,7 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):
             continue
-        if kind == ComponentKind.RELAY_SPDT and pin in ("NO", "NC"):
+        if kind in (ComponentKind.RELAY_SPDT, ComponentKind.RELAY) and pin.startswith(("NO", "NC", "COM")):
             continue
         if pins_per_node[node] == 1:
             diags.append(Diagnostic("warning", "ERC_FLOATING_PIN", f"{key} is not connected to anything.", [ref]))

@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject
                                QStyleOptionGraphicsItem, QWidget)
 
 from ..model import BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, chip_name, format_si
-from ..model.part_numbers import TABLES
+from ..model.part_numbers import LEDS, TABLES
+from . import analog_symbols
 from .device_symbols import WARNING, draw_device, summary, symbol_rect
 from .themes import THEMES, readable, theme_color, tint
 
@@ -199,6 +200,8 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-86, -56, 172, 112)
         elif comp.kind in DEVICE_KINDS or comp.kind == K.LOGIC_IC:
             self._rect = symbol_rect(comp)
+        elif comp.kind in analog_symbols.SYMBOLS:
+            self._rect = analog_symbols.rect(comp)
         elif comp.kind == K.PYBOARD:
             self._rect = QRectF(-86, -118, 172, 236)
         elif comp.kind in BUILT_IN_MCUS:
@@ -221,7 +224,7 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-64, -34, 128, 68)
         elif comp.kind == K.DFF:
             self._rect = QRectF(-84, -56, 168, 112)
-        elif comp.kind == K.SEVEN_SEG:
+        elif comp.kind in (K.SEVEN_SEG, K.SEVEN_SEG_CA):
             self._rect = QRectF(-94, -164, 168, 358)  # the digit body lies right of the segment pins
         elif comp.kind == K.DCLOCK:
             self._rect = QRectF(-56, -22, 110, 44)  # the generator flag lies left of its terminal
@@ -297,6 +300,8 @@ class ComponentItem(QGraphicsObject):
         p.setBrush(Qt.NoBrush)
         if self.comp.kind in MCU_KINDS:
             self._draw_real_mcu(p, col)
+        elif self.comp.kind in analog_symbols.SYMBOLS:
+            analog_symbols.draw(p, self, col)
         elif self.comp.kind in DEVICE_KINDS or self.comp.kind == K.LOGIC_IC:
             draw_device(p, self.comp, col, self.device)
         else:
@@ -446,7 +451,8 @@ class ComponentItem(QGraphicsObject):
     def _draw_led(self, p, col):
         self._draw_diode(p, col)
         if self.led_level > 0.02:
-            glow = QColor("#f9e2af")
+            part = self.comp.params.get("part", "red")
+            glow = QColor("#f9e2af" if part == "red" else LEDS[part]["colour"])
             glow.setAlphaF(min(1.0, 0.15 + 0.85 * self.led_level))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(glow))
@@ -1317,6 +1323,9 @@ class ComponentItem(QGraphicsObject):
             p.restore()
         p.setPen(QPen(col, 2))
 
+    def _draw_seven_seg_ca(self, p, col):
+        self._draw_seven_seg(p, col)
+
     def _draw_mcu_placeholder(self, p, col):
         p.setBrush(QBrush(BODY))
         p.drawRoundedRect(QRectF(-40, -70, 80, 140), 5, 5)
@@ -1451,7 +1460,8 @@ def lit_segments(comp: ComponentInstance, pin_to_node: dict[str, str], volts: di
         node = pin_to_node.get(f"{comp.ref}.{pin}")
         return 0.0 if node == "0" else volts.get(node, math.nan)
     common = level("COM")
-    return {s: level(s) - common > SEGMENT_ON_V for s in SEGMENTS}
+    sign = -1 if comp.kind == K.SEVEN_SEG_CA else 1          # common anode: a segment lights when pulled low
+    return {s: sign * (level(s) - common) > SEGMENT_ON_V for s in SEGMENTS}
 
 
 __all__ = ["GRID", "to_px", "voltage_color", "WireItem", "JunctionDot", "ProbeItem", "ComponentItem",

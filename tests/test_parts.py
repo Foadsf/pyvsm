@@ -609,3 +609,25 @@ def test_a_missing_image_file_is_named():
     b.part(K.W25Q32, POWER, image="nowhere.bin")
     with pytest.raises(Exception, match="nowhere.bin"):
         b.session()
+
+
+def test_small_24cxx_take_their_block_from_the_device_address():
+    """24C08 data sheet: 1024 bytes in pages of 16, one address byte, A8 and A9 in the device address."""
+    from pyvsm.catalog import EEPROM24C256
+    from pyvsm.model.parts import EEPROM_SIZES
+
+    model = EEPROM24C256(*EEPROM_SIZES["24C08"])
+    model.block = 2
+    model.i2c_write(bytes([0x0E, 1, 2, 3]))                 # from 0x20E: the third byte wraps to the start of the page
+    assert model.mem[0x20E:0x210] == b"\x01\x02" and model.mem[0x200] == 3
+    model.i2c_write(bytes([0x0E]))
+    assert model.i2c_read(2) == b"\x01\x02"
+
+
+def test_24cxx_answers_the_addresses_of_its_blocks():
+    from pyvsm.live.devices import make_device
+    from pyvsm.model import ComponentKind, create_component
+
+    for chip, answers in (("24C02", [0x50]), ("24C04", [0x50, 0x51]), ("24C16", list(range(0x50, 0x58))), ("24C256", [0x50])):
+        device = make_device(create_component(ComponentKind.EEPROM_24C256, "U1", (0, 0), params={"chip": chip}))
+        assert [a for a in range(0x40, 0x60) if device.addressed(a)] == answers, chip
