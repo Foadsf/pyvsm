@@ -158,6 +158,12 @@ class AvrCore:
         self.watchdog_resets = 0
         self.breakpoints: frozenset[int] = frozenset()
         self.stopped_at: int | None = None
+        self.stopped = False                                # the last run ended at a breakpoint or a watch
+        # For a debugger. `skip` None: a breakpoint does not stop the first instruction of a run. An address:
+        # only the instruction there is passed, once. `watch(address)` True stops before an instruction.
+        self.skip: int | None = None
+        self.watch = None
+        self.interrupt_depth = 0                            # relative: translated code does not count RETI
         self.reset_pin_low = False
         self.effects = 0                                    # counts everything that is not a repetition of itself
         self.interrupt_count = 0
@@ -1102,6 +1108,7 @@ class AvrCore:
             m[ACSR] &= ~0x10
         self._push_word(self.pc)
         self.iflag = 0
+        self.interrupt_depth += 1
         self.pc = 2 * number + (0x3800 if m[MCUCR] & 2 else 0)
         self.cycles += 4
         self.interrupt_count += 1
@@ -1139,8 +1146,8 @@ class AvrCore:
         It returns earlier when an input is read after an output changed (`lockstep`), and at a
         breakpoint, which is then in `stopped_at`.
         """
-        self.stopped_at = None
-        state, first = self.state, True
+        self.stopped_at, self.stopped = None, False
+        state, first = self.state, self.skip is None
         while True:
             if self.reset_pin_low:
                 self.cycles = max(self.cycles, target)
@@ -1158,21 +1165,38 @@ class AvrCore:
             if self.sleeping:
                 self.cycles = max(self.cycles, limit)
                 continue
-            if self.breakpoints and not first and self.pc * 2 in self.breakpoints:
+            passing = self.skip is not None and self.pc * 2 == self.skip
+            if self.skip is not None:
+                first = passing
+            if self.watch is not None:
+                if not passing and self.watch(self.pc * 2):
+                    self.stopped_at = self.pc * 2
+                    break
+            elif self.breakpoints and not first and self.pc * 2 in self.breakpoints:
                 self.stopped_at = self.pc * 2
                 break
+            before = self.cycles
             try:
                 if self.defer:
                     self.defer = False
                     self._interpret()
                     state[DIRTY] = 1
+                elif self.watch is not None:
+                    self._interpret()
                 else:
                     self._execute(limit, first)
             except _SyncNeeded:
                 break
+            finally:
+                if passing and self.cycles != before:
+                    self.skip = -1                          # the instruction has run
             first = False
             if self.stopped_at is not None:
                 break
+        if self.stopped_at is not None:
+            self.stopped = True
+            if self.skip is not None:
+                self.skip = self.stopped_at
         self.now = self.cycles
         for timer in self.timers:
             if timer.switching:
@@ -1590,6 +1614,7 @@ class AvrCore:
         self._jump(high << 8 | self._pop(), 4)
 
     def op_RETI(self, a, b):
+        self.interrupt_depth -= 1
         self.op_RET(0, 0)
         self.set_interrupt_flag(1)
 

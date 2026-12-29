@@ -520,6 +520,7 @@ class AvrLive(_CycleCore):
         self.set_inputs(volts, vdd)
         target = round((end - origin) * hz)
         cpu.run_until(target)
+        self.stopped = cpu.stopped
         if cpu.uart_tx:
             self.uart_out += cpu.uart_tx
             cpu.uart_tx.clear()
@@ -528,7 +529,7 @@ class AvrLive(_CycleCore):
         for cycle, pin, code in cpu.take_events():
             at = origin + cycle / hz
             changes.append((start if at < start else end if at > end and cycle <= cpu.cycles else at, {names[pin]: states(code)}))
-        return (end if cpu.cycles >= target else max(start, min(end, origin + cpu.cycles / hz))), changes
+        return (end if cpu.cycles >= target and not self.stopped else max(start, min(end, origin + cpu.cycles / hz))), changes
 
     def snapshot(self):
         timers = [copy.deepcopy({name: value for name, value in vars(timer).items() if name != "core"}) for timer in self.cpu.timers]
