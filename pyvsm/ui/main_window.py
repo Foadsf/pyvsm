@@ -1661,7 +1661,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         """Controllers with source-level debugging and their firmware files."""
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
         for comp in self.project_circuit().components.values():
-            if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553, *AVR_KINDS) and comp.params.get("core") != "simavr":
+            if comp.kind in (ComponentKind.STM32F407, ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2553,
+                             ComponentKind.MSP430G2, *AVR_KINDS) and comp.params.get("core") != "simavr":
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out

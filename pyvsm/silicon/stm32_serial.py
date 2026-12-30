@@ -1,4 +1,4 @@
-"""I2C1 and SPI1 of the STM32F4 as controllers (masters), after the reference manual RM0090.
+"""I2C and SPI units of the STM32F4 and F1 as controllers (masters), after RM0090 and RM0008.
 
 Not modelled: the target (slave) modes, DMA requests, I2S, CRC, SMBus and 10-bit addresses.
 """
@@ -15,9 +15,12 @@ class _Unit:
     PINS: dict[str, tuple[tuple[str, int], ...]] = {}
     FUNCTION = 0
     irq: tuple[int, ...] = ()
+    name, apb = "", 1
+    pin_hint = ""                   # what the firmware has to do with a pin, for messages
 
-    def __init__(self, core) -> None:
+    def __init__(self, core, **other) -> None:
         self.core = core
+        vars(self).update(other)    # the name, pins and interrupts of a further unit of the same kind
         self.reset()
 
     def __deepcopy__(self, memo):
@@ -35,12 +38,8 @@ class _Unit:
 
     def pins(self, role: str) -> list[tuple[str, int]]:
         """Pins that the firmware has given to this signal."""
-        out = []
-        for port_name, bit in self.PINS[role]:
-            port = self.core.gpio[port_name]
-            if port.moder >> 2 * bit & 3 == 2 and port.afr[bit >> 3] >> 4 * (bit & 7) & 15 == self.FUNCTION:
-                out.append((port_name, bit))
-        return out
+        return [(port_name, bit) for port_name, bit in self.PINS[role]
+                if self.core.selects(port_name, bit, self.FUNCTION, self, role)]
 
     def names(self, *roles: str) -> list[str]:
         """Pin names on the symbol, one for each role; empty if a role has none or several."""
@@ -68,6 +67,8 @@ class SpiUnit(_Unit):
     PINS = {"SCK": (("GPIOA", 5), ("GPIOB", 3)), "MISO": (("GPIOA", 6), ("GPIOB", 4)), "MOSI": (("GPIOA", 7), ("GPIOB", 5))}
     FUNCTION = 5
     irq = (35,)
+    name, apb = "SPI1", 2
+    pin_hint = "the alternate function AF5"
 
     def reset(self) -> None:
         self.cr1 = self.cr2 = 0
@@ -77,6 +78,9 @@ class SpiUnit(_Unit):
         self.holding: int | None = None
         self.end = NEVER
 
+    def on(self) -> bool:
+        return bool(self.cr1 & 0x40)
+
     def request(self) -> bool:
         return bool(self.cr2 & 0x40 and self.rxne or self.cr2 & 0x80 and self.txe or self.cr2 & 0x20 and self.overrun)
 
@@ -85,7 +89,7 @@ class SpiUnit(_Unit):
         return off != 0x0C and not self._overrun_read
 
     def _start(self, value: int, at: int) -> None:
-        half = (1 << (self.cr1 >> 3 & 7)) * self.core.bus_divider(2)
+        half = (1 << (self.cr1 >> 3 & 7)) * self.core.bus_divider(self.apb)
         self.received, self.end = shift_spi(
             self.emit, self.sample, ("SCK", "MOSI", "MISO"), value, at, half, bits=16 if self.cr1 & 0x800 else 8,
             polarity=self.cr1 >> 1 & 1, phase=self.cr1 & 1, lsb_first=bool(self.cr1 & 0x80), direct=self._direct)
@@ -132,10 +136,10 @@ class SpiUnit(_Unit):
             if not self.cr1 & 0x40:
                 return
             if not self.cr1 & 4:
-                self.core.note("SPI1: the slave mode is not simulated")
+                self.core.note(f"{self.name}: the slave mode is not simulated")
                 return
             if not self.pins("SCK"):
-                self.core.note("SPI1: no pin has the alternate function AF5 for SCK, nothing leaves the chip")
+                self.core.note(f"{self.name}: no pin has {self.pin_hint} for SCK, nothing leaves the chip")
             if self.end == NEVER:
                 self._start(value, self.core.cycles)
             else:
@@ -147,6 +151,8 @@ class I2cUnit(_Unit):
     PINS = {"SCL": (("GPIOB", 6), ("GPIOB", 8)), "SDA": (("GPIOB", 7), ("GPIOB", 9))}
     FUNCTION = 4
     irq = (31, 32)
+    name = "I2C1"
+    pin_hint = "the alternate function AF4"
     SB, ADDR, BTF, RXNE, TXE, ARLO, AF, OVR = 1, 2, 4, 0x40, 0x80, 0x200, 0x400, 0x800
 
     def reset(self) -> None:
@@ -167,6 +173,9 @@ class I2cUnit(_Unit):
         """Whether reading this register changes nothing. Its value changes at events only."""
         return off not in (0x10, 0x18)
 
+    def on(self) -> bool:
+        return bool(self.cr1 & 1)
+
     def request(self) -> tuple[bool, bool]:
         """(event interrupt, error interrupt)."""
         event = self.sr1 & (self.SB | self.ADDR | self.BTF) or self.cr2 & 0x400 and self.sr1 & (self.TXE | self.RXNE)
@@ -175,7 +184,7 @@ class I2cUnit(_Unit):
     def _half(self) -> int:
         ccr = max(1, self.ccr & 0xFFF)
         clocks = ccr if not self.ccr & 0x8000 else ccr * (12.5 if self.ccr & 0x4000 else 1.5)
-        return max(2, round(clocks * self.core.bus_divider(1)))
+        return max(2, round(clocks * self.core.bus_divider(self.apb)))
 
     def _bus(self):
         """Whole bytes instead of edges while nobody looks at the bus."""
@@ -196,11 +205,11 @@ class I2cUnit(_Unit):
         elif self.cr1 & 0x100:                              # start, or a repeated one
             end = self.wire.start(max(at, self.free), half)
             if end is None:
-                self.core.note("I2C1: SCL or SDA stays low. The bus needs a pull-up resistor on both lines, "
-                               "and its pins need the alternate function AF4")
+                self.core.note(f"{self.name}: SCL or SDA stays low. The bus needs a pull-up resistor on both lines, "
+                               f"and its pins need {self.pin_hint}")
                 self.phase, self.end = "wait", at + 200 * half     # look again later
             else:
-                self.core.warnings[:] = [text for text in self.core.warnings if not text.startswith("I2C1: SCL or SDA")]
+                self.core.warnings[:] = [text for text in self.core.warnings if not text.startswith(f"{self.name}: SCL or SDA")]
                 self.phase, self.end = "start", end
         elif self.wire.active and not self.sr1 & (self.SB | self.ADDR) and not self.last:
             if self.sending and self.holding is not None:

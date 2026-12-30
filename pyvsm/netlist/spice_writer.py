@@ -542,6 +542,13 @@ class NetlistCompiler:
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node('GND')} 10Meg" if pin.name[:2] == "P0" else f"{node('GND')} 100k" if
                           pin.name == "RST" else f"{node('VCC')} 30k") for pin in comp.pins if pin.name not in ("VCC", "GND")]
+            elif kind in (K.STM32F103, K.STM32F4, K.MSP430G2, K.AT89C2051):     # after a reset
+                supply, ground = ("VDD", "VSS") if kind in (K.STM32F103, K.STM32F4) else ("VCC", "GND")
+                lines.append(f"R{ref}_pwr {node(supply)} {node(ground)} 500")
+                for pin in comp.pins:
+                    if pin.name not in (supply, ground):    # the 8051 has weak pull-ups except on the comparator inputs
+                        weak = kind == K.AT89C2051 and pin.name not in ("RST", "P1_0", "P1_1")
+                        lines.append(f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node(supply)} 30k" if weak else f"{node(ground)} 10Meg"))
             elif kind in AVR_KINDS - {K.ATMEGA328P}:        # after a reset every pin is an input
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]

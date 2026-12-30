@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable
 
-from . import logic_parts, packages, parameters
+from . import logic_parts, mcu_variants, packages, parameters
 from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
@@ -69,6 +69,7 @@ CHIPS = {K.ATMEGA328P: ("ATmega8", "ATmega48", "ATmega88", "ATmega168", "ATmega3
          K.ATTINY2313: ("ATtiny4313", "ATtiny2313"),
          K.ATMEGA32U4: ("ATmega32U4",),
          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
+CHIPS |= mcu_variants.CHIPS
 
 
 def _chip(kind: K) -> ParamSpec:
@@ -82,6 +83,8 @@ def chip_name(comp) -> str:
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
+    if other := mcu_variants.part_of_name(text):
+        return other
     # The number, and the "U4" that makes another chip of it; letters for the package or the voltage may follow.
     found = re.search(r"AT(MEGA|TINY)(\d+)(U\d)?|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
     if found and found[4]:
@@ -417,6 +420,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("clock_hz", "1e6", "number", "MCLK (Hz); about 1 MHz after reset", positive=True),
                    ParamSpec("p1_out", "0", "number", "Initial P1OUT (0..255)")),
                   category="Microcontrollers"),
+    *mcu_variants.specs(ComponentSpec, ParamSpec),
     ComponentSpec(K.OLED_128X64, "OLED", "SSD1306 128x64 I2C Graphical OLED Display",
                   (Pin("SCL", (-6, -3)), Pin("SDA", (-6, -1)), Pin("VCC", (-6, 1)), Pin("GND", (-6, 3))),
                   (ParamSpec("address", "0x3C", "choice", "I2C address", ("0x3C", "0x3D")),

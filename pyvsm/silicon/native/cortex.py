@@ -14,7 +14,7 @@ LIMIT, BAIL, BREAK, LOAD, STORE = range(5)      # why a run returned, as in pvco
 FLASH = 0x08000000
 # r0 to r15; n z c v q ge it control fpscr fpccr fpu_on fresh; cycles limit monitor skip
 _STATE = struct.Struct("<28I4q")
-_POINTERS = struct.Struct("<10Q")
+_POINTERS = struct.Struct("<11Q")
 # after them: ready, then address, size, value and next instruction of an access
 _ACCESS = struct.Struct("<4I")
 _ACCESS_AT = _STATE.size + _POINTERS.size + 4
@@ -41,7 +41,7 @@ class CortexContext:
         self.holders = [holder for _, holder in held]
         self.memories = core.flash, core.sram, core.ccm, core.singles
         _POINTERS.pack_into(self.buffer, _STATE.size, *(address for address, _ in held),
-                            len(core.flash), len(core.sram), len(core.ccm), len(self.cache) // entry)
+                            len(core.flash), len(core.sram), len(core.ccm), len(self.cache) // entry, core.m3)
         self.address, holder = address_of(self.buffer)
         self.holders.append(holder)
 

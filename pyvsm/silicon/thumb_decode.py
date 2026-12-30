@@ -354,6 +354,9 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
         undefined()
 
     # ------------------------------------------------------------------ 32 bit
+    if core.m3 and _needs_m4(hw, hw2):
+        undefined("floating point / coprocessor instruction: the Cortex-M3 has no FPU" if hw & 0xEC00 == 0xEC00 else
+                  "instruction of the DSP extension, which the Cortex-M3 does not have")
     extra = decode_extra(core, pc, hw, hw2, undefined)      # floating point and DSP
     if extra is not None:
         return extra
@@ -633,6 +636,25 @@ def decode(core, pc: int, hw: int, hw2: int, in_it: bool) -> tuple:
     undefined("floating point / coprocessor instruction" if hw >> 10 & 1 else "instruction")
 
 
+def _needs_m4(hw: int, hw2: int) -> bool:
+    """A 32-bit instruction that a Cortex-M3 does not have: floating point, coprocessor or DSP extension."""
+    if hw & 0xEC00 == 0xEC00:
+        return True
+    if hw & 0xFFE0 == 0xEAC0:                               # PKH
+        return True
+    if hw & 0xFFF0 in (0xF320, 0xF3A0) and not hw2 & 0xF0F0:       # SSAT16, USAT16
+        return True
+    op, op2 = hw >> 4 & 15, hw2 >> 4 & 15
+    if hw >> 8 == 0xFA:                                     # left: shifts, extensions without addition, reversals, CLZ
+        return not (op < 8 and not op2 or op in (0, 1, 4, 5) and op2 >= 8 and hw & 15 == 15 or op == 9 and 8 <= op2 < 12
+                    or op == 11 and op2 == 8)
+    if hw >> 7 == 0x1F6:                                    # left: MUL, MLA, MLS
+        return op & 7 != 0 or op2 > 1
+    if hw >> 7 == 0x1F7:                                    # left: divisions and long multiplications of whole words
+        return (op & 7, op2) not in ((0, 0), (1, 15), (2, 0), (3, 15), (4, 0), (6, 0))
+    return False
+
+
 _REVERSE = {
     0: lambda v: int.from_bytes(v.to_bytes(4, "little"), "big"),
     1: lambda v: (v & 0x00FF00FF) << 8 | v >> 8 & 0x00FF00FF,
@@ -683,7 +705,7 @@ def _msr(core, rn: int, special: int, undefined, mask: int):
         if special < 4:
             if mask & 2:
                 core.n, core.z, core.c, core.v, core.q = (value >> b & 1 for b in (31, 30, 29, 28, 27))
-            if mask & 1:
+            if mask & 1 and not core.m3:
                 core.ge = value >> 16 & 15
         elif special in (8, 9):
             if (special == 9) == bool(core.control & 2):
@@ -700,6 +722,6 @@ def _msr(core, rn: int, special: int, undefined, mask: int):
             if not core.active and (value ^ core.control) & 2:
                 core.regs[13], core.other_sp = core.other_sp, core.regs[13]
                 core.control = core.control & ~2 | value & 2
-            core.control = core.control & ~5 | value & 5
+            core.control = core.control & ~5 | value & (1 if core.m3 else 5)
         core._dirty = LOOK
     return run

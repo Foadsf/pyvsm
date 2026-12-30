@@ -16,7 +16,7 @@ from .thumb_decode import _REVERSE, _signed, expand_imm, shift
 
 M, HALF = 0xFFFFFFFF, 0x80000000
 FLASH, SRAM, PERIPHERALS, RETURNS = 0x08000000, 0x20000000, 0x40000000, 0xFFFFFFE0
-RESET_CONTROL, PORTS = 0xE000ED0C, 0x40020000
+RESET_CONTROL = 0xE000ED0C
 BIT_BAND = 0x42000000
 LIMIT = float.fromhex("0x1.ffffffp+127")             # what reaches it becomes infinite in single precision
 FLUSH = 1 << 24                                     # FPSCR.FZ
@@ -111,7 +111,7 @@ class ThumbGenerator(Generator):
                 raise Refused
             single = BIT_BAND <= address < BIT_BAND + 0x2000000                     # one bit of another address
             target = PERIPHERALS + (address - BIT_BAND >> 5 & ~3) if single else address
-            if target & 0xFFFF03FC == 0x40020010 or target >> 12 == 0x40012:        # may wait for the circuit
+            if self.core.waits(target):
                 self.flush(path)
             self.emit(path, f"core.at={self.pc};core.cycles=c+{path.k}")
             path.ask = path.polls = True
@@ -121,8 +121,8 @@ class ThumbGenerator(Generator):
         self.plain = False
         result, scale = self.name(str(address)), size >> 1
         moved = f">>{scale}" if scale else ""
-        self.emit(path, f"if {address}&{M & -len(self.core.sram) | size - 1}=={SRAM}:{result}={view}[{address}-{SRAM}{moved}]")
-        self.emit(path, f"elif {address}&{M & -len(self.core.flash) | size - 1}=={FLASH}:{result}={FLASH_VIEW[view]}[{address}-{FLASH}{moved}]")
+        self.emit(path, f"if {self.inside(address, SRAM, len(self.core.sram), size)}:{result}={view}[{address}-{SRAM}{moved}]")
+        self.emit(path, f"elif {self.inside(address, FLASH, len(self.core.flash), size)}:{result}={FLASH_VIEW[view]}[{address}-{FLASH}{moved}]")
         self.emit(path, "else:")
         side = self.start.copy()
         side.depth = path.depth + 1
@@ -154,7 +154,7 @@ class ThumbGenerator(Generator):
                     raise Refused
                 self.flush(path)
                 self.emit(path, f"core.at={self.pc};core.cycles=c+{path.k};core.write({address},{data},{size})")
-                if PORTS <= address < PORTS + 0x1400 and address & 0x3FC in (0x14, 0x18):
+                if address & ~3 in self.core.outputs:
                     path.pure, path.ask = False, True       # an output: often nothing else follows from it
                 else:
                     self.written = True
@@ -168,7 +168,14 @@ class ThumbGenerator(Generator):
         """Go on only with an aligned address in the SRAM."""
         if path.safe.get("?" + address, "0") < str(size):
             path.safe["?" + address] = str(size)
-            self.leave_if(path, f"{address}&{M & -len(self.core.sram) | size - 1}!={SRAM}")
+            self.leave_if(path, f"not ({self.inside(address, SRAM, len(self.core.sram), size)})")
+
+    @staticmethod
+    def inside(address: str, start: int, length: int, size: int) -> str:
+        """Test for an aligned address in a memory."""
+        if not length & length - 1:
+            return f"{address}&{M & -length | size - 1}=={start}"
+        return f"{start}<={address}<={start + length - size}" + (f" and not {address}&{size - 1}" if size > 1 else "")
 
     def cells(self, path: Path, value, delta: int, count: int) -> list[str]:
         """Indices of several words."""

@@ -257,6 +257,37 @@ def avr_source_debugging() -> CircuitGraph:
     return _finish(c)
 
 
+def stm32_blue_pill() -> CircuitGraph:
+    """STM32F103C8: the LED on PC13 blinks, the potentiometer on PA0 is measured and sent to a terminal."""
+    c = CircuitGraph()
+    path = Path(__file__).resolve().parents[1] / "examples" / "source_debug" / "bluepill.elf"
+    c.add_component(K.STM32F103, (30, 22), params={"firmware": str(path), "clock_hz": "72e6"}, ref="U1")
+    c.add_component(K.POWER_RAIL, (20, 3), params={"rail": "VDD", "voltage": "3.3", "drive_dc": True})
+    at = c.components["U1"].world_pins()
+    supply, ground, analog, sends, led = (at[name] for name in ("VDD", "VSS", "PA0", "PA9", "PC13"))
+    c.add_wire_path([(20, 3), (20, supply[1]), supply])
+    c.add_component(K.GND, (22, 46))
+    c.add_wire_path([ground, (22, ground[1]), (22, 46)])
+    c.add_component(K.POTENTIOMETER, (10, analog[1]), params={"value": "10k", "alpha": 0.5})
+    pot = c.components["POT1"].world_pins()
+    c.add_wire_path([(20, 3), (pot["A"][0], 3), pot["A"]])
+    c.add_component(K.GND, (pot["B"][0], pot["B"][1] + 3))
+    c.add_wire_path([pot["B"], (pot["B"][0], pot["B"][1] + 3)])
+    c.add_wire_path([pot["W"], analog])
+    c.add_component(K.LED, (44, led[1]), 180)
+    c.add_component(K.RESISTOR, (50, led[1]), params={"value": "560"})
+    diode, resistor = c.components["LED1"].world_pins(), c.components["R1"].world_pins()
+    c.add_wire_path([led, diode["K"]])                      # lit while PC13 is low
+    c.add_wire_path([diode["A"], resistor["A"]])
+    c.add_wire_path([resistor["B"], (54, led[1]), (54, 3), (20, 3)])
+    c.add_component(K.VIRTUAL_TERMINAL, (8, 40), params={"baud": "9600"})
+    terminal = c.components["VT1"].world_pins()
+    c.add_wire_path([sends, (16, sends[1]), (16, terminal["RX"][1]), terminal["RX"]])
+    c.add_probe((13, analog[1]), "PA0")
+    c.add_note("Blue Pill: turn the potentiometer during a run; VSM Debugger > Source shows bluepill.c", (4, 0))
+    return _finish(c)
+
+
 def _dac4(taken) -> CircuitGraph:
     """Four bus members through resistors that halve from bit to bit: OUT is the number on the bus divided by 3."""
     c = CircuitGraph()
@@ -316,6 +347,7 @@ FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "STM32 Source Debugging (RC oscillator)": stm32_source_debugging,
     "MSP430 Source Debugging (RC oscillator)": msp430_source_debugging,
     "ATmega328P Source Debugging (RC oscillator)": avr_source_debugging,
+    "STM32F103 Blue Pill (LED, ADC, UART)": stm32_blue_pill,
 }
 
 # Samples of more than one sheet: name -> sheets.
@@ -370,6 +402,6 @@ def units_and_sheet_values() -> list:
 
 SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets, "Units and sheet values": units_and_sheet_values}
 
-__all__ = ["units_and_sheet_values", "SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+__all__ = ["stm32_blue_pill", "units_and_sheet_values", "SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
            "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
            "msp430_source_debugging", "avr_source_debugging", "Point"]

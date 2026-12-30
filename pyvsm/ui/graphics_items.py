@@ -1363,6 +1363,16 @@ class ComponentItem(QGraphicsObject):
 
     _draw_attiny84 = _draw_attiny2313 = _draw_attiny85
 
+    def _draw_stm32f103(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.save()                                            # between the pin names, as above
+        p.rotate(-90)
+        p.drawText(QRectF(-80, -9, 160, 18), Qt.AlignCenter, chip_name(self.comp))
+        p.restore()
+
+    _draw_stm32f4 = _draw_msp430g2 = _draw_at89c2051 = _draw_stm32f103
+
     def _draw_can_transceiver(self, p, col):
         self._draw_logic_box(p, col)
         p.setFont(QFont("Consolas", 8, QFont.Bold))

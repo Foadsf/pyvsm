@@ -42,7 +42,7 @@ A condition is met when it *becomes* true. One that already holds has to end fir
 
 ## Limits
 
-- Built-in Cortex-M4, AVR (all [ATmega parts](LIVE_SIMULATION.md#the-other-cores)) and MSP430 cores only.
+- Built-in Cortex-M3 and M4, AVR (all [ATmega parts](LIVE_SIMULATION.md#the-other-cores)) and MSP430 cores only.
 - DWARF versions 2 to 5, 32-bit, in the ELF file itself. Split debug information (`-gsplit-dwarf`) is not read.
 - Shown are parameters, local variables, and the global and static variables of the current source file: numbers, enumerations, pointers, arrays (first 64 elements), structures, unions and bit fields. Values cannot be changed. There are no expressions.
 - In optimized code variables may be shown as *optimized out*, and steps can jump back and forth between lines. That is what the compiler recorded. `-Og` or `-O0` avoids it.

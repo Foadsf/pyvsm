@@ -44,6 +44,7 @@ class _SyncNeeded(Exception):
 
 class MSP430Core(Translator):
     generator = Msp430Generator
+    ram_end = 0x1000            # writes at or above it leave the translated code; `msp430_variants.py` has smaller chips
 
     def __init__(self, variant: str = "MSP430G2553", clock_hz: float = 1e6) -> None:
         self.variant, self.clock_hz = variant, clock_hz
@@ -110,7 +111,8 @@ class MSP430Core(Translator):
             for i in range(count):
                 kind, offset, _v, addr, length = struct.unpack_from("<5I", data, phoff + i * size)
                 if kind == 1 and addr + length <= 65536:
-                    image[addr:addr + length] = data[offset:offset + length]
+                    skip = min(length, max(0, phoff + size * count - offset))     # lld may load the ELF headers too
+                    image[addr + skip:addr + length] = data[offset + skip:offset + length]
         elif data.lstrip()[:1] == b"@":
             addr = 0
             for token in data.decode("ascii").split():

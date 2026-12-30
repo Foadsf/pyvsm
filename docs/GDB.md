@@ -5,6 +5,7 @@ PyVSM can offer the controllers of a circuit to a debugger, with or without its 
 | Controller (built-in core) | Debuggers it was tested with |
 |---|---|
 | STM32F407 (Cortex-M4F) | `gdb-multiarch` 17.1, `lldb` 23.1 |
+| STM32F103 (Cortex-M3), STM32F401/F405/F411 | the same port; not tried with a debugger yet (the Cortex-M3 has no FPU registers) |
 | MSP430G2553 | `gdb-multiarch` 17.1, `lldb` 23.1 |
 | ATmega328P | `avr-gdb` 17.2, `lldb` 23.1 |
 | ATtiny85, ATmega8 | `avr-gdb` 17.2 |
