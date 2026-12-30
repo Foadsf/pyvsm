@@ -408,3 +408,17 @@ def test_too_little_memory_is_said_in_plain_words():
                 s._command("run", runs=True)
         finally:
             s._lib, s._running = real, True
+
+
+def test_a_capture_with_diodes_after_a_live_run_is_complete(monkeypatch):
+    """ngspice then ends with a complaint about its last step, here up to 0.003 steps before the end."""
+    engine = LibNgspiceEngine()
+    if not engine.is_available():
+        pytest.skip("libngspice not available")
+    with LiveSession(rc_switch()) as session:
+        session._connect()                          # as with a controller on the sheet
+        session.advance(0.002)
+    assert LibNgspiceEngine._has_step_callback
+    deck = NetlistCompiler().to_spice(PDF_MWES["PDF: Bridge Rectifier (PROTEUS-d pp5-8)"]())
+    for step in (1e-5, 5e-5):
+        assert engine.run_transient(deck, step, 0.2).time_s[-1] == pytest.approx(0.2, abs=step)

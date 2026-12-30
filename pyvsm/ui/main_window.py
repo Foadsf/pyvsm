@@ -360,6 +360,11 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             QSettings("PyVSM", "PyVSMWorkbench").setValue("recent_projects", self._recent_files)
         self._rebuild_recent_menu()
 
+    def short_path(self, path: str) -> str:
+        """The name of a recent project, with its folder where another one has the same name."""
+        p = Path(path)
+        return f"{p.name}  ({p.parent.name})" if sum(Path(o).name == p.name for o in self._recent_files) > 1 else p.name
+
     def _rebuild_recent_menu(self) -> None:
         if not hasattr(self, "recent_menu"):
             return
@@ -369,9 +374,9 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             empty.setEnabled(False)
             return
         for p in self._recent_files:
-            act = self.recent_menu.addAction(Path(p).name)
+            act = self.recent_menu.addAction(self.short_path(p))
             act.setToolTip(p)
-            act.triggered.connect(lambda _=False, fp=p: self.open_project(fp))
+            act.triggered.connect(lambda _=False, fp=p: self.open_or_tell(fp))
 
     def show_library_manager(self) -> None:
         dlg = LibraryManagerDialog(self)
@@ -634,10 +639,14 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             return
         if ext == ".pdsprj":
             try:
+                from ..pdsprj.errors import PyvsmError
                 from ..pdsprj.importer import load_pdsprj_to_circuit
             except ImportError as exc:
                 raise ValueError("pyvsm.pdsprj importer is not installed") from exc
-            sheets = [("ROOT SHEET 1", load_pdsprj_to_circuit(p).to_dict())]
+            try:
+                sheets = [("ROOT SHEET 1", load_pdsprj_to_circuit(p).to_dict())]
+            except PyvsmError as exc:
+                raise ValueError(f"{p.name} cannot be read as a .pdsprj project: {exc}") from exc
         else:
             load_project(p)                     # checks the schema
             sheets = load_sheets(p)
@@ -647,6 +656,15 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self._adopt(sheets, p.name, p if ext == ".json" else None, notes)
         self._opened_code |= self._code_of_project()
         self._record_recent_project(p)
+
+    def open_or_tell(self, path: str | Path) -> None:
+        """Open a project; a file that cannot be opened gets a message."""
+        try:
+            self.open_project(path)
+        except FileNotFoundError:
+            QMessageBox.warning(self, "Cannot open project", f"{path}\ndoes not exist any more.")
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot open project", str(exc))
 
     def _load_example(self, path: Path, name: str) -> None:
         """Open a bundled project as a new one: Save asks for a place instead of changing the example."""
@@ -735,10 +753,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             "All Supported Schematics (*.json *.kicad_sch *.pdsprj);;PyVSM projects (*.json);;KiCad (*.kicad_sch);;Proteus (*.pdsprj)"
         )
         if p:
-            try:
-                self.open_project(p)
-            except (ValueError, OSError) as exc:
-                QMessageBox.warning(self, "Cannot open project", str(exc))
+            self.open_or_tell(p)
 
     def save_dialog(self, save_as: bool = False) -> bool:
         if self.project_path is None or save_as:
@@ -1375,6 +1390,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             self.live.client.pause()
         if self.sim_state == "running":
             self.sim_state = "paused"
+            self._set_hint("Paused. Step computes a little further, Run goes on, and the slider shows earlier moments.")
         self._update_actions()
 
     def step(self) -> None:

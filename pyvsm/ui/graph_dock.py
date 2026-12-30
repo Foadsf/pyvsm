@@ -29,7 +29,9 @@ def compute_bode_margins(freqs: np.ndarray, mag_db: np.ndarray, phase_deg: np.nd
     target = peak_db - 3.0
     fc = math.nan
     below = np.flatnonzero((mag_db[:-1] >= target) & (mag_db[1:] < target))
-    if len(below):
+    # A curve that falls from its first point on has its corner, if any, below the sweep.
+    octave = min(int(np.searchsorted(freqs, 2 * freqs[0])), len(freqs) - 1)
+    if len(below) and not (int(np.argmax(mag_db)) == 0 and mag_db[0] - mag_db[octave] > 1.0):
         i = int(below[0])
         frac = (target - mag_db[i]) / (mag_db[i + 1] - mag_db[i])
         fc = float(freqs[i] * (freqs[i + 1] / max(freqs[i], 1e-12)) ** frac)
@@ -265,6 +267,12 @@ class GraphDock(QDockWidget):
         self.setMinimumHeight(215)
 
     # ------------------------------------------------------------------ data
+    def _set_log(self, x: bool, y: bool) -> None:
+        """Logarithmic axes keep the plain unit: 10 Hz to 1 MHz would be labelled 0.00001 to 1 MHz."""
+        self.plot.setLogMode(x=x, y=y)
+        self.plot.getAxis("bottom").enableAutoSIPrefix(not x)
+        self.plot.getAxis("left").enableAutoSIPrefix(not y)
+
     def _align_current_view(self):
         self.current_view.setGeometry(self.plot.getViewBox().sceneBoundingRect())
         self.current_view.linkedViewChanged(self.plot.getViewBox(), self.current_view.XAxis)
@@ -375,7 +383,7 @@ class GraphDock(QDockWidget):
         mode = self.view_mode.currentText()
         self._clear_curves()
         self._limit_zoom()
-        self.plot.setLogMode(x=False, y=False)
+        self._set_log(x=False, y=False)
         if mode == "Transient":
             self.plot.setLabel("bottom", "time", units="s")
             self.plot.setLabel("left", "voltage", units="V")
@@ -434,7 +442,7 @@ class GraphDock(QDockWidget):
             self.plot.setLabel("bottom", "frequency", units="Hz")
             self.plot.setLabel("left", "magnitude", units="dB")
             self.plot.getAxis("right").setLabel("phase", units="deg")
-            self.plot.setLogMode(x=True, y=False)
+            self._set_log(x=True, y=False)
             self._x_active = self._ac_freq
             self._y_active = {}
             self._active_units = {}
@@ -484,7 +492,7 @@ class GraphDock(QDockWidget):
         elif mode == "Noise (V/sqrt(Hz))":
             self.plot.setLabel("bottom", "frequency", units="Hz")
             self.plot.setLabel("left", "noise spectral density", units="V/sqrt(Hz)")
-            self.plot.setLogMode(x=True, y=True)
+            self._set_log(x=True, y=True)
             self.plot.showAxis("right", False)
             self._x_active = self._noise_freq
             self._y_active = dict(self._noise_series)
@@ -497,7 +505,7 @@ class GraphDock(QDockWidget):
         else:  # Parametric / Monte Carlo family curves
             self.plot.setLabel("bottom", self._family_x_label, units=self._family_x_unit)
             self.plot.setLabel("left", self._family_y_label, units=self._family_y_unit)
-            self.plot.setLogMode(x=self._family_log_x, y=False)
+            self._set_log(x=self._family_log_x, y=False)
             self.plot.showAxis("right", False)
             self._y_active = {}
             self._active_units = {}

@@ -43,6 +43,7 @@ class ProtocolDebuggerDock(QDockWidget):
         self.filter_edit = QLineEdit()
         self.filter_edit.setObjectName("protoFilter")
         self.filter_edit.setPlaceholderText("Filter by bus, address, byte, ACK/NACK...")
+        self.filter_edit.setAccessibleName("Filter bus messages")
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._apply_filter)
 

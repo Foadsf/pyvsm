@@ -72,6 +72,7 @@ class ShortcutDialog(QDialog):
         self.commands = commands(window)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Filter by command or key...")
+        self.search.setAccessibleName("Filter commands")
         self.search.textChanged.connect(self._filter)
         self.table = QTableWidget(len(self.commands), 2)
         self.table.setObjectName("shortcutTable")

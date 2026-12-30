@@ -73,6 +73,7 @@ class FindDialog(QDialog):
         self.chosen: str | None = None
         self.search = QLineEdit()
         self.search.setPlaceholderText("Reference, value or device, for example R12 or BME280")
+        self.search.setAccessibleName("Find part")
         self.list = QListWidget()
         for ref, comp in circuit.components.items():
             values = ", ".join(str(v) for v in list(comp.params.values())[:2] if v not in ("", None))

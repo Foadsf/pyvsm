@@ -7,9 +7,7 @@ from pathlib import Path
 
 from . import hierarchy
 from .circuit import CircuitGraph
-from .sheets import absolute_firmware, flatten, load_sheets, relative_firmware, unique_refs
-
-SCHEMA = 1
+from .sheets import SCHEMA, absolute_firmware, flatten, load_sheets, read_project, relative_firmware, unique_refs
 
 
 def save_project(circuit: CircuitGraph, path: str | Path, keep_from: str | Path | None = "") -> None:
@@ -30,11 +28,11 @@ def save_project(circuit: CircuitGraph, path: str | Path, keep_from: str | Path 
 
 def load_project(path: str | Path) -> CircuitGraph:
     """The first sheet of a project."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if data.get("schema") != SCHEMA:
-        raise ValueError(f"unsupported project schema {data.get('schema')!r} (expected {SCHEMA})")
-    circuit = CircuitGraph()
-    circuit.load_dict(absolute_firmware(data, Path(path).resolve().parent))
+    data, circuit = read_project(path), CircuitGraph()
+    try:
+        circuit.load_dict(absolute_firmware(data, Path(path).resolve().parent))
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{Path(path).name} is damaged: {type(exc).__name__} {exc}") from exc
     return circuit
 
 
