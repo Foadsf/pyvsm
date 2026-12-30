@@ -9,20 +9,23 @@ differential ADC channels, the interface for external memory, JTAG.
 Two engines execute the program. The interpreter in this file is the plain reference. Code that
 runs often is translated to Python functions by `avr_translate`; both give the same state at the
 same cycle. Loops that wait for something are skipped up to the next event, without a change of
-the result: a state that repeats itself keeps repeating until an event happens.
+the result: a state that repeats itself keeps repeating until an event happens. With the compiled
+library of `native/` the instructions run in C instead, again with the same results.
 
 The clock is the CPU clock. Pin changes are recorded with the cycle at which they happen.
 """
 
 from __future__ import annotations
 
+from array import array
 from collections import deque
 from pathlib import Path
 import struct
 
 from .avr_chips import ATMEGA328P, CHIPS, Chip
-from .avr_decode import decode, is_two_words
+from .avr_decode import ILLEGAL, decode, is_two_words
 from .avr_timer import NEVER, Timer
+from .native import avr as accelerated
 from .serial_units import I2CController, shift_spi
 
 C, H, ZNV, SP, T = range(5)                 # indexes of AvrCore.flags
@@ -114,6 +117,7 @@ def load_image(path: str | Path, chip: Chip = ATMEGA328P) -> tuple[bytearray, di
 class AvrCore:
     translate = True        # False: interpreter only
     hot = 30                # visits of a jump target before it is translated
+    native = True           # use the compiled library where there is one
 
     def __init__(self, clock_hz: float = 16e6, chip: Chip | str = ATMEGA328P) -> None:
         self.clock_hz = clock_hz
@@ -221,6 +225,7 @@ class AvrCore:
 
     def _drop_translations(self) -> None:
         self.blocks: dict = {}
+        self._context = None
         self._heat: dict[int, int] = {}
 
     def set_breakpoints(self, addresses) -> None:
@@ -1247,6 +1252,9 @@ class AvrCore:
 
     def _execute(self, limit: int, first: bool = True) -> None:
         """Run until `limit` or until an event has to be handled."""
+        context = self.accelerator()
+        if context:
+            return self.run_native(context, limit, first)
         state, blocks, heat, decoded = self.state, self.blocks, self._heat, self._decoded
         translating, breakpoints = self.translate, self.breakpoints
         cycle, pc = self.cycles, self.pc
@@ -1307,6 +1315,76 @@ class AvrCore:
                 break
         self.pc, self.cycles = pc, cycle
 
+    # ------------------------------------------------------ the compiled library
+    def accelerator(self):
+        """The compiled core for this one, or None; `translate = False` asks for the interpreter alone."""
+        if not (self.native and self.translate):
+            return None
+        context = self._context
+        if context is None or context is not False and not context.fits(self):
+            context = self._context = accelerated.context(self) or False
+        return context or None
+
+    def register_kinds(self) -> tuple[bytearray, bytearray, array]:
+        """What the library may do itself with each address below the SRAM: for reads, for writes, and a mask."""
+        chip, size = self.chip, accelerated.IO_SPACE
+        readers, writers, masks = bytearray(size), bytearray(size), array("H", bytes(2 * size))
+        for a in range(self.ram_start):
+            writer = self._writers.get(a)
+            if a in self.pin_registers:
+                readers[a], masks[a] = accelerated.PIN, self._port_bit[a]
+            elif a not in self.volatile:
+                readers[a] = accelerated.MEMORY
+            if a < 0x20 or writer is None:
+                writers[a] = accelerated.MEMORY if a < 0x20 or a in PLAIN else accelerated.IGNORED
+            elif a in chip.port_registers and a not in self.pin_registers:      # what is there already changes nothing
+                writers[a], masks[a] = accelerated.SAME, chip.port_masks[chip.port_registers[a]]
+            elif writer == self._write_control:
+                writers[a], masks[a] = accelerated.SAME, chip.extra.get(a, 0xFF)
+        for a, kind in ((SPL, accelerated.STACK_LOW), (SPH, accelerated.STACK_HIGH), (SREG, accelerated.STATUS)):
+            readers[a] = writers[a] = kind
+        return readers, writers, masks
+
+    def run_native(self, context, limit: int, first: bool) -> None:
+        """``_execute`` with the compiled library.
+
+        It runs what it can and asks for each access to a peripheral; the CPU state stays over there meanwhile, only the
+        cycle counter is brought up to date. The interpreter does the rest."""
+        state, go = self.state, context.go
+        context.store(self, limit, first)
+        while True:
+            why = go()
+            if why == accelerated.STORE or why == accelerated.LOAD:
+                effects, value = self.effects, 0
+                self.cycles = context.cycles()
+                self.now, address, written = context.access()
+                try:
+                    if why == accelerated.LOAD:
+                        value = self.io_read(address)
+                    elif address == WDTCSR:
+                        self.wdt_from = context.watchdog()
+                        self.io_write(address, written)
+                        context.watchdog(self.wdt_from)
+                    else:
+                        self.io_write(address, written)
+                except BaseException:
+                    context.load(self)                      # the state is that before the instruction
+                    raise
+                context.reply(self, value, state[DIRTY], self.effects != effects)
+            elif why == accelerated.DECODE:
+                context.decode(self)
+            else:
+                context.load(self)
+                if why == accelerated.LIMIT:
+                    return
+                if why == accelerated.BREAK:
+                    self.stopped_at = self.pc * 2
+                    return
+                self._interpret()
+                if state[DIRTY] or self.sleeping or self.cycles >= limit:
+                    return
+                context.store(self, limit, False)
+
     def step(self) -> int:
         """Execute one instruction or enter one interrupt; returns the cycles it took."""
         before = self.cycles
@@ -1345,13 +1423,20 @@ class AvrCore:
         self.state[SYNC] = 0
 
     # ------------------------------------------------------------- interpreter
-    def _decode(self, pc: int):
+    def instruction(self, pc: int) -> tuple:
+        """(name, a, b, c, words) of the instruction at a word address, see `avr_decode`."""
         flash = self.flash
         op = flash[2 * pc] | flash[2 * pc + 1] << 8
         after = 2 * pc + 2 & 2 * self.word_mask + 1
-        name, a, b, c, words = decode(op, flash[after] | flash[after + 1] << 8, pc, self.chip.words)
-        if name == "ILLEGAL" or name[:4] == "ELPM" and self.chip.flash <= 0x10000 or name in ("EIJMP", "EICALL") and not self.chip.big:
-            entry = (self.op_ILLEGAL, (op, pc), -1)
+        found = decode(op, flash[after] | flash[after + 1] << 8, pc, self.chip.words)
+        if found[0][:4] == "ELPM" and self.chip.flash <= 0x10000 or found[0] in ("EIJMP", "EICALL") and not self.chip.big:
+            return ILLEGAL
+        return found
+
+    def _decode(self, pc: int):
+        name, a, b, c, words = self.instruction(pc)
+        if name == "ILLEGAL":
+            entry = (self.op_ILLEGAL, (self.flash[2 * pc] | self.flash[2 * pc + 1] << 8, pc), -1)
         elif name in ("LD", "ST"):
             entry = (self._handlers[name], (a, *b, c), pc + 1)
         else:

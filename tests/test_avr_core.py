@@ -81,7 +81,7 @@ def test_translated_code_equals_the_interpreter(seed):
     code, cores = random_program(seed), []
     for translate in (False, True):
         core = AvrCore()
-        core.translate, core.hot = translate, 2
+        core.translate, core.native, core.hot = translate, False, 2
         core.load_flash(code)
         cores.append(core)
     slow, fast = cores
@@ -101,7 +101,7 @@ def test_both_engines_run_the_examples_alike(firmware):
     results = []
     for translate in (False, True):
         core = AvrCore()
-        core.translate = translate
+        core.translate, core.native = translate, False
         core.load_file(EXAMPLES / firmware)
         core.set_analog([2.5] * 6, 5.0)
         core.set_input("D", 4)
@@ -432,7 +432,7 @@ def test_a_delay_is_skipped_also_when_it_was_interrupted_midway():
     states = []
     for translate in (True, False):
         core = boot(*program, translate=translate)
-        core.hot = 2
+        core.native, core.hot = False, 2
         for step in range(400):
             core.run_until(core.cycles + 4001 + step % 7)
         states.append((core.cycles, core.pc, bytes(core.mem[:32]), core.sreg))
