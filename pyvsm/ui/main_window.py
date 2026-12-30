@@ -510,10 +510,11 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         comp_refs = [r for r in refs if r in self.circuit.components]
         wire_refs = [r for r in refs if r in self.circuit.wires]
         co = self.coordinator
-        ext = co.extracted if co and co.extracted else self.compiler.extract(self.circuit)
+        solved = co.extracted if co else None
+        ext = solved or self.compiler.extract(self.circuit)
         volts = co.latest_node_voltages if co else None
         self.inspector.inspect(self.circuit, comp_refs[0] if comp_refs else None, ext, volts)
-        net_msg = self.scene.highlight_net_for_wire(wire_refs[0] if wire_refs else None)
+        net_msg = self.scene.highlight_net_for_wire(wire_refs[0] if wire_refs else None, None if solved else ext)
         if net_msg:
             self._set_hint(net_msg)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
 from ..model import BUILT_IN_MCUS, DEVICE_KINDS, CircuitGraph, ComponentKind, Point
@@ -77,6 +78,29 @@ def _strictly_inside(p: Point, a: Point, b: Point) -> bool:
     return False
 
 
+class _PointIndex:
+    """Points by row and by column: which of them a wire runs over, without a look at all the others."""
+
+    def __init__(self, points) -> None:
+        self.rows: dict[int, list] = {}
+        self.columns: dict[int, list] = {}
+        for x, y in points:
+            self.rows.setdefault(y, []).append(x)
+            self.columns.setdefault(x, []).append(y)
+        for line in (*self.rows.values(), *self.columns.values()):
+            line.sort()
+
+    def inside(self, a: Point, b: Point) -> list[Point]:
+        """Every point for which `_strictly_inside` holds."""
+        if a[0] == b[0]:
+            line, (low, high) = self.columns.get(a[0], ()), sorted((a[1], b[1]))
+            return [(a[0], y) for y in line[bisect_right(line, low):bisect_left(line, high)]]
+        if a[1] == b[1]:
+            line, (low, high) = self.rows.get(a[1], ()), sorted((a[0], b[0]))
+            return [(x, a[1]) for x in line[bisect_right(line, low):bisect_left(line, high)]]
+        return []
+
+
 def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
     bus = bus_rules.analyse(circuit) if circuit.buses else None
     uf = _UnionFind()
@@ -98,11 +122,10 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
         uf.add(w.end)
         uf.union(w.start, w.end)
     # T-junctions: any known point landing in the interior of a wire joins that wire.
-    points = list(uf.parent)
+    along = _PointIndex(uf.parent)
     for w in circuit.wires.values():
-        for p in points:
-            if p not in (w.start, w.end) and _strictly_inside(p, w.start, w.end):
-                uf.union(p, w.start)
+        for p in along.inside(w.start, w.end):
+            uf.union(p, w.start)
     for g in gnd_points[1:]:  # every ground symbol is the same net
         uf.union(g, gnd_points[0])
 

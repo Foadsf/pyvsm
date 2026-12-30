@@ -214,10 +214,15 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self.show_title_block = bool(on)
         self._rebuild_title_block()
 
-    def highlight_net_for_wire(self, wire_id: str | None) -> str:
-        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary."""
+    def highlight_net_for_wire(self, wire_id: str | None, ext=None) -> str:
+        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary.
+
+        `ext`: the nets of the sheet as it is, if the caller has them already."""
         from ..netlist import extract_netlist
-        ext = self._results["ext"] if self._results else extract_netlist(self.circuit)
+        if self._results:
+            ext = self._results["ext"]
+        elif wire_id and ext is None:
+            ext = extract_netlist(self.circuit)
         node = ext.wire_to_node.get(wire_id) if wire_id else None
         self._highlighted_node = node
         highlight_col = QColor("#ffbe0b")

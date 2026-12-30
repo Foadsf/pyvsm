@@ -112,3 +112,19 @@ def test_mcu_static_level_drives_pin():
     g.set_param(ref, "PA0", "5")
     deck = NetlistCompiler().to_spice(g)
     assert "VMCU1_PA0 MCU1_PA0_drv 0 DC 5" in deck
+
+
+def test_the_index_of_points_finds_what_a_comparison_with_every_point_finds():
+    import random
+
+    from pyvsm.netlist.extractor import _PointIndex, _strictly_inside
+    rng = random.Random(4)
+    points = {(rng.randrange(12), rng.randrange(12)) for _ in range(60)}
+    index, found = _PointIndex(points), 0
+    for _ in range(2000):
+        a = rng.randrange(12), rng.randrange(12)
+        b = rng.choice(((a[0], rng.randrange(12)), (rng.randrange(12), a[1]), (rng.randrange(12), rng.randrange(12)), a))
+        expected = sorted(p for p in points if _strictly_inside(p, a, b))
+        assert sorted(index.inside(a, b)) == expected
+        found += len(expected)
+    assert found > 1000
