@@ -5,10 +5,12 @@ PyVSM can offer the controllers of a circuit to a debugger, with or without its 
 | Controller (built-in core) | Debuggers it was tested with |
 |---|---|
 | STM32F407 (Cortex-M4F) | `gdb-multiarch` 17.1, `lldb` 23.1 |
+| STM32F103 (Cortex-M3), STM32F401/F405/F411 | the same port; not tried with a debugger yet (the Cortex-M3 has no FPU registers) |
 | MSP430G2553 | `gdb-multiarch` 17.1, `lldb` 23.1 |
 | ATmega328P | `avr-gdb` 17.2, `lldb` 23.1 |
+| ATtiny85, ATmega8 | `avr-gdb` 17.2 |
 
-The 8051, the PIC controllers, the Python script part and the ATmega328P through libsimavr have no GDB port. The larger ATmega chips use the same port as the ATmega328P, but only the latter was tried with `avr-gdb`.
+The 8051, the PIC controllers, the Python script part and the ATmega328P through libsimavr have no GDB port. The other AVR chips of the built-in core use the same port, but only the three in the table were tried with a debugger.
 
 ## Start in the window
 

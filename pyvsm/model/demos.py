@@ -257,6 +257,37 @@ def avr_source_debugging() -> CircuitGraph:
     return _finish(c)
 
 
+def stm32_blue_pill() -> CircuitGraph:
+    """STM32F103C8: the LED on PC13 blinks, the potentiometer on PA0 is measured and sent to a terminal."""
+    c = CircuitGraph()
+    path = Path(__file__).resolve().parents[1] / "examples" / "source_debug" / "bluepill.elf"
+    c.add_component(K.STM32F103, (30, 22), params={"firmware": str(path), "clock_hz": "72e6"}, ref="U1")
+    c.add_component(K.POWER_RAIL, (20, 3), params={"rail": "VDD", "voltage": "3.3", "drive_dc": True})
+    at = c.components["U1"].world_pins()
+    supply, ground, analog, sends, led = (at[name] for name in ("VDD", "VSS", "PA0", "PA9", "PC13"))
+    c.add_wire_path([(20, 3), (20, supply[1]), supply])
+    c.add_component(K.GND, (22, 46))
+    c.add_wire_path([ground, (22, ground[1]), (22, 46)])
+    c.add_component(K.POTENTIOMETER, (10, analog[1]), params={"value": "10k", "alpha": 0.5})
+    pot = c.components["POT1"].world_pins()
+    c.add_wire_path([(20, 3), (pot["A"][0], 3), pot["A"]])
+    c.add_component(K.GND, (pot["B"][0], pot["B"][1] + 3))
+    c.add_wire_path([pot["B"], (pot["B"][0], pot["B"][1] + 3)])
+    c.add_wire_path([pot["W"], analog])
+    c.add_component(K.LED, (44, led[1]), 180)
+    c.add_component(K.RESISTOR, (50, led[1]), params={"value": "560"})
+    diode, resistor = c.components["LED1"].world_pins(), c.components["R1"].world_pins()
+    c.add_wire_path([led, diode["K"]])                      # lit while PC13 is low
+    c.add_wire_path([diode["A"], resistor["A"]])
+    c.add_wire_path([resistor["B"], (54, led[1]), (54, 3), (20, 3)])
+    c.add_component(K.VIRTUAL_TERMINAL, (8, 40), params={"baud": "9600"})
+    terminal = c.components["VT1"].world_pins()
+    c.add_wire_path([sends, (16, sends[1]), (16, terminal["RX"][1]), terminal["RX"]])
+    c.add_probe((13, analog[1]), "PA0")
+    c.add_note("Blue Pill: turn the potentiometer during a run; VSM Debugger > Source shows bluepill.c", (4, 0))
+    return _finish(c)
+
+
 def _dac4(taken) -> CircuitGraph:
     """Four bus members through resistors that halve from bit to bit: OUT is the number on the bus divided by 3."""
     c = CircuitGraph()
@@ -316,11 +347,61 @@ FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "STM32 Source Debugging (RC oscillator)": stm32_source_debugging,
     "MSP430 Source Debugging (RC oscillator)": msp430_source_debugging,
     "ATmega328P Source Debugging (RC oscillator)": avr_source_debugging,
+    "STM32F103 Blue Pill (LED, ADC, UART)": stm32_blue_pill,
 }
 
 # Samples of more than one sheet: name -> sheets.
-SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets}
+def _filter_circuit() -> CircuitGraph:
+    """A first-order low pass whose resistor and capacitor each instance can set."""
+    c = CircuitGraph()
+    c.child = True
+    c.set_parameters({"R": "1k", "C": "100n"})
+    c.add_component(K.NET_LABEL, (0, 0), params={"label": "IN"})
+    c.add_component(K.RESISTOR, (6, 0), params={"value": "{R}"}, ref="R1")
+    c.add_component(K.CAPACITOR, (10, 4), 90, params={"value": "{C}"}, ref="C1")
+    c.add_component(K.GND, (10, 8))
+    c.add_component(K.NET_LABEL, (14, 0), params={"label": "OUT"})
+    for a, b in (((0, 0), (4, 0)), ((8, 0), (10, 0)), ((10, 0), (10, 2)), ((10, 0), (14, 0)), ((10, 6), (10, 8))):
+        c.add_wire(a, b)
+    return _finish(c)
 
-__all__ = ["SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+
+def units_and_sheet_values() -> list:
+    """A quad NAND and a dual op-amp drawn unit by unit, and one filter circuit used twice with other values."""
+    c = CircuitGraph()
+    c.add_component(K.V_SOURCE, (-9, 10), params={"waveform": "PULSE", "low": "0", "high": "5", "width": "0.5m",
+                                                  "period": "1m"}, ref="V1")
+    c.add_component(K.GND, (-9, 14), ref="GND2")          # the child sheet has GND1
+    c.add_component(K.POWER_RAIL, (-6, 24), params={"rail": "VCC", "voltage": "5"})
+    c.add_component(K.LOGIC_STATE, (6, 23), params={"high": True}, ref="LS1")
+    for ref, at in (("U1:A", (4, 8)), ("U1:B", (16, 8)), ("U1:C", (16, 22)), ("U1:D", (28, 22))):
+        c.add_component(K.LOGIC_IC, at, params={"device": "74HC00"}, ref=ref)
+    for ref, at in (("U2:A", (50, 8)), ("U2:B", (58, 22))):
+        c.add_component(K.OPAMP, at, params={"part": "LM358"}, ref=ref)
+    symbol = {"circuit": "FILTER", "ports": "IN:in:L:4;OUT:out:R:4", "width": "12", "height": "8"}
+    c.add_component(K.SHEET_SYMBOL, (26, 4), params=symbol, ref="FAST")
+    c.add_component(K.SHEET_SYMBOL, (36, 18), params={**symbol, "values": "R=10k"}, ref="SLOW")
+    paths = (
+        [(-9, 8), (-2, 8)], [(-2, 8), (-2, 7), (1, 7)], [(-2, 8), (-2, 9), (1, 9)], [(-9, 12), (-9, 14)],
+        [(7, 8), (10, 8)], [(10, 8), (10, 7), (13, 7)], [(10, 8), (10, 9), (13, 9)],
+        [(19, 8), (22, 8)], [(22, 8), (26, 8)], [(22, 8), (22, 16), (11, 16), (11, 21), (13, 21)], [(8, 23), (13, 23)],
+        [(19, 22), (22, 22)], [(22, 22), (22, 21), (25, 21)], [(22, 22), (22, 23), (25, 23)], [(31, 22), (36, 22)],
+        [(38, 8), (44, 8), (44, 7), (48, 7)], [(52, 8), (54, 8), (54, 12), (46, 12), (46, 9), (48, 9)],
+        [(48, 22), (52, 22), (52, 21), (56, 21)], [(60, 22), (62, 22), (62, 26), (54, 26), (54, 23), (56, 23)],
+        [(54, 8), (60, 8)], [(62, 22), (66, 22)],
+    )
+    for path in paths:
+        c.add_wire_path(path)
+    for label, at in (("SQ", (22, 8)), ("OUT1", (60, 8)), ("OUT2", (66, 22))):
+        c.add_probe(at, label)
+    c.add_note("U1:A to U1:D are one 74HC00, U2:A and U2:B one LM358; their hidden supply pins join VCC and GND.\n"
+               "FAST and SLOW are one circuit, FILTER, with its own resistor in SLOW.", (-6, 29))
+    c.set_simulation(duration_s=0.005, max_step_s=2e-6)
+    return [("ROOT SHEET 1", _finish(c).to_dict()), ("FILTER", _filter_circuit().to_dict())]
+
+
+SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets, "Units and sheet values": units_and_sheet_values}
+
+__all__ = ["stm32_blue_pill", "units_and_sheet_values", "SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
            "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
            "msp430_source_debugging", "avr_source_debugging", "Point"]

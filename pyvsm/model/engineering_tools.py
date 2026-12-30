@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import user_devices
+from . import packages, user_devices
 from .catalog import SPECS
 from . import hierarchy
 from .circuit import CircuitGraph
@@ -45,9 +45,12 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
     groups: dict[tuple[str, str, str], list[str]] = {}
     meta: dict[tuple[str, str, str], tuple[str, str]] = {}
     skip_kinds = {ComponentKind.GND, ComponentKind.NET_LABEL, ComponentKind.POWER_RAIL, ComponentKind.SHEET_SYMBOL}
+    counted: set[str] = set()           # a package is one part, however many of its units are placed
     for comp in circuit.components.values():
-        if comp.kind in skip_kinds:
+        base = packages.base_of(comp.ref)
+        if comp.kind in skip_kinds or base in counted or not comp.listed:
             continue
+        counted.add(base)
         spec = SPECS[comp.kind]
         number = entry_of(comp.kind, comp.params)
         primary_val = str(
@@ -67,7 +70,7 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
             primary_val = made["value"] if made["model"]["type"] != "kind" else primary_val or made["value"]
             summary = f"package={made['package']}" if made["package"] else ""
         key = (f"{comp.kind.value} {comp.device}".strip(), primary_val, summary)
-        groups.setdefault(key, []).append(comp.ref)
+        groups.setdefault(key, []).append(base)
         meta[key] = (title, category)
 
     rows: list[BomRow] = []
@@ -191,6 +194,9 @@ def diff_circuits(before: CircuitGraph, after: CircuitGraph,
             changes["kind"] = (bc.kind.value, ac.kind.value)
         if bc.rotation_deg != ac.rotation_deg:
             changes["rotation_deg"] = (str(bc.rotation_deg), str(ac.rotation_deg))
+        for k in ("simulated", "listed"):
+            if getattr(bc, k) != getattr(ac, k):
+                changes[k] = (str(getattr(bc, k)), str(getattr(ac, k)))
         for k in sorted(set(bc.params) | set(ac.params)):
             bv, av = str(bc.params.get(k, "")), str(ac.params.get(k, ""))
             if bv != av:

@@ -61,11 +61,16 @@ def _other_names(kind: str, part: str) -> str:
     return TABLES[kind][0][0][part]["type"] if "type" in TABLES[kind][0][0].get(part, {}) else ""
 
 
+_FAMILIES = {K.AT89S52: ("8051", "mcs-51 8051 8052"), K.AT89C2051: ("8051", "mcs-51 8051 20 pin"),
+             K.STM32F103: ("ARM Cortex-M3", "arm stm32 cortex blue pill"), K.STM32F4: ("ARM Cortex-M4F", "arm stm32 cortex black pill"),
+             K.MSP430G2: ("MSP430", "msp430 ti launchpad")}
+
+
 def _chip_entries():
     yield from (Entry(chip, f"{size} byte I2C EEPROM", SPECS[K.EEPROM_24C256].category, K.EEPROM_24C256, {"chip": chip},
                       f"eeprom memory at24 m24 {chip.replace('24C', '24LC')}") for chip, (size, *_) in EEPROM_SIZES.items())
     for kind, chips in CHIPS.items():
-        text, words = ("8051", "mcs-51 8051 8052") if kind == K.AT89S52 else ("AVR", "avr atmega arduino")
+        text, words = _FAMILIES.get(kind, ("AVR", "avr atmega arduino"))
         yield from (Entry(chip, f"{text} microcontroller (built-in core)", "Microcontrollers", kind, {"chip": chip}, words) for chip in chips)
 
 

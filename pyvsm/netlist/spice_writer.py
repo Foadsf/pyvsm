@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
+from ..model import (AVR_KINDS, BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
+from ..model import packages, parameters
 from ..model.part_numbers import parts_of
+from ..model.waves import spice_waveform
+from ..model.circuit import SOLVER
 from .extractor import ExtractedNetlist, extract_netlist
 
 R_CLOSED, R_OPEN, R_MIN = "1m", "1G", 1e-3
@@ -33,7 +36,7 @@ MODELS: dict[K, str] = {
 _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.PUSHBUTTON: "R",
                    K.POTENTIOMETER: "R", K.MCU_PLACEHOLDER: "R", K.OPAMP: "X", K.NE555: "X",
                    K.LM741: "X", K.OSCILLOSCOPE: "R", K.LOGIC_ANALYSER: "R", K.VIRTUAL_TERMINAL: "R",
-                   K.PATTERN_GEN: "V", K.SIGNAL_GEN: "V", K.COUNTER_TIMER: "R",
+                   K.PATTERN_GEN: "V", K.SIGNAL_GEN: "V", K.WAVE_SOURCE: "V", K.COUNTER_TIMER: "R",
                    K.I2C_DEBUGGER: "R", K.SPI_DEBUGGER: "R", K.VOLTMETER: "R", K.AMMETER: "V",
                    K.WATTMETER: "V", K.LOGIC_STATE: "V", K.LOGIC_PROBE: "R", K.DCLOCK: "V",
                    K.RELAY_SPDT: "S", K.DC_MOTOR: "R", K.BUZZER: "R", K.OPTOCOUPLER: "X",
@@ -55,6 +58,7 @@ R_SCOPE_INPUT = "1G"
 
 
 def element_name(kind: K, ref: str) -> str:
+    ref = ref.replace(":", "_")             # a unit of a package
     if kind in MCU_KINDS:
         return "X" + ref
     if kind == K.SHEET_SYMBOL:
@@ -66,6 +70,17 @@ def element_name(kind: K, ref: str) -> str:
     prefix = {K.V_SOURCE: "V", K.RESISTOR: "R", K.CAPACITOR: "C", K.INDUCTOR: "L",
               K.DIODE: "D", K.NPN: "Q", K.GND: "G"}.get(kind, "X")       # the parts of analog_library name their own
     return ref if ref.upper().startswith(prefix) else prefix + ref
+
+
+def _logic_package(base: str, p: dict, units: list, nodes: dict[str, str], lines: list[str]) -> list[str]:
+    """The one element of a logic chip that is drawn as units. Pins of units that are not placed stay open."""
+    from ..model.logic_parts import layout
+    from .logic_families import subcircuit
+    sub, text = subcircuit(p["device"], parse_spice_value(p["vcc"]))
+    wired = {pin.name: nodes[f"{unit.ref}.{pin.name}"] for unit in units for pin in unit.pins if f"{unit.ref}.{pin.name}" in nodes}
+    left, right = layout(p["device"])
+    pins = [wired.get(pin, f"nc_{base}_{index}") for index, pin in enumerate((*left, *right))]
+    return ([text] if text not in lines else []) + [f"X{base} {' '.join(pins)} {sub}"]
 
 
 def sense_name(ref: str) -> str:
@@ -106,6 +121,7 @@ class NetlistCompiler:
                  ac_source: str | None = None) -> str:
         """Build a deck. `initial_conditions` maps C/L refs to start voltage/current (IC=...).
         `analysis_cmd` (e.g. '.tran 1u 1m uic') is optional; engines add their own when it is omitted."""
+        circuit = circuit.for_simulation()
         ext = extracted or self.extract(circuit)
         ic = initial_conditions or {}
         n = ext.pin_to_node
@@ -113,7 +129,7 @@ class NetlistCompiler:
         ac_target = ac_source
         if ac_target == "auto":
             ac_target = next((c.ref for c in circuit.components.values()
-                              if c.kind in (K.V_SOURCE, K.SIGNAL_GEN)), None)
+                              if c.kind in (K.V_SOURCE, K.SIGNAL_GEN, K.WAVE_SOURCE)), None)
         used = {c.kind for c in circuit.components.values()}
         lines += [MODELS[k] for k in MODELS if k in used]
         if (used & {K.SEVEN_SEG, K.LED_BARGRAPH, K.OPTOCOUPLER}) and K.LED not in used:
@@ -127,6 +143,12 @@ class NetlistCompiler:
                     lines.append(GATE_SUBCKTS[gk.value])
         driven_rails: set[str] = set()
         subcircuits: dict[str, str] = {}        # by name, those that stand in the deck
+        units = packages.packages(circuit.components)
+        emitted: set[str] = set()               # logic packages: one element for all their units
+        unit_supplies = {f"{c.ref}.{pin}" for group in units.values() for c in group
+                         for pin in packages.supply_pin_names(c.kind, c.params)}
+        supplied = {node for pin, node in n.items() if pin not in unit_supplies
+                    and circuit.components[pin.partition(".")[0]].kind != K.NET_LABEL} | {"0"}
         from .native_models import ne555_model, lm741_model, tlc555_model
         def timer_resolver(comp):
             resolver = tlc555_model if comp.params.get("model_variant", "TLC555ng") == "TLC555ng" else ne555_model
@@ -146,11 +168,29 @@ class NetlistCompiler:
             p = create_component(kind, ref, comp.grid_pos, comp.rotation_deg, comp.params, device=comp.device).params
             p = {key: value.replace("µ", "u") if isinstance(value, str) else value
                  for key, value in p.items()}
+            if any(map(parameters.uses, p.values())):
+                raise ValueError(f"{ref}: a value names a parameter that no subcircuit sheet declares")
 
             def node(pin: str) -> str:
                 return n[f"{ref}.{pin}"]
 
             name = element_name(kind, ref)
+            if ":" in ref:
+                base = packages.base_of(ref)
+                if kind == K.LOGIC_IC:
+                    if base not in emitted:
+                        emitted.add(base)
+                        lines += _logic_package(base, p, units[base], n, lines)
+                    continue
+                safe = ref.replace(":", "_")
+                for index, pin in enumerate(("V+", "V-")):      # a supply that nothing is on still needs a way to ground
+                    if node(pin) not in supplied:
+                        lines.append(f"R{safe}_s{index} {node(pin)} 0 10Meg")
+                        supplied.add(node(pin))
+                from .analog_library import lines as library_lines
+                made = library_lines(replace(comp, ref=safe), p, node)    # the models name their elements after the part
+                lines += [line for line in made if not (line.startswith((".model", ".subckt")) and line in lines)]
+                continue
             if mcu_lines is not None and ref in mcu_lines:
                 lines.extend(mcu_lines[ref])
                 continue
@@ -283,6 +323,13 @@ class NetlistCompiler:
                           K.COUNTER_TIMER, K.I2C_DEBUGGER, K.SPI_DEBUGGER):
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 {R_SCOPE_INPUT}")
+            elif kind == K.WAVE_SOURCE:
+                try:
+                    waveform = spice_waveform(p, circuit.base_dir)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"{ref}: {exc}") from exc
+                ac_tail = " AC 1" if ac_target == ref else ""
+                lines.append(f"{name} {node('+')} {node('-')} DC {p['offset']}{ac_tail} {waveform}")
             elif kind == K.SIGNAL_GEN:
                 wf = str(p["waveform"]).upper()
                 amp = parse_spice_value(p["amplitude"])
@@ -495,7 +542,14 @@ class NetlistCompiler:
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node('GND')} 10Meg" if pin.name[:2] == "P0" else f"{node('GND')} 100k" if
                           pin.name == "RST" else f"{node('VCC')} 30k") for pin in comp.pins if pin.name not in ("VCC", "GND")]
-            elif kind in (K.ATMEGA1284P, K.ATMEGA2560):     # after a reset every pin is an input
+            elif kind in (K.STM32F103, K.STM32F4, K.MSP430G2, K.AT89C2051):     # after a reset
+                supply, ground = ("VDD", "VSS") if kind in (K.STM32F103, K.STM32F4) else ("VCC", "GND")
+                lines.append(f"R{ref}_pwr {node(supply)} {node(ground)} 500")
+                for pin in comp.pins:
+                    if pin.name not in (supply, ground):    # the 8051 has weak pull-ups except on the comparator inputs
+                        weak = kind == K.AT89C2051 and pin.name not in ("RST", "P1_0", "P1_1")
+                        lines.append(f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node(supply)} 30k" if weak else f"{node(ground)} 10Meg"))
+            elif kind in AVR_KINDS - {K.ATMEGA328P}:        # after a reset every pin is an input
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]
             elif kind in DEVICE_KINDS:                      # as after power-on; only a live simulation runs the model
@@ -527,6 +581,12 @@ class NetlistCompiler:
                     if level in ("0", "5"):  # static digital output through 100 ohm
                         lines.append(f"V{ref}_{pin} {ref}_{pin}_drv 0 DC {level}")
                         lines.append(f"R{ref}_{pin}_o {node(pin)} {ref}_{pin}_drv 100")
+        for probe in circuit.probes.values():
+            loaded = ext.point_to_node.get(probe.grid_pos)
+            if probe.load and loaded and loaded != "0":
+                lines.append(f"Rload_{probe.probe_id} {loaded} 0 {probe.load:.9g}")
+        if solver := [f"{key}={value}" for key, value in circuit.simulation.items() if key in SOLVER]:
+            lines.append(".options " + " ".join(solver))
         if analysis_cmd:
             lines.append(analysis_cmd)
         lines.append(".end")

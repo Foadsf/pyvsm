@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import packages, parameters
 from .buses import is_bus_label, members
 from .types import ComponentInstance, ComponentKind as K, Pin
 
@@ -185,7 +186,60 @@ def scoped(label: str, scope: str, global_names: set[str]) -> str:
         return scope + label             # the bus check reports it
 
 
-def expand(sheets):
+def _values(part: dict, scope_values: dict, name: str, problems: list) -> dict | None:
+    """The values of a part with the parameters of its instance, checked; None if they need no parameters."""
+    from .catalog import SPECS, check_together, validate_param          # lazy: the catalog imports this module
+    params = part.get("params", {})
+    if not any(map(parameters.uses, params.values())):
+        return None
+    made = {key: parameters.substitute(value, scope_values) if isinstance(value, str) else value for key, value in params.items()}
+    if any(map(parameters.uses, made.values())):
+        return made                             # an undeclared name: the circuit check says which
+    kind = K(part["kind"])
+    specs = {s.name: s for s in SPECS[kind].params}
+    try:
+        made = {key: validate_param(specs[key], value) if key in specs else value for key, value in made.items()}
+        check_together(kind, made)
+    except ValueError as exc:
+        problems.append(["error", "ERC_BAD_VALUE", f"{name}: with the values of this instance, {exc}", [name]])
+        return dict(params)
+    return made
+
+
+def _instance_values(symbol: dict, child: dict, outer: dict, name: str, problems: list) -> dict:
+    """The parameters of one instance: the defaults of the sheet, and what its symbol sets."""
+    declared = child.get("parameters", {})
+    try:
+        own = parameters.parse_values(symbol.get("params", {}).get("values"))
+    except ValueError as exc:
+        problems.append(["error", "ERC_BAD_VALUE", f"{name}: {exc}", [name]])
+        own = {}
+    if unknown := sorted(own.keys() - declared.keys()):
+        problems.append(["warning", "ERC_UNKNOWN_PARAMETER",
+                         f"{name} sets {', '.join(unknown)}, which its circuit does not declare.", [name]])
+    # A value may pass on a parameter of the sheet that the symbol is on.
+    return {key: parameters.substitute(own.get(key, default), outer) for key, default in declared.items()}
+
+
+def dedupe(flat) -> list:
+    """Rename the second of two parts with one reference, in place, and report it."""
+    problems: list = []
+    taken: set[str] = set()
+    for _name, data in flat:
+        for i, part in enumerate(data["components"]):
+            ref = part["ref"]
+            while ref in taken:
+                base, letter = packages.split(ref)
+                ref = base + "_2" + (":" + letter if letter else "")
+            if ref != part["ref"]:
+                code, what = ("ERC_DUPLICATE_UNIT", "two units") if ":" in ref else ("ERC_DUPLICATE_REF", "two parts")
+                problems.append(["error", code, f"{part['ref']} names {what}; rename one.", [part["ref"]]])
+                data["components"][i] = {**part, "ref": ref}
+            taken.add(ref)
+    return problems
+
+
+def expand(sheets, resolved: dict | None = None):
     """One sheet per root sheet and per child instance.
 
     Returns the sheets, `places` ((index of the project sheet, path of symbol names) -> (index, suffix)) and problems."""
@@ -200,7 +254,7 @@ def expand(sheets):
     reached: set[str] = set()
     count = 0
 
-    def visit(index, name, data, path, chain, global_names):
+    def visit(index, name, data, path, chain, global_names, values):
         nonlocal count
         suffix = "".join("_" + part for part in path)
         scope = "".join(part + "/" for part in path)
@@ -209,19 +263,32 @@ def expand(sheets):
         out.pop("child", None)
         flat.append(("/".join(path) or name, out))
         symbols = []
+        labels = {m for x in data.get("components", []) if x.get("kind") == K.NET_LABEL.value
+                  for m in _members(str(x.get("params", {}).get("label", "")).strip())}
         for c in data.get("components", []):
             if c.get("kind") == K.SHEET_SYMBOL.value:
                 symbols.append(c)
                 continue
-            made = {**c, "ref": c["ref"] + suffix}
+            made = {**c, "ref": packages.with_suffix(c["ref"], suffix)}
             if scope and c.get("kind") == K.NET_LABEL.value:
                 label = str(c.get("params", {}).get("label", "")).strip()
                 made["params"] = {**c["params"], "label": scoped(label, scope, global_names)}
+            if (own := _values(c, values, made["ref"], problems)) is not None:
+                made["params"] = own
+                if resolved is not None:
+                    resolved[made["ref"]] = own
+            if scope and ":" in c["ref"]:       # the supply may be a net of this sheet alone, such as a port
+                unit = ComponentInstance.from_dict(c)
+                if unit.kind in packages.KINDS:
+                    nets = {key: scoped(net, scope, global_names)
+                            for key, net in zip(("vcc_net", "gnd_net"), packages.supply_nets(unit)) if net in labels}
+                    made["params"] = {**made["params"], **nets}
             out["components"].append(made)
         for p in data.get("probes", []):
             out["probes"].append({**p, "label": scope + p["label"]})
         for p in data.get("current_probes", []):
-            out["current_probes"].append({**p, "label": scope + p["label"], "component_ref": p["component_ref"] + suffix})
+            out["current_probes"].append({**p, "label": scope + p["label"],
+                                          "component_ref": packages.with_suffix(p["component_ref"], suffix)})
         for c in symbols:
             ref, circuit = c["ref"], circuit_of(c.get("params", {}))
             child = children.get(circuit)
@@ -243,46 +310,37 @@ def expand(sheets):
                 # A port is a name of its own, also where another sheet has a rail of that name. A rail on the
                 # child sheet itself wins, because it stands on the same wires.
                 ports = {name for pin in symbol.world_pins() for name in _members(pin)}
+                own_values = _instance_values(c, child[1], values, ref + suffix, problems)
                 own_rails = _global_names([("", child[1])])
                 inner = rails - (ports - own_rails)
                 if shared := sorted(ports & own_rails):
                     problems.append(["warning", "ERC_PORT_IS_RAIL",
                                      f"{ref}{suffix}: circuit {circuit} has a port and a power terminal named {', '.join(shared)}; "
                                      "the port is joined to that supply of the whole project.", [ref + suffix]])
-                labels = {str(x.get("params", {}).get("label", "")).strip() for x in child[1].get("components", [])
-                          if x.get("kind") == K.NET_LABEL.value}
+                terminals = {str(x.get("params", {}).get("label", "")).strip() for x in child[1].get("components", [])
+                             if x.get("kind") == K.NET_LABEL.value}
                 for pin, (x, y) in symbol.world_pins().items():
                     out["tags"].append([x, y, scoped(pin, scope + ref + "/", inner)])
-                    if pin not in labels and not (is_bus_label(pin) and set(_members(pin)) <= labels):
+                    if pin not in terminals and not (is_bus_label(pin) and set(_members(pin)) <= terminals):
                         problems.append(["warning", "ERC_PORT_NO_TERMINAL",
                                          f"{ref}{suffix}: circuit {circuit} has no terminal named {pin}.", [ref + suffix]])
-                visit(child[0], circuit, child[1], (*path, ref), (*chain, circuit), inner)
+                visit(child[0], circuit, child[1], (*path, ref), (*chain, circuit), inner, own_values)
 
     for index, (name, data) in enumerate(sheets):
         if not is_child(data):
-            visit(index, name, data, (), (), rails)
+            visit(index, name, data, (), (), rails, {})
     for name, (_index, data) in children.items():
         if name not in reached and data.get("components"):
             problems.append(["warning", "ERC_UNUSED_CIRCUIT", f"No sheet symbol uses circuit {name}; its parts are not simulated.", []])
-    taken: set[str] = set()
-    for _name, data in flat:
-        for i, part in enumerate(data["components"]):
-            ref = part["ref"]
-            while ref in taken:
-                ref += "_2"
-            if ref != part["ref"]:
-                problems.append(["error", "ERC_DUPLICATE_REF",
-                                 f"{part['ref']} is used by a part and by a part of a subcircuit; rename one.", [part["ref"]]])
-                data["components"][i] = {**part, "ref": ref}
-            taken.add(ref)
+    problems += dedupe(flat)
     return flat, places, problems
 
 
 def locate(places: dict, ref: str) -> tuple[int, tuple, str] | None:
     """(project sheet, path, reference on that sheet) of a reference of the flat circuit; the longest suffix wins."""
     for (index, path), (_area, suffix) in sorted(places.items(), key=lambda item: -len(item[1][1])):
-        if suffix and ref.endswith(suffix):
-            return index, path, ref[:-len(suffix)]
+        if (local := packages.without_suffix(ref, suffix)) is not None:
+            return index, path, local
     return None
 
 
@@ -290,6 +348,6 @@ def valid_name(name: str) -> bool:
     return re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) is not None
 
 
-__all__ = ["DIRECTIONS", "MAX_INSTANCES", "Port", "SIDES", "check_port_name", "circuit_of", "expand", "format_ports", "is_child",
+__all__ = ["DIRECTIONS", "MAX_INSTANCES", "Port", "SIDES", "check_port_name", "circuit_of", "dedupe", "expand", "format_ports", "is_child",
            "locate", "needed", "parse_ports", "port_pins", "port_point",
            "ports_as_text", "ports_from_text", "reaches", "scoped", "size", "used_circuits", "valid_name"]

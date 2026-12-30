@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from ..model import ComponentKind as K, chip_name, parse_spice_value
+from ..model import AVR_KINDS, ComponentKind as K, chip_name, parse_spice_value
 from ..mcu.common import Drive, MCUError
 
 R_DRIVE, R_PULL, R_OFF = 100.0, 20e3, 1e9
@@ -387,14 +387,17 @@ class CortexLive(_CycleCore):
         self.attach()
 
     def set_inputs(self, volts, vdd):
+        from ..silicon.stm32_chips import ADC_CHANNELS
         self.cpu.vref = vdd or 3.3
-        for name, letter in (("GPIOA", "A"), ("GPIOB", "B")):
+        for letter in "AB":                                 # the ports of the symbol: PC0 to PC5, channels 10 to 15, are missing
             value = 0
             for bit in range(8):
-                v = volts.get(f"P{letter}{bit}", 0.0)
+                pin = f"P{letter}{bit}"
+                v = volts.get(pin, 0.0)
                 value |= (v > vdd / 2) << bit
-                self.cpu.adc_inputs[bit if letter == "A" else 8 + bit] = v
-            self.cpu.gpio[name].ext_in = value
+                if pin in ADC_CHANNELS:
+                    self.cpu.adc_inputs[ADC_CHANNELS[pin]] = v
+            self.cpu.set_port_input(f"GPIO{letter}", value)
 
     def pins(self):
         out = {}
@@ -414,8 +417,9 @@ class CortexLive(_CycleCore):
 
     def input_moved(self, pin, volts):
         if pin not in ("TX", "RX"):
-            port, bit = self.cpu.gpio[f"GPIO{pin[1]}"], int(pin[2:])
-            port.ext_in = port.ext_in & ~(1 << bit) | (volts - self.vss > (self.vdd - self.vss) / 2) << bit
+            name, bit = f"GPIO{pin[1]}", int(pin[2:])
+            old = self.cpu.gpio[name].ext_in
+            self.cpu.set_port_input(name, old & ~(1 << bit) | (volts - self.vss > (self.vdd - self.vss) / 2) << bit)
 
     def receiver_baud(self, pin):
         usart = self.cpu.usarts[self._tx_unit]
@@ -439,6 +443,85 @@ class CortexLive(_CycleCore):
 
     def messages(self):
         return self.cpu.warnings + ([self.baud_note] if self.baud_note else [])
+
+
+class Stm32Live(CortexLive):
+    """STM32F103, F401, F405 and F411 with the pins of their packages (`silicon/stm32_core.py`)."""
+    receivers: tuple[str, ...] = ()
+
+    def __init__(self, comp, base_dir):
+        from ..silicon.stm32_core import make_core
+        clock = parse_spice_value(comp.params["clock_hz"])
+        _CycleCore.__init__(self, comp, base_dir, make_core(chip_name(comp), clock, False), clock)
+        self.label = "built-in Cortex-M3" if self.cpu.m3 else "built-in Cortex-M4F"
+        firmware = self.firmware()
+        if firmware:
+            self.cpu.load_file(firmware)
+        else:
+            self.cpu.load_vector_and_code(b"\xFE\xE7")      # B .
+        self.letters = sorted({pin[1] for pin in self.io_pins})
+        if self.cpu.chip.family == "F1":                    # wherever AFIO may put them
+            self.receivers = tuple(pin for pin in ("PA3", "PA10", "PB7", "PB11", "PC11") if pin in self.io_pins)
+        else:
+            places = {f"P{port[-1]}{bit}" for pins in self.cpu.rx_pins.values() for port, bit, _ in pins}
+            self.receivers = tuple(pin for pin in self.io_pins if pin in places)
+        self.attach()
+
+    def set_inputs(self, volts, vdd):
+        from ..silicon.stm32_chips import ADC_CHANNELS
+        cpu = self.cpu
+        cpu.vref = vdd or 3.3
+        values = dict.fromkeys(self.letters, 0)
+        for pin in self.io_pins:
+            v = volts.get(pin, 0.0)
+            if v > vdd / 2:
+                values[pin[1]] |= 1 << int(pin[2:])
+            if pin in ADC_CHANNELS:
+                cpu.adc_inputs[ADC_CHANNELS[pin]] = v
+        for letter, value in values.items():
+            cpu.set_port_input(f"GPIO{letter}", value)
+
+    def pins(self):
+        return {pin: self.pin_state(pin) for pin in self.io_pins}
+
+    def _usart(self, pin):
+        """Name of the USART that listens to a pin, or None."""
+        return self.cpu.receiving(f"GPIO{pin[1]}", int(pin[2:]))
+
+    def receiver_baud(self, pin):
+        name = self._usart(pin)
+        return self.cycle_hz / self.cpu._bit_cycles(self.cpu.usarts[name]) if name else 0.0
+
+    def receiver_bits(self, pin):
+        name = self._usart(pin)
+        return self.cpu.usarts[name].data_bits() if name else 8
+
+    def deliver(self, pin, value):
+        name = self._usart(pin)
+        if name:
+            self.cpu.send_uart([value], name)
+
+    def arrived(self, pin, value):
+        name = self._usart(pin)
+        if name:
+            usart = self.cpu.usarts[name]
+            self.cpu.send_uart([value | usart.parity_error(value) << 9], name)
+            usart.rx_due = min(usart.rx_due, self.cpu.cycles)
+
+    def send_uart(self, data):
+        """Typed text goes to the first USART whose receiver is on."""
+        listening = [name for name, usart in self.cpu.usarts.items() if usart.cr1 & 0x2004 == 0x2004]
+        self.cpu.send_uart(data, listening[0] if listening else "USART1")
+
+    def messages(self):
+        notes = super().messages()
+        clock = self.cpu.hclk()
+        if clock and self.cpu.cycles > self.cycle_hz / 100 and abs(clock / self.cycle_hz - 1) > 0.01:
+            crystal = " (with an 8 MHz crystal)" if self.cpu.chip.family == "F1" else ""
+            notes = notes + [f"the firmware sets the CPU clock to {clock / 1e6:g} MHz{crystal}, the part is set to "
+                             f"{self.cycle_hz / 1e6:g} MHz: delays, timers and baud rates differ by that factor; "
+                             "set Clock of the part"]
+        return notes
 
 
 class Msp430Live(_CycleCore):
@@ -506,12 +589,102 @@ class Msp430Live(_CycleCore):
         return notes + ([f"watchdog reset the CPU {count} times; firmware must stop or serve WDTCTL"] if count else [])
 
 
+class Msp430G2Live(Msp430Live):
+    """The smaller MSP430G2x chips: the pins of the package, and the UART on P1.1 and P1.2 as on the chip."""
+    receivers: tuple[str, ...] = ()
+
+    def __init__(self, comp, base_dir):
+        from ..silicon.msp430_variants import MSP430G2Core
+        clock = parse_spice_value(comp.params["clock_hz"])
+        _CycleCore.__init__(self, comp, base_dir, MSP430G2Core(chip_name(comp), clock), clock)
+        self.label = "built-in MSP430"
+        firmware = self.firmware()
+        if firmware:
+            self.cpu.load_file(firmware)
+        else:                                       # stop the watchdog, JMP $
+            self.cpu.load_code(b"\xB2\x40\x80\x5A\x20\x01\xFF\x3F", 0x10000 - self.cpu.chip.flash)
+        if self.cpu.chip.usci:
+            self.receivers = ("P1_1",)
+        self.attach()
+
+    def set_inputs(self, volts, vdd):
+        self.cpu.vref = vdd or 3.3
+        for port in (1, 2):
+            value = 0
+            for bit in range(8):
+                v = volts.get(f"P{port}_{bit}", 0.0)
+                value |= (v > vdd / 2) << bit
+                if port == 1:
+                    self.cpu.adc_inputs[bit] = v
+            self.cpu.set_port_input(f"P{port}", value)
+
+    def pins(self):
+        return {pin: self.pin_state(pin) for pin in self.io_pins}
+
+    def input_moved(self, pin, volts):
+        old, mask = self.cpu.p1_ext if pin[1] == "1" else self.cpu.p2_ext, 1 << int(pin[3])
+        value = old | mask if volts - self.vss > (self.vdd - self.vss) / 2 else old & ~mask
+        if value != old:
+            self.cpu.set_port_input(pin[:2], value)
+
+    def receiver_baud(self, pin):
+        mem = self.cpu.mem                          # P1.1 is UCA0RXD with its bits in P1SEL and P1SEL2
+        if pin not in self.receivers or not mem[0x26] & mem[0x41] & 2 or mem[0x61] & 1 or mem[0x60] & 1:
+            return 0.0
+        return self.cycle_hz / self.cpu._bit_cycles()
+
+    def send_uart(self, data):
+        if not self.cpu.chip.usci:
+            raise MCUError(f"{self.ref}: the {self.cpu.chip.name} has no UART")
+        self.cpu.send_uart(data)
+
+
+class At89C2051Live(Mcs51Live):
+    """AT89C2051 and AT89C4051: ports 1 and 3 and the comparator on P1.0 and P1.1."""
+
+    def __init__(self, comp, base_dir):
+        from ..mcu.at89c2051_core import AT89C2051Core
+        clock, chip = parse_spice_value(comp.params["clock_hz"]), chip_name(comp)
+        _CycleCore.__init__(self, comp, base_dir, AT89C2051Core(clock, chip), clock / 12)
+        self.label = f"built-in {chip}"
+        self.digital_pins = tuple(pin for pin in self.io_pins if pin != "RST")
+        self.ports = ("P1", "P3")
+        self.analog = {"P1_0": 0.0, "P1_1": 0.0}
+        firmware = self.firmware()
+        if firmware:
+            self.cpu.load_hex_file(firmware)
+        else:
+            self.cpu.load_binary(b"\x80\xFE")
+        self.attach()
+
+    def _compare(self):
+        self.cpu.set_comparator(self.analog["P1_0"] > self.analog["P1_1"])
+
+    def set_inputs(self, volts, vdd):
+        super().set_inputs(volts, vdd)
+        self.analog = {pin: volts.get(pin, 0.0) for pin in self.analog}
+        self._compare()
+
+    def input_moved(self, pin, volts):
+        super().input_moved(pin, volts)
+        if pin in self.analog:
+            self.analog[pin] = volts - self.vss
+            self._compare()
+
+    def pins(self):
+        levels = self.cpu.port_outputs()
+        return {pin: PULL_DOWN if pin == "RST" else LOW if not levels[pin] else FLOATING if pin in self.analog else QUASI_HIGH
+                for pin in self.io_pins}
+
+
 class AvrLive(_CycleCore):
     source_level = True
     # Flash, decoded and translated code stay; the timers hold the CPU and are saved on their own.
     constant = _CycleCore.constant | {"_decoded", "_handlers", "_writers", "_heat", "blocks", "timers", "_timer_of_pin", "_timer_at",
                                       "_listeners", "chip", "names", "_place", "_pin_at", "_port_bit", "pin_registers", "flag_registers",
-                                      "volatile", "_requests", "_numbers", "_usarts", "_rx_pins", "_tx_pins"}
+                                      "volatile", "_requests", "_numbers", "_usarts", "_rx_pins", "_tx_pins", "plain", "_units",
+                                      "_levelled", "_enables", "_watched_pins", "_usi", "counters", "_capturer", "_sources", "_timer_flags",
+                                      "_acks"}
     _STATES = {2: HIGH, 1: PULL_UP, 0: FLOATING, -2: LOW}
 
     def state_of(self, code) -> PinState:
@@ -554,8 +727,8 @@ class AvrLive(_CycleCore):
         self.cpu.state[1] = 1
 
     def receiver_baud(self, pin):
-        for n, (base, receiver, _) in enumerate(self.cpu.chip.usarts):
-            if receiver == pin and self.cpu.mem[base + 1] & 0x10:
+        for n, (_, receiver, _) in enumerate(self.cpu.chip.usarts):
+            if receiver == pin and self.cpu.mem[self.cpu._units[n][1]] & 0x10:
                 return self.cycle_hz / self.cpu._bit_cycles(n)
         return 0.0
 
@@ -563,13 +736,13 @@ class AvrLive(_CycleCore):
         self.cpu.send_uart([value], [receiver for _, receiver, _ in self.cpu.chip.usarts].index(pin))
 
     def receiver_bits(self, pin):
-        base = next(base for base, receiver, _ in self.cpu.chip.usarts if receiver == pin)
-        return self.cpu._data_bits(base) + (self.cpu.mem[base + 2] >> 5 & 1)
+        n = self.receivers.index(pin)
+        return self.cpu._data_bits(n) + (self.cpu.formats[n] >> 5 & 1)
 
     def arrived(self, pin, value):
         cpu = self.cpu
-        n, base = next((n, base) for n, (base, receiver, _) in enumerate(cpu.chip.usarts) if receiver == pin)
-        data, control = cpu._data_bits(base), cpu.mem[base + 2]
+        n = self.receivers.index(pin)
+        base, data, control = cpu._units[n][0], cpu._data_bits(n), cpu.formats[n]
         wrong = control & 0x20 and value.bit_count() & 1 != control >> 4 & 1
         cpu.send_uart([value & (1 << data) - 1 | bool(wrong) << 9], n)
         if not cpu.mem[base] & 0x80:                        # else it waits until the program has read the last one
@@ -582,6 +755,8 @@ class AvrLive(_CycleCore):
             raise MCUError(f"{self.ref}: the supply must be within 1.8..5.5 V, measured {vdd:.3g} V")
         cpu.hold_reset(vdd < 1.8 or volts.get(chip.reset or "RESET", vdd) < 0.2 * vdd)
         cpu.set_analog([volts.get(pin, 0.0) for pin in chip.adc], vdd)
+        if chip.aref:
+            cpu.aref = volts.get(chip.aref, 0.0)
         low, high = 0.4 * vdd, 0.6 * vdd
         before, values, places = cpu.external, dict.fromkeys(cpu.external, 0), self._places
         for name, level in volts.items():
@@ -845,7 +1020,8 @@ def unit_volts(unit, pin: str) -> float | None:
 
 
 CORES = {K.AT89C51: Mcs51Live, K.AT89S52: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
-         K.ATMEGA328P: AvrLive, K.ATMEGA1284P: AvrLive, K.ATMEGA2560: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+         K.STM32F103: Stm32Live, K.STM32F4: Stm32Live, K.MSP430G2: Msp430G2Live, K.AT89C2051: At89C2051Live,
+         **dict.fromkeys(AVR_KINDS, AvrLive), K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
 
 
 def make_core(comp, base_dir: Path) -> LiveCore:

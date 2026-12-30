@@ -1,6 +1,6 @@
 # Parts library
 
-Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 143 kinds of part and 540 part numbers (287 logic packages, 11 AVR and 4 8051 chips, 10 EEPROM sizes, the rest analog).
+Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 151 kinds of part and 570 part numbers (287 logic packages, 24 AVR, 8 STM32, 7 MSP430 and 6 8051 chips, 10 EEPROM sizes, the rest analog).
 
 ## 74 and 4000 series logic
 
@@ -44,6 +44,34 @@ Larger functions take 1.6 to 3 gate delays. Monostable pulses are K R C with K =
 - Flip-flops, latches and counters start at zero with the ngspice of the Windows programs; with older versions, as in Ubuntu, one whose clock or enable is high at the start may begin at one. Real parts start at random, so use their reset input where the first state matters.
 - The 4046 phase-locked loop is not there.
 - Analog switches (4051, 4052, 4053, 4066) are resistances of 50 to 400 ohm with no charge injection and no voltage limit.
+
+## Packages with several units
+
+A chip that holds several independent parts is drawn part by part: `U1:A`, `U1:B` and so on are one package `U1`. This applies to the logic chips whose gates, buffers or flip-flops are independent of each other (the 74HC00 has four units, the 74HC04 six, the 74HC74 two), to the dual and quad op-amps (LM358, LM324, TL072, TL074, TL082, TL084, NE5532, LM833, OPA2134, LMV358, TLV2372) and to the comparators LM393, LM2903 and LM339.
+
+![Units of several packages with some supply pins shown, and a group](renders/units_light.png)
+
+- **Which unit is placed.** Placing a device takes the first free letter of an existing package of the same device, in the order of the references, and starts a new package only when there is none. So four NAND gates placed one after the other are `U1:A` to `U1:D`, the fifth is `U2:A`, and a unit that was deleted is used again first. The part on the mouse shows the name it will get.
+- **One package, one set of values.** A change of the part number, a value or a supply net changes all units of the package, also those on other sheets.
+- **Swapping.** **Change Unit To** in the right-click menu, or the *Unit* field in the properties, makes a unit another one; if that one is in use, the two swap their places.
+- **Re-annotating.** **Design > Annotate References** numbers all parts anew, sheet by sheet from the top left, and fills the packages: units of the same device with the same values share a package. Sheet symbols, ground symbols, labels and power terminals keep their names.
+- **Checks.** The circuit check lists the units of a package that are not placed, and reports a reference used both by a whole part and by units, and units of one package that differ.
+- **Bill of materials.** A package is one part.
+
+A logic chip without a unit letter (`U1`) stays one box with all its pins, as in projects made before. Placing from the window uses units where the chip has them.
+
+## Hidden supply pins
+
+A package drawn as units has no supply pins on the sheet. Its positive and negative supply join the nets of these names, as if a label stood on each pin:
+
+| Device | Positive | Negative |
+|---|---|---|
+| 74 series | VCC | GND |
+| CD4000 series | VDD | VSS |
+| LM358, LM324, LMV358, TLV2372, the comparators | VCC | GND |
+| Other op-amps | VCC | VEE |
+
+`VSS` is ground if nothing on the sheet names a net `VSS`. The properties of a unit show the two nets and change them, and **Show the supply pins on the sheet** draws them, named, so that wires can be connected to them. The circuit check says so when nothing drives a supply net: place a power terminal of that name, or a source on a net with that label. On a child sheet the name of a label or a port of that sheet is the net of the instance.
 
 ## Analog parts by part number
 

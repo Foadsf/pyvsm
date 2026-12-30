@@ -151,8 +151,14 @@ class CortexTarget(CoreTarget):
     architecture, triple = "arm", "thumbv7em-none-unknown-eabi"
     registers = _CORE + _SYSTEM + _VFP
 
+    def __init__(self, session, ref: str) -> None:
+        super().__init__(session, ref)
+        if self.cpu.m3:                                     # no FPU registers
+            self.triple, self.registers = "thumbv7m-none-unknown-eabi", _CORE + _SYSTEM
+
     def features(self):
-        return [("org.gnu.gdb.arm.m-profile", _CORE), ("org.gnu.gdb.arm.m-system", _SYSTEM), ("org.gnu.gdb.arm.vfp", _VFP)]
+        found = [("org.gnu.gdb.arm.m-profile", _CORE), ("org.gnu.gdb.arm.m-system", _SYSTEM), ("org.gnu.gdb.arm.vfp", _VFP)]
+        return found[:2] if self.cpu.m3 else found
 
     @property
     def pc(self) -> int:
@@ -374,7 +380,7 @@ class AvrTarget(CoreTarget):
         data = bytearray(cpu.mem[offset:offset + size])
         computed = {0x5D: lambda: cpu.sp & 0xFF, 0x5E: lambda: cpu.sp >> 8 & 0xFF, 0x5F: lambda: cpu.sreg}
         for timer in cpu.timers:
-            at = timer.control + (4 if timer.wide else 2)
+            at = timer.cnt
             if offset <= at + 1 and offset + size > at:
                 cpu.now = cpu.cycles
                 value = timer.read(cpu.now)
@@ -416,4 +422,4 @@ def make_target(session, ref: str) -> CoreTarget:
     for kind, target in ((CortexLive, CortexTarget), (Msp430Live, Msp430Target), (AvrLive, AvrTarget)):
         if isinstance(core, kind):
             return target(session, ref)
-    raise ValueError(f"{ref}: the GDB port works with the built-in Cortex-M4, ATmega and MSP430 cores, not {core.label}")
+    raise ValueError(f"{ref}: the GDB port works with the built-in Cortex-M, ATmega and MSP430 cores, not {core.label}")

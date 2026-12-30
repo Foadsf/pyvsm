@@ -2,8 +2,12 @@
  * It prints checksums of integer code and of exception behaviour on USART1. GPL-3.0-or-later. */
 #include <stdint.h>
 #define REG(a) (*(volatile uint32_t *)(a))
+#ifdef STM32F1
+#define USART(o) REG(0x40013800u + (o))
+#else
 #define RCC(o) REG(0x40023800u + (o))
 #define USART(o) REG(0x40011000u + (o))
+#endif
 #define NI __attribute__((noinline))
 extern uint32_t _estack, _sidata, _sdata, _edata, _sbss, _ebss;
 void random_block(uint32_t *state);
@@ -73,12 +77,23 @@ static void test(void) {
     REG(0xE000E100) = 3u << 6; order = 0; REG(0xE000E200) = 1u << 6; __asm volatile("dsb\nisb"); report("nesting", order);
     REG(0xE000E014) = 1599; REG(0xE000E018) = 0; REG(0xE000E010) = 7; while (ticks < 5) __asm volatile("wfi"); REG(0xE000E010) = 0;
     report("systick", ticks >= 5);
+#ifdef STM32F1
+    uint32_t special;                                   /* a Cortex-M3 has no FPCA, no GE flags and no coprocessors */
+    __asm volatile("msr control, %1\nisb\nmrs %0, control" : "=r"(special) : "r"(4u));
+    report("control", special);
+    __asm volatile(".inst.w 0xf3808400\nmrs %0, apsr" : "=r"(special) : "r"(0x000F0000u) : "cc");
+    report("ge", special & 0x000F0000u);
+#endif
     text("done\n");
 }
 void Reset_Handler(void) {
     for (uint32_t *s = &_sidata, *d = &_sdata; d < &_edata;) *d++ = *s++;
     for (uint32_t *d = &_sbss; d < &_ebss;) *d++ = 0;
+#ifdef STM32F1
+    REG(0x40021018) |= 1u << 14 | 1u << 2; REG(0x40010804) = (REG(0x40010804) & ~0xF0u) | 0xB0u;       /* PA9: USART1 */
+#else
     RCC(0x44) |= 1u << 4; RCC(0x30) |= 1; REG(0x40020000) = REG(0x40020000) & ~(3u << 18) | 2u << 18; REG(0x40020024) = 7u << 4;
+#endif
     USART(8) = 16; USART(12) = 0x200C;
     test();
     for (;;) __asm volatile("wfi");

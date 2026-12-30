@@ -89,6 +89,7 @@ class SimulationCoordinator:
     def run_ac(self, circuit: CircuitGraph, sweep_mode: str = "dec", points: int = 20,
                f_start: float = 1.0, f_stop: float = 1e6,
                ac_source: str = "auto") -> tuple[ACResult, ExtractedNetlist]:
+        circuit = circuit.for_simulation()
         ext = self._extract(circuit)
         deck = self.compiler.to_spice(circuit, ext, ac_source=ac_source)
         self.last_deck = deck
@@ -98,6 +99,7 @@ class SimulationCoordinator:
 
     def run_dc_sweep(self, circuit: CircuitGraph, source: str,
                      v_start: float, v_stop: float, v_step: float) -> tuple[DCSweepResult, ExtractedNetlist]:
+        circuit = circuit.for_simulation()
         ext = self._extract(circuit)
         deck = self.compiler.to_spice(circuit, ext)
         self.last_deck = deck
@@ -108,6 +110,7 @@ class SimulationCoordinator:
     def run_noise(self, circuit: CircuitGraph, out_node: str, source: str,
                   sweep_mode: str = "dec", points: int = 20,
                   f_start: float = 10.0, f_stop: float = 1e6) -> tuple[NoiseResult, ExtractedNetlist]:
+        circuit = circuit.for_simulation()
         ext = self._extract(circuit)
         deck = self.compiler.to_spice(circuit, ext, ac_source=source)
         self.last_deck = deck
@@ -116,6 +119,7 @@ class SimulationCoordinator:
         return res, ext
 
     def solve_dc(self, circuit: CircuitGraph) -> SimulationResult:
+        circuit = circuit.for_simulation()
         ext = self._prepare(circuit)
         deck = self.compiler.to_spice(circuit, ext)
         self.last_deck = deck
@@ -129,6 +133,7 @@ class SimulationCoordinator:
 
     def step_slice(self, circuit: CircuitGraph, dt_s: float) -> SimulationResult:
         from .capture import requires_full_transient
+        circuit = circuit.for_simulation()
         if requires_full_transient(circuit):
             raise SimulationError("waveform and stateful device circuits require a full native transient capture")
         if not math.isfinite(dt_s) or dt_s <= 0:
@@ -235,9 +240,9 @@ class SimulationCoordinator:
         return [0.0] * len(self.history_t) if node == "0" else list(self.history_v.get(node, []))
 
     def current_probe_series(self, circuit: CircuitGraph, probe_id: str) -> list[float]:
-        if self.extracted is None:
-            return []
         probe = circuit.current_probes[probe_id]
+        if self.extracted is None or probe_id not in circuit.for_simulation().current_probes:
+            return []
         comp = circuit.components[probe.component_ref]
         if comp.kind == K.RESISTOR:
             a, b = (self.extracted.pin_to_node[f"{comp.ref}.{pin}"] for pin in ("A", "B"))

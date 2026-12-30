@@ -28,7 +28,8 @@ class FamilySweepResult:
 def _clone_circuit(circuit: CircuitGraph) -> CircuitGraph:
     clone = CircuitGraph()
     clone.load_dict(circuit.to_dict())
-    return clone
+    clone.base_dir = circuit.base_dir
+    return clone.for_simulation()
 
 
 def _pick_target_node(circuit: CircuitGraph, ext, node_map: dict[str, list],
@@ -67,8 +68,9 @@ def run_parametric_sweep(
     ac_source: str = "auto",
 ) -> FamilySweepResult:
     """Sweep one component parameter across `values` using real ngspice runs."""
+    circuit = circuit.for_simulation()
     if ref not in circuit.components:
-        raise SimulationError(f"component {ref!r} not found")
+        raise SimulationError(f"component {ref!r} not found, or it is left out of the simulation")
     if not values:
         raise SimulationError("parametric sweep needs at least one value")
     compiler = NetlistCompiler()
@@ -120,6 +122,7 @@ def run_monte_carlo(
     ac_source: str = "auto",
 ) -> FamilySweepResult:
     """Run real ngspice Monte Carlo tolerance trials on all passive components (R/C/L)."""
+    circuit = circuit.for_simulation()
     if tolerance_pct <= 0 or tolerance_pct > 50:
         raise SimulationError("tolerance must be in (0, 50] %")
     if runs < 2 or runs > 100:
@@ -199,6 +202,7 @@ def run_temperature_sweep(
     ac_source: str = "auto",
 ) -> FamilySweepResult:
     """Run real ngspice temperature sweep (.option temp=T) across `temps_c`."""
+    circuit = circuit.for_simulation()
     if not temps_c:
         raise SimulationError("temperature sweep requires at least one temperature (C)")
     compiler = NetlistCompiler()
@@ -253,13 +257,16 @@ def run_transfer_function(
     input_source: str | None = None,
 ) -> TransferFunctionResult:
     """Compute small-signal DC transfer function (gain, R_in, R_out) via real ngspice .op linearization."""
+    circuit = circuit.for_simulation()
     compiler = NetlistCompiler()
     ext = compiler.extract(circuit)
     if ext.has_errors:
         raise SimulationError("Cannot run Transfer Function: circuit has ERC errors")
     src_comp = None
-    if input_source and input_source in circuit.components:
-        src_comp = circuit.components[input_source]
+    if input_source:
+        src_comp = circuit.components.get(input_source)
+        if src_comp is None:
+            raise SimulationError(f"the source {input_source} is not in the circuit, or it is left out of the simulation")
     else:
         src_comp = next((c for c in circuit.components.values() if c.kind == K.V_SOURCE), None)
     if src_comp is None:

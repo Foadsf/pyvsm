@@ -438,24 +438,26 @@ def test_gdb_multiarch(name, demo, tmp_path):
 
 @needs_ngspice
 @pytest.mark.skipif(not (AVR_GDB and AVR_GCC), reason="avr-gdb or avr-gcc is not installed")
-def test_avr_gdb(tmp_path):
+@pytest.mark.parametrize("chip,kind", [("atmega328p", K.ATMEGA328P), ("attiny85", K.ATTINY85), ("atmega8", K.ATMEGA328P)])
+def test_avr_gdb(chip, kind, tmp_path):
     (tmp_path / "t.c").write_text("""#include <avr/io.h>
 volatile unsigned passes;
 __attribute__((noinline)) void never(void) { PORTB = 0; }
 __attribute__((noinline)) void drive(unsigned char level) {
-    PORTB = level << 5;
+    PORTB = level << 1;
     ++passes;
 }
 int main(void) {
-    DDRB = 32;
+    DDRB = 2;
     for (unsigned char level = 0;; level = !level)
         drive(level);
 }
 """)
-    subprocess.run([AVR_GCC, "-mmcu=atmega328p", "-Og", "-g", "-gdwarf-4", "-o", "t.elf", "t.c"], cwd=tmp_path, check=True)
+    subprocess.run([AVR_GCC, f"-mmcu={chip}", "-Og", "-g", "-gdwarf-4", "-o", "t.elf", "t.c"], cwd=tmp_path, check=True)
     bench = Bench()
     bench.supply(5.0)
-    bench.part(K.ATMEGA328P, {"VCC": "VCC", "GND": "GND"}, firmware=str(tmp_path / "t.elf"))
+    bench.part(kind, {"VCC": "VCC", "GND": "GND"}, firmware=str(tmp_path / "t.elf"),
+               chip={"atmega328p": "ATmega328P", "attiny85": "ATtiny85", "atmega8": "ATmega8"}[chip])
     with bench.session() as session, GdbServer(session, {"U1": 0}) as server:
         out = gdb_session(AVR_GDB, server, tmp_path, tmp_path / "t.elf",
                           ["break never", "break drive", "continue", "continue", "backtrace", "print passes", "finish"])

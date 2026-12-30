@@ -76,14 +76,24 @@ def test_both_engines_agree_to_the_cycle():
     assert results[0] == results[1]
 
 
+# Entries of the vector table in the datasheets, the reset vector included.
+_VECTORS = {"ATtiny13": 10, "ATtiny25": 15, "ATtiny45": 15, "ATtiny85": 15, "ATtiny24": 17, "ATtiny44": 17, "ATtiny84": 17,
+            "ATtiny2313": 19, "ATtiny4313": 21, "ATmega8": 19, "ATmega16": 21, "ATmega32": 21, "ATmega32U4": 43, "ATmega48": 26,
+            "ATmega88": 26, "ATmega168": 26, "ATmega328": 26, "ATmega164": 31, "ATmega324": 31, "ATmega644": 31, "ATmega1284": 35,
+            "ATmega640": 57, "ATmega1280": 57, "ATmega2560": 57}
+
+
 @pytest.mark.parametrize("chip", CHIPS)
 def test_every_chip_takes_each_of_its_vectors(chip):
     """A request bit leads to the vector the table of the datasheet gives, and the vectors do not overlap."""
     core = AvrCore(16e6, chip)
-    assert len(set(core.chip.vectors.split())) == len(core.chip.vectors.split()) == {
-        (23, 3): 26, (32, 3): 31, (32, 4): 35, (86, 6): 57}[len(core.names), len(core.timers)]
+    names = core.chip.vectors.split()
+    assert len(set(names)) == len(names) == _VECTORS[re.sub(r"(?<=\d)P$", "", chip)]
     seen = {number for first, *_, bits in core._requests for number in ([n for _, n in bits] or [first])}
-    assert seen == set(range(1 + len(core.chip.external), len(core.chip.numbers)))
+    seen |= {entry[0] for entry in core._levelled}              # external interrupts that a level can trigger
+    missing = ("_", "USB", "TIMER4") if chip == "ATmega32U4" else ("_",)
+    absent = {k for name, k in core.chip.numbers.items() if name == "RESET" or name.startswith(missing)}
+    assert seen == set(range(len(names))) - absent
 
 
 def test_receivers_adc_channels_and_references_of_the_mega():
@@ -135,21 +145,26 @@ def test_files_that_do_not_fit(tmp_path):
 @pytest.mark.parametrize("text, kind, chip", [
     ("ATMEGA168PA-PU", K.ATMEGA328P, "ATmega168"), ("MCU_Microchip_ATmega:ATmega2560-16A", K.ATMEGA2560, "ATmega2560"),
     ("atmega1284p", K.ATMEGA1284P, "ATmega1284P"), ("ATmega328", K.ATMEGA328P, "ATmega328P"), ("ATmega640V", K.ATMEGA2560, "ATmega640"),
-    ("AT89C52-24PI", K.AT89S52, "AT89C52"), ("AT89S51", K.AT89S52, "AT89S51"), ("80C51", K.AT89S52, "AT89C51"), ("8052", K.AT89S52, "AT89C52")])
+    ("AT89C52-24PI", K.AT89S52, "AT89C52"), ("AT89S51", K.AT89S52, "AT89S51"),
+    ("ATTINY85-20PU", K.ATTINY85, "ATtiny85"), ("ATtiny13A", K.ATTINY85, "ATtiny13"), ("ATtiny84A-PU", K.ATTINY84, "ATtiny84"),
+    ("attiny2313a", K.ATTINY2313, "ATtiny2313"), ("ATmega8A-PU", K.ATMEGA328P, "ATmega8"), ("ATMEGA32A-AU", K.ATMEGA1284P, "ATmega32"),
+    ("ATmega32U4-AU", K.ATMEGA32U4, "ATmega32U4"), ("80C51", K.AT89S52, "AT89C51"), ("8052", K.AT89S52, "AT89C52")])
 def test_part_names_of_other_programs(text, kind, chip):
     assert chip_part(text) == (kind, {"chip": chip})
 
 
 def test_unknown_part_names():
-    assert chip_part("ATMEGA32") is None and chip_part("ATMEGA32808") is None and chip_part("ATTINY85") is None and chip_part("AT89C5131") is None
+    for name in ("ATMEGA32808", "ATMEGA16U2", "ATMEGA8535", "ATTINY816", "AT89C5131"):     # not simulated, though alike in name
+        assert chip_part(name) is None, name
 
 
-@pytest.mark.parametrize("kind", [K.ATMEGA1284P, K.ATMEGA2560])
+@pytest.mark.parametrize("kind", [K.ATMEGA1284P, K.ATMEGA2560, K.ATTINY85, K.ATTINY84, K.ATTINY2313, K.ATMEGA32U4])
 def test_the_symbols_have_every_pin_once(kind):
     comp = create_component(kind, "U1", (0, 0))
     places = [pin.rel for pin in comp.pins]
     assert len(set(places)) == len(places)
-    assert [p.name for p in comp.pins] == ["VCC", "GND", "RESET", *CHIPS[chip_name(comp)].pin_names]
+    chip = CHIPS[chip_name(comp)]
+    assert [p.name for p in comp.pins] == ["VCC", "GND", *([] if chip.reset else ["RESET"]), *chip.pin_names]
     circuit = CircuitGraph()
     circuit.add_component(kind, (20, 30))
     compiler = NetlistCompiler()

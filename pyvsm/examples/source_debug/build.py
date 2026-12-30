@@ -40,6 +40,11 @@ def build_stm32() -> None:
         "-Wl,-z,max-page-size=16", "-T", "stm32.ld", "stm32_oscillator.c", "-o", "stm32_oscillator.elf")
 
 
+def build_bluepill() -> None:
+    run("clang", "--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", *FLAGS, *debug_flags(5), "-nostdlib", "-fuse-ld=lld",
+        "-Wl,-z,max-page-size=16", "-T", "bluepill.ld", "bluepill.c", "-o", "bluepill.elf")
+
+
 def older_ir(text: str) -> str:
     """The debug records of LLVM 19 and later as the intrinsic calls that LLVM 18 reads."""
     text = _RECORD.sub(r"call void @llvm.dbg.declare(metadata \1, metadata \2, metadata \3), !dbg \4", text)
@@ -68,6 +73,6 @@ def build_avr() -> None:
 
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ("stm32", "msp430", "avr"):
-        {"stm32": build_stm32, "msp430": build_msp430, "avr": build_avr}[name]()
-        check_paths(HERE / f"{name}_oscillator.elf")
+    for name in sys.argv[1:] or ("stm32", "msp430", "avr", "bluepill"):
+        {"stm32": build_stm32, "msp430": build_msp430, "avr": build_avr, "bluepill": build_bluepill}[name]()
+        check_paths(HERE / ("bluepill.elf" if name == "bluepill" else f"{name}_oscillator.elf"))

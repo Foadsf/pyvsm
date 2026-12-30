@@ -96,7 +96,7 @@ class LinkSimulation:
         self.engine = engine or best_engine()
         if self.engine is None:
             raise MCUError("a real ngspice engine is required; `pyvsm --check-backends` shows what was found")
-        self.circuit = load_complete_circuit(self.plant)
+        self.circuit = load_complete_circuit(self.plant).for_simulation()
         mcus = [c for c in self.circuit.components.values() if c.kind in MCU_KINDS]
         if len(mcus) != 1:
             raise MCUError(f"the plant must contain exactly one microcontroller, found {len(mcus)}")

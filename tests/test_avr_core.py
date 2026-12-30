@@ -62,6 +62,7 @@ def checksum(core: AvrCore, cycles: int) -> tuple[int, int]:
 def test_every_instruction_gives_the_state_and_the_cycle_of_simavr(program):
     core = AvrCore(chip=program["chip"])
     core.load_flash(bytes.fromhex(program["code"]))
+    core.flags[3] = core.ram_end        # as simavr starts; the ATmega8, 16 and 32 start at 0 until the program sets it
     assert checksum(core, program["cycles"]) == (program["instructions"], program["crc32"])
     assert bytes(core.mem[:32]).hex() == program["registers"]
     assert zlib.crc32(bytes(core.mem[core.ram_start:])) == program["sram_crc32"]
@@ -81,7 +82,7 @@ def test_translated_code_equals_the_interpreter(seed):
     code, cores = random_program(seed), []
     for translate in (False, True):
         core = AvrCore()
-        core.translate, core.hot = translate, 2
+        core.translate, core.native, core.hot = translate, False, 2
         core.load_flash(code)
         cores.append(core)
     slow, fast = cores
@@ -101,7 +102,7 @@ def test_both_engines_run_the_examples_alike(firmware):
     results = []
     for translate in (False, True):
         core = AvrCore()
-        core.translate = translate
+        core.translate, core.native = translate, False
         core.load_file(EXAMPLES / firmware)
         core.set_analog([2.5] * 6, 5.0)
         core.set_input("D", 4)
@@ -432,7 +433,7 @@ def test_a_delay_is_skipped_also_when_it_was_interrupted_midway():
     states = []
     for translate in (True, False):
         core = boot(*program, translate=translate)
-        core.hot = 2
+        core.native, core.hot = False, 2
         for step in range(400):
             core.run_until(core.cycles + 4001 + step % 7)
         states.append((core.cycles, core.pc, bytes(core.mem[:32]), core.sreg))

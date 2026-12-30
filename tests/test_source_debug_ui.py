@@ -16,7 +16,7 @@ from pyvsm.model.demos import FIRMWARE_DEMOS
 from pyvsm.ui.main_window import MainWindow
 
 needs_ngspice = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
-STM32, MSP430, AVR = FIRMWARE_DEMOS
+STM32, MSP430, AVR, *_ = FIRMWARE_DEMOS
 
 
 @pytest.fixture(scope="module")

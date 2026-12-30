@@ -38,7 +38,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest ruff
-          # The compiled processor core: every test runs with it, and test_native.py compares it with the Python cores.
+          # The compiled processor core: every test runs with it, and test_native*.py compare it with the Python cores.
           python scripts/build_native.py --werror
           python -m pip install --no-deps .
           ruff check pyvsm tests scripts --select E9,F63,F7,F82
@@ -52,11 +52,11 @@ jobs:
 
       - name: Run the lockstep tests without the library, and with AddressSanitizer and UBSan in it
         run: |
-          PYVSM_NATIVE=0 QT_QPA_PLATFORM=offscreen pytest -q tests/test_translation.py tests/test_silicon_cores.py
+          PYVSM_NATIVE=0 QT_QPA_PLATFORM=offscreen pytest -q tests/test_translation.py tests/test_silicon_cores.py tests/test_avr_core.py tests/test_avr_chips.py
           python scripts/build_native.py --sanitize --out "$RUNNER_TEMP/pvcore-sanitized.so"
           PYVSM_NATIVE_LIB="$RUNNER_TEMP/pvcore-sanitized.so" PYVSM_REQUIRE_NATIVE=1 ASAN_OPTIONS=detect_leaks=0 \
             LD_PRELOAD="$(gcc -print-file-name=libasan.so)" QT_QPA_PLATFORM=offscreen \
-            pytest -q tests/test_native.py -k "not deliberate"
+            pytest -q tests/test_native.py tests/test_native_avr.py -k "not deliberate"
 
   test-windows:
     name: Windows CI (x64 + native libngspice)

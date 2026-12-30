@@ -33,7 +33,8 @@ static void pin_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
 
 static void adc_cb(struct avr_irq_t *irq, uint32_t value, void *param) {
     (void)irq; (void)value; (void)param;
-    avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0), adc_mv);
+    avr_irq_t *input = avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0);
+    if (input) avr_raise_irq(input, adc_mv);
 }
 
 static void no_sleep(avr_t *a, avr_cycle_count_t cycles) { (void)a; (void)cycles; }
@@ -65,7 +66,8 @@ int main(int argc, char **argv) {
     avr->run_cycle_limit = 1;
     uint64_t end = strtoull(argv[3], NULL, 10);
     adc_mv = (uint32_t)atol(argv[4]);
-    avr_irq_register_notify(avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER), adc_cb, NULL);
+    avr_irq_t *trigger = avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER);
+    if (trigger) avr_irq_register_notify(trigger, adc_cb, NULL);      /* some chips have no ADC, or no UART */
     uint32_t flags = 0;
     avr_ioctl(avr, AVR_IOCTL_UART_GET_FLAGS('0'), &flags);
     flags &= ~(AVR_UART_FLAG_STDIO | AVR_UART_FLAG_POLL_SLEEP);
@@ -74,8 +76,10 @@ int main(int argc, char **argv) {
         unsigned levels = (unsigned)atol(argv[5 + p]);
         avr_ioport_external_t external = {.name = 'B' + p, .mask = p == 1 ? 0x7F : 0xFF, .value = levels};
         avr_ioctl(avr, AVR_IOCTL_IOPORT_SET_EXTERNAL('B' + p), &external);
-        for (int bit = 0; bit < (p == 1 ? 7 : 8); ++bit)
-            avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('B' + p), bit), levels >> bit & 1);
+        for (int bit = 0; bit < (p == 1 ? 7 : 8); ++bit) {
+            avr_irq_t *pin = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('B' + p), bit);
+            if (pin) avr_raise_irq(pin, levels >> bit & 1);
+        }
     }
     for (int p = 0; p < 12; ++p)
         for (int bit = 0; bit < 8; ++bit) {

@@ -25,6 +25,7 @@ from ..debug.dwarf import DAMAGED
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
 from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind as K, parse_spice_value
+from ..model.waves import interval as wave_interval
 from ..netlist import NetlistCompiler
 from .cores import CORES, LiveCore, PinState, alterations, make_core, unit_volts
 from .debugger import CoreDebugger, DebugError, NetCondition
@@ -50,7 +51,7 @@ class LiveError(SimulationError):
 
 def live_support(circuit: CircuitGraph) -> str:
     """Why a circuit cannot run live, or an empty string."""
-    for comp in circuit.components.values():
+    for comp in circuit.for_simulation().components.values():
         if comp.kind == K.PIC12F629:
             return f"{comp.ref}: the PIC12F629 backend works in batch captures only"
     return ""
@@ -66,6 +67,8 @@ def _source_periods(circuit: CircuitGraph):
                 yield 1 / value(p["frequency"])
             elif p["waveform"] == "PULSE":
                 yield value(p["period"])
+        elif c.kind == K.WAVE_SOURCE:
+            yield 40 * wave_interval(p)
         elif c.kind == K.SIGNAL_GEN:
             yield 1 / value(p["frequency"])
         elif c.kind in (K.DCLOCK, K.PATTERN_GEN):
@@ -97,7 +100,7 @@ def _top_level(lines: list[str], letter: str) -> list[str]:
     return out
 
 
-_WAVEFORM = re.compile(r"\b(SIN|PULSE|SFFM|PWL)\s*\((.*?)\)", re.I)
+_WAVEFORM = re.compile(r"\b(SIN|PULSE|SFFM|PWL)\s*\((.*?)\)", re.I | re.S)
 _DELAY_INDEX = {"SIN": 3, "PULSE": 2, "SFFM": 5}
 
 
@@ -135,6 +138,7 @@ class LiveSession:
 
         That makes a part with many pins faster. `voltages` still reports their level, `samples` does not.
         """
+        circuit = circuit.for_simulation()
         reason = live_support(circuit)
         if reason:
             raise LiveError(reason)
@@ -295,6 +299,7 @@ class LiveSession:
     def _compile(self, circuit: CircuitGraph):
         if not circuit.components:
             raise LiveError("no components to simulate")
+        circuit.base_dir = self.base_dir
         ext = self.compiler.extract(circuit)
         if ext.has_errors:
             raise LiveError("; ".join(d.message for d in ext.diagnostics if d.severity == "error"))
@@ -358,7 +363,8 @@ class LiveSession:
         body, self._release = self._hold_state(body, initial)
         # Gear integration damps the ringing that the trapezoidal rule shows after switching. The leakage keeps
         # a part that is not connected yet (an edit in progress) from making the equations unsolvable.
-        body += [".options method=gear rshunt=1e12", *cards, f".tran {self.max_step:.6g} {stop:.9g} 0 {self.max_step:.6g}", ".end"]
+        method = "" if "method" in self.circuit.simulation else "method=gear "
+        body += [f".options {method}rshunt=1e12", *cards, f".tran {self.max_step:.6g} {stop:.9g} 0 {self.max_step:.6g}", ".end"]
         lines = [ln for ln in "\n".join(body).splitlines() if ln.strip()]
         with _LOCK:
             if self._running:
@@ -526,7 +532,7 @@ class LiveSession:
                 continue
             volts = self._volts[condition.node]
             changed, hit = condition.update(volts)
-            if hit and not met:
+            if hit and not met and self.time >= condition.arm:
                 met = True
                 self.halt = {"reason": "net", "net": condition.net, "ref": "", "text": condition.text(volts)}
         return met
@@ -534,6 +540,7 @@ class LiveSession:
     # ------------------------------------------------------------------- edits
     def update(self, circuit: CircuitGraph) -> bool:
         """Adopt an edited circuit. Returns True if the analysis had to restart."""
+        circuit = circuit.for_simulation()
         reason = live_support(circuit)
         if reason:
             raise LiveError(reason)

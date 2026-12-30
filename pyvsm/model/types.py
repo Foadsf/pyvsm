@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 from typing import Any
 
 Point = tuple[int, int]
@@ -42,6 +43,7 @@ class ComponentKind(str, Enum):
     VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
     PATTERN_GEN = "PATTERN_GEN"
     SIGNAL_GEN = "SIGNAL_GEN"
+    WAVE_SOURCE = "WAVE_SOURCE"
     COUNTER_TIMER = "COUNTER_TIMER"
     I2C_DEBUGGER = "I2C_DEBUGGER"
     SPI_DEBUGGER = "SPI_DEBUGGER"
@@ -71,9 +73,17 @@ class ComponentKind(str, Enum):
     PYBOARD = "PYBOARD"
     STM32F407 = "STM32F407"
     MSP430G2553 = "MSP430G2553"
+    STM32F103 = "STM32F103"                 # the parameter "chip" says which one, as for the next three
+    STM32F4 = "STM32F4"
+    MSP430G2 = "MSP430G2"
+    AT89C2051 = "AT89C2051"
     ATMEGA1284P = "ATMEGA1284P"
     AT89S52 = "AT89S52"
     ATMEGA2560 = "ATMEGA2560"
+    ATTINY85 = "ATTINY85"                   # 8 pins: ATtiny13, 25, 45, 85
+    ATTINY84 = "ATTINY84"                   # 14 pins: ATtiny24, 44, 84
+    ATTINY2313 = "ATTINY2313"               # 20 pins: ATtiny2313, 4313
+    ATMEGA32U4 = "ATMEGA32U4"
     OLED_128X64 = "OLED_128X64"
     CAN_TRANSCEIVER = "CAN_TRANSCEIVER"
     AND2 = "AND2"
@@ -170,7 +180,12 @@ MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
                        ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
 # Controllers that only the live simulation runs; to a SPICE deck they are pins after a reset.
 BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
-                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.AT89S52))
+                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85, ComponentKind.ATTINY84,
+                           ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4, ComponentKind.AT89S52,
+                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051))
+# The AVR parts, all on the built-in core (the ATmega328P part can also use libsimavr).
+AVR_KINDS = frozenset((ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85,
+                       ComponentKind.ATTINY84, ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4))
 
 
 def rotate_point(p: Point, rotation_deg: int) -> Point:
@@ -202,6 +217,8 @@ class ComponentInstance:
     mirror_x: bool = False
     mirror_y: bool = False
     device: str = ""          # key of a drawn device (`user_devices.py`); its symbol and pins replace those of the kind
+    simulated: bool = True    # False: drawn, but the simulation leaves it out
+    listed: bool = True       # False: not in the parts list
 
     @property
     def pins(self) -> tuple[Pin, ...]:
@@ -214,6 +231,9 @@ class ComponentInstance:
         if self.kind is ComponentKind.SHEET_SYMBOL:         # its pins are its ports
             from .hierarchy import port_pins
             return port_pins(self.params)
+        if ":" in self.ref:                                 # one unit of a package
+            from .packages import split, unit_pins
+            return unit_pins(self.kind, self.params, split(self.ref)[1])
         spec = SPECS[self.kind]
         return spec.pins if spec.shape is None else spec.shape(self.params)
 
@@ -243,12 +263,16 @@ class ComponentInstance:
             out["mirror_y"] = True
         if self.device:
             out["device"] = self.device
+        if not self.simulated:
+            out["simulated"] = False
+        if not self.listed:
+            out["listed"] = False
         return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "ComponentInstance":
         from .catalog import create_component, upgrade_params
-        return create_component(
+        made = create_component(
             ref=d["ref"],
             kind=ComponentKind(d["kind"]),
             grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
@@ -258,6 +282,8 @@ class ComponentInstance:
             mirror_y=bool(d.get("mirror_y", False)),
             device=str(d.get("device", "")),
         )
+        made.simulated, made.listed = d.get("simulated", True) is not False, d.get("listed", True) is not False
+        return made
 
 
 @dataclass
@@ -275,15 +301,23 @@ class WireSegment:
                            (int(d["end"][0]), int(d["end"][1])))
 
 
+PROBE_CONDITIONS = ("above", "below", "rising", "falling", "edge")
+
+
 @dataclass
 class VoltageProbe:
     probe_id: str
     label: str
     grid_pos: Point
     reference: Point | None = None
+    pause: str = ""             # pause the run when the voltage is so: a kind of `NetCondition`
+    level: float = 2.5          # volts; for edges the logic supply
+    arm: float = 0.0            # seconds before which nothing pauses the run
+    load: float = 0.0           # ohms to ground, 0: none
 
     def to_dict(self) -> dict[str, Any]:
         data = {"probe_id": self.probe_id, "label": self.label, "grid_pos": list(self.grid_pos)}
+        data |= {name: value for name in ("pause", "level", "arm", "load") if (value := getattr(self, name)) != getattr(VoltageProbe, name)}
         if self.reference is not None:
             data["reference"] = list(self.reference)
         return data
@@ -291,7 +325,16 @@ class VoltageProbe:
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "VoltageProbe":
         reference = tuple(map(int, d["reference"])) if d.get("reference") is not None else None
-        return VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference)
+        probe = VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference,
+                             str(d.get("pause", "")), *(float(d.get(name, getattr(VoltageProbe, name))) for name in ("level", "arm", "load")))
+        probe.check()
+        return probe
+
+    def check(self) -> None:
+        if self.pause not in ("", *PROBE_CONDITIONS):
+            raise ValueError(f"{self.label}: unknown condition {self.pause}")
+        if not all(math.isfinite(value) for value in (self.level, self.arm, self.load)) or self.arm < 0 or self.load < 0:
+            raise ValueError(f"{self.label}: level, start and load must be numbers, the last two not negative")
 
 
 @dataclass

@@ -11,9 +11,11 @@ from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtSvg import QSvgGenerator
-from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QMenu)
+from PySide6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QMenu)
 
-from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
+from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, groups, packages, parse_spice_value
+from ..model.block import transform
+from ..model.circuit import ALWAYS_USED
 from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
 from ..model.part_numbers import RELAYS
@@ -69,12 +71,13 @@ def _shape_of(comp) -> tuple:
     if comp.kind in (ComponentKind.NET_LABEL, ComponentKind.SHEET_SYMBOL):     # their size follows their texts
         room = tuple(comp.params.values())
     return (comp.kind, comp.rotation_deg, comp.mirror_x, comp.mirror_y, tuple((p.name, p.rel) for p in comp.pins), room,
-            comp.device)
+            comp.device, comp.simulated)
 
 
 class CircuitScene(SchematicTools, QGraphicsScene):
     status_message = Signal(str)
     edit_properties_requested = Signal(str)   # component ref
+    edit_probe_requested = Signal(str)
     selection_refs_changed = Signal(list)
     placement_finished = Signal()
     sheet_menu_requested = Signal(object, object, object)       # screen position, grid point, wire id or None
@@ -110,6 +113,9 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self._junctions: list[JunctionDot] = []
         self._extras: list = []              # dashed lines of differential probes
         self._index: _Connections | None = None
+        self._group_cache: tuple = (None, {})   # the groups of the circuit -> {group: members}
+        self._whole: set[str] = set()           # groups that were selected last time
+        self._expanding = False
         self._drawings: dict = {}            # 2D graphics and pins (`drawing.py`)
         self.tool = None                     # a drawing or block tool that takes over the mouse
         self.draw_style = dict(DEFAULT_STYLE)
@@ -129,7 +135,77 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self.refresh()
 
     def _tell_selection(self) -> None:
+        if self._expanding:
+            return
+        if self.circuit.groups:
+            self._select_groups()
         self.selection_refs_changed.emit(self.selected_refs())
+
+    # ------------------------------------------------------------- groups
+    def _groups(self) -> dict[str, list[str]]:
+        if self._group_cache[0] is not self.circuit.groups:
+            members: dict[str, list[str]] = {}
+            for leaf, gid in groups.outermost(self.circuit.groups).items():
+                members.setdefault(gid, []).append(leaf)
+            self._group_cache = (self.circuit.groups, members)
+        return self._group_cache[1]
+
+    def _item(self, key: str):
+        for group in (self._items, self._wires, self._buses, self._probes, self._drawings):
+            if key in group:
+                return group[key]
+        return None
+
+    def _select_groups(self) -> None:
+        """A group is selected as a whole. Ctrl+click on a member of a selected one takes all of it off."""
+        toggling = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
+        whole: set[str] = set()
+        self._expanding = True
+        blocked = self.blockSignals(True)           # one signal for the whole group, not one for each member
+        try:
+            for gid, members in self._groups().items():
+                items = [item for item in map(self._item, members) if item is not None]
+                chosen = sum(item.isSelected() for item in items)
+                if not chosen:
+                    continue
+                wanted = not (toggling and gid in self._whole and chosen < len(items))
+                for item in items:
+                    item.setSelected(wanted)
+                if wanted:
+                    whole.add(gid)
+        finally:
+            self._expanding = False
+            self.blockSignals(blocked)
+        self._whole = whole
+        self.viewport_update()
+
+    def viewport_update(self) -> None:
+        self.update()
+
+    def _grouped(self, ids) -> bool:
+        members = {m for group in self._groups().values() for m in group} if self.circuit.groups else ()
+        return any(i in members for i in ids)
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        """A dashed frame around each selected group."""
+        super().drawForeground(painter, rect)
+        if self.exporting or not self.circuit.groups:
+            return
+        painter.save()
+        painter.setPen(QPen(theme_color("accent"), 1, Qt.DashLine))
+        painter.setBrush(Qt.NoBrush)
+        for gid, members in self._groups().items():
+            items = [item for item in map(self._item, members) if item is not None]
+            if items and all(item.isSelected() for item in items):
+                area = QRectF()
+                for item in items:
+                    area = area.united(item.sceneBoundingRect())
+                painter.drawRoundedRect(area.adjusted(-4, -4, 4, 4), 6, 6)
+        painter.restore()
+
+    def _values(self, comp) -> dict:
+        """The parameters of a part, with those of the instance that a run shows."""
+        return self._results["ext"].values.get(comp.ref, comp.params)
 
     def set_show_current_arrows(self, on: bool) -> None:
         self.show_current_arrows = bool(on)
@@ -139,10 +215,15 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self.show_title_block = bool(on)
         self._rebuild_title_block()
 
-    def highlight_net_for_wire(self, wire_id: str | None) -> str:
-        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary."""
+    def highlight_net_for_wire(self, wire_id: str | None, ext=None) -> str:
+        """Highlight every wire segment on the same electrical net as `wire_id` and return a summary.
+
+        `ext`: the nets of the sheet as it is, if the caller has them already."""
         from ..netlist import extract_netlist
-        ext = self._results["ext"] if self._results else extract_netlist(self.circuit)
+        if self._results:
+            ext = self._results["ext"]
+        elif wire_id and ext is None:
+            ext = extract_netlist(self.circuit)
         node = ext.wire_to_node.get(wire_id) if wire_id else None
         self._highlighted_node = node
         highlight_col = QColor("#ffbe0b")
@@ -363,8 +444,8 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self._drop_missing(self._probes, self.circuit.probes)
         for pid, pr in self.circuit.probes.items():
             old = self._probes.get(pid)
-            if old is None or old.label != pr.label or old.pos() != to_px(pr.grid_pos):
-                self._replace(self._probes, pid, ProbeItem(pid, pr.label, pr.grid_pos))
+            if old is None or old.label != pr.label or old.pauses != bool(pr.pause) or old.pos() != to_px(pr.grid_pos):
+                self._replace(self._probes, pid, ProbeItem(pid, pr.label, pr.grid_pos, bool(pr.pause)))
             elif not self._results:
                 old.set_reading(None)
             if pr.reference is not None:
@@ -520,7 +601,7 @@ class CircuitScene(SchematicTools, QGraphicsScene):
                 na = ext.pin_to_node.get(f"{ref}.A")
                 nb = ext.pin_to_node.get(f"{ref}.B")
                 if na in volts and nb in volts:
-                    r_val = parse_spice_value(comp.params["value"])
+                    r_val = parse_spice_value(self._values(comp)["value"])
                     amps = (volts[na] - volts[nb]) / max(r_val, 1e-12)
                     if abs(amps) > 1e-6:
                         pa = to_px(comp.pin_world("A"))
@@ -625,7 +706,7 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             elif item.comp.kind == K.DC_MOTOR:
                 mp = ext.pin_to_node.get(f"{ref}.+")
                 mm = ext.pin_to_node.get(f"{ref}.-")
-                kv = parse_spice_value(item.comp.params.get("kv", "300"))
+                kv = parse_spice_value(self._values(item.comp).get("kv", "300"))
                 if mp in volts and mm in volts:
                     dv = volts[mp] - volts[mm]
                     # A continuous run solves the mechanics; elsewhere the motor is taken as settled.
@@ -664,9 +745,11 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         for pid, marker in self._current_markers.items():
             probe = self.circuit.current_probes[pid]
             comp = self.circuit.components[probe.component_ref]
-            if comp.kind == K.RESISTOR:
+            if f"{comp.ref}.{comp.pins[0].name}" not in ext.pin_to_node:      # left out of the simulation
+                value = math.nan
+            elif comp.kind == K.RESISTOR:
                 a, b = (ext.pin_to_node[f"{comp.ref}.{pin}"] for pin in ("A", "B"))
-                value = (volts.get(a, math.nan) - volts.get(b, math.nan)) / parse_spice_value(comp.params["value"])
+                value = (volts.get(a, math.nan) - volts.get(b, math.nan)) / parse_spice_value(self._values(comp)["value"])
             else:
                 name = f"vsense_{comp.ref}" if comp.kind == K.LED else comp.ref
                 value = r["i"].get(f"i({name.lower()})", math.nan)
@@ -720,14 +803,23 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self._ghost = self.addPath(path, QPen(theme_color("probe"), 1.5, Qt.DashLine), QBrush(Qt.NoBrush))
         else:
             from ..model import create_component
-            comp = create_component(self.placing, self.circuit.next_ref(self.placing, self.place_params.get("@device", "")),
-                                    pt, self.place_rotation, self.place_params or None)
+            ref = self.circuit.next_part_ref(self.placing, self.place_params)
+            comp = create_component(self.placing, ref, pt, self.place_rotation, self.place_params or None)
+            if ":" in ref:
+                self.status_message.emit(self.unit_hint(ref, comp))
             self._ghost = ComponentItem(comp, self)
             self._ghost.setFlags(self._ghost.GraphicsItemFlag(0))
             self._ghost.setAcceptedMouseButtons(Qt.NoButton)
             self._ghost.setOpacity(.45)
             self.addItem(self._ghost)
         self._ghost.setZValue(10)
+
+    def unit_hint(self, ref: str, comp) -> str:
+        """Says which unit a click places, and of which package: the next free one of this device comes first."""
+        base, letter = packages.split(ref)
+        name = packages.part_name(comp.kind, comp.params)
+        which = f"the next free unit of the {name} {base}" if self.circuit.siblings(base) else f"a new {name} package"
+        return f"Click to place {ref}, {which} - R rotates - Esc / right-click cancels"
 
     def _update_wire_preview(self, pt: Point) -> None:
         if self._wire_start is None:
@@ -847,6 +939,17 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             moves = {ref: it.grid_position() for ref, it in self._items.items()
                      if it.grid_position() != self.circuit.components[ref].grid_pos}
             shapes = {key: moved(it.shape_data, *it.offset()) for key, it in self._drawings.items() if not it.pos().isNull()}
+            if self.circuit.groups and self._grouped([*moves, *shapes]):    # wires and probes of it go along
+                ref = next(iter(moves), None)
+                offset = self._items[ref].grid_position() if ref else None
+                at = self.circuit.components[ref].grid_pos if ref else None
+                dx, dy = (offset[0] - at[0], offset[1] - at[1]) if ref else (round(v) for v in next(
+                    it.offset() for it in self._drawings.values() if not it.pos().isNull()))
+                for item in self._drawings.values():
+                    item.setPos(0, 0)
+                chosen = self.selected_refs()
+                transform(self.circuit, chosen, "move", (dx, dy))
+                return
             if moves or shapes:
                 with self.circuit.edit("move"):
                     self.circuit.move_components(moves)
@@ -862,6 +965,10 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.drawing_edit_requested.emit(item.key)
             ev.accept()
             return
+        if isinstance(item, ProbeItem) and self.placing is None and self._wire_start is None:
+            self.edit_probe_requested.emit(item.probe_id)
+            ev.accept()
+            return
         if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
             signal = self.child_requested if item.comp.kind == K.SHEET_SYMBOL else self.edit_properties_requested
             signal.emit(item.ref)
@@ -875,7 +982,7 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         else:
             counting = self.counting
             ref = self.circuit.add_component(self.placing, pt, self.place_rotation, self.place_params or None,
-                                             auto_split_wire=True)
+                                             self.circuit.next_part_ref(self.placing, self.place_params), auto_split_wire=True)
             self.counting = counting
             if self.placing == K.NET_LABEL:
                 self._placed_label(ref, pt)
@@ -936,13 +1043,28 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.place_rotation = (self.place_rotation + 90) % 360
             self._update_ghost(None)
             return
+        if self._turn_group("rotate"):
+            return
         refs = [r for r in self.selected_refs() if r in self.circuit.components]
         with self.circuit.edit("rotate"):
             for r in refs:
                 self.circuit.rotate_component(r)
             self._turn_drawings(rotated)
 
+    def _turn_group(self, operation: str) -> bool:
+        """A selection with a group in it turns as one block; False if there is none."""
+        ids = self.selected_refs()
+        if not self.circuit.groups or not self._grouped(ids):
+            return False
+        try:
+            transform(self.circuit, ids, operation)
+        except ValueError as exc:
+            self.status_message.emit(str(exc))
+        return True
+
     def mirror_selection(self, axis: str = "x") -> None:
+        if self._turn_group(f"mirror_{axis}"):
+            return
         refs = [r for r in self.selected_refs() if r in self.circuit.components]
         with self.circuit.edit("mirror"):
             for r in refs:
@@ -997,9 +1119,14 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.delete_selection()
 
     def select_all(self) -> None:
-        for item in (*self._items.values(), *self._wires.values(), *self._buses.values(), *self._probes.values(),
-                     *self._drawings.values()):
-            item.setSelected(True)
+        self.blockSignals(True)         # one change of the selection, not one for each item
+        try:
+            for item in (*self._items.values(), *self._wires.values(), *self._buses.values(), *self._probes.values(),
+                         *self._drawings.values()):
+                item.setSelected(True)
+        finally:
+            self.blockSignals(False)
+        self.selectionChanged.emit()
 
     def select_refs(self, refs) -> None:
         self.clearSelection()
@@ -1047,6 +1174,16 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
         if self.placing is not None or self.tool is not None:
             return
+        if isinstance(item, ProbeItem):
+            menu = QMenu()
+            edit, delete = menu.addAction("Edit Probe..."), menu.addAction("Delete")
+            chosen = menu.exec(ev.screenPos())
+            if chosen is not None and chosen is edit:
+                self.edit_probe_requested.emit(item.probe_id)
+            elif chosen is not None and chosen is delete:
+                self.circuit.remove_probe(item.probe_id)
+            ev.accept()
+            return
         if not isinstance(item, ComponentItem):
             wire = item.wire_id if isinstance(item, WireItem) else None
             self.sheet_menu_requested.emit(ev.screenPos(), self.snap(ev.scenePos()), wire)
@@ -1059,9 +1196,46 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         act_mx = menu.addAction("Mirror Horizontal")
         act_my = menu.addAction("Mirror Vertical")
         act_dup = menu.addAction("Duplicate")
+        act_sim = act_bom = None
+        if item.comp.kind not in ALWAYS_USED:
+            act_sim, act_bom = menu.addAction("Exclude from Simulation"), menu.addAction("Exclude from Parts List")
+            for action, off in ((act_sim, not item.comp.simulated), (act_bom, not item.comp.listed)):
+                action.setCheckable(True)
+                action.setChecked(off)
+        units = {}
+        if ":" in item.ref:
+            base, letter = packages.split(item.ref)
+            swap = menu.addMenu("Change Unit To")
+            for other in packages.LETTERS[:packages.unit_count(item.comp.kind, item.comp.params)]:
+                if other != letter:
+                    name = f"{base}:{other}"
+                    taken = name in self.circuit.components
+                    units[swap.addAction(f"{name}  (swap)" if taken else name)] = name
+        grouped = self.circuit.groups and self._grouped([item.ref])
+        if not item.isSelected():
+            self.clearSelection()
+            item.setSelected(True)
+        act_group = menu.addAction("Group") if len(self.selected_refs()) > 1 else None
+        act_ungroup = menu.addAction("Ungroup") if grouped else None
         menu.addSeparator()
         act_del = menu.addAction("Delete")
         chosen = menu.exec(ev.screenPos())
+        if chosen is not None and chosen in (act_sim, act_bom):
+            self.circuit.set_use(self.selected_refs(), **{"simulated" if chosen is act_sim else "listed": not chosen.isChecked()})
+            return
+        if chosen in units:
+            self.circuit.set_unit(item.ref, units[chosen])
+            return
+        if chosen is not None and chosen in (act_group, act_ungroup):
+            try:
+                (self.circuit.group if chosen is act_group else self.circuit.ungroup)(self.selected_refs())
+            except ValueError as exc:
+                self.status_message.emit(str(exc))
+            return
+        if grouped and chosen is not None and chosen in (act_rot, act_mx, act_my, act_dup, act_del):
+            {act_rot: self.rotate_selection, act_mx: lambda: self.mirror_selection("x"), act_my: lambda: self.mirror_selection("y"),
+             act_dup: self.duplicate_selection, act_del: self.delete_selection}[chosen]()
+            return
         if chosen is not None and chosen is act_child:
             self.child_requested.emit(item.ref)
         elif chosen is act_prop:

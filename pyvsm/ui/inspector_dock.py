@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QFormLayout, Q
 
 from .flow import scrollable
 from ..model import SPECS, CircuitGraph, ParamSpec, format_si, validate_param
+from ..model.catalog import shown_specs, shown_value
 
 
 class PropertyInspectorDock(QDockWidget):
@@ -81,9 +82,10 @@ class PropertyInspectorDock(QDockWidget):
             f"{comp.ref}  |  {spec.title}\n"
             f"Pos: {comp.grid_pos}  Rot: {comp.rotation_deg} deg  "
             f"Mirror: ({'X' if comp.mirror_x else '-'},{'Y' if comp.mirror_y else '-'})"
+            + ("" if comp.simulated else "\nExcluded from the simulation") + ("" if comp.listed else "\nExcluded from the parts list")
         )
-        for pspec in spec.params:
-            val = comp.params.get(pspec.name, pspec.default)
+        for pspec in shown_specs(comp):
+            val = shown_value(comp, pspec)
             if pspec.kind == "bool":
                 w = QCheckBox()
                 w.setChecked(bool(val))

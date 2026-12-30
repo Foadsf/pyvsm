@@ -8,7 +8,7 @@
 - An edit that changes a value (switch, button, potentiometer, supply, logic state) is applied to the running analysis with ngspice's `alter`. Time, charges, digital state and source phase go on.
 - An edit that changes the wiring starts a new analysis from the present node voltages and coil currents. Controllers keep their state. The internal state of logic parts and the charge inside device models start anew. An edit that cannot be simulated yet, such as a circuit without ground, is reported, and the previous circuit goes on.
 - At power-on capacitors are empty and coils carry no current. The operating point is solved under that condition.
-- A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late.
+- A pin of a controller is a resistance to one of its supply rails (100 ohm driven, 20 kohm pull-up), so it draws its current from the supply. Pin changes of the built-in cores happen at the exact clock cycle. ngspice asks the worker before every time step, and the worker then applies the pin changes that are due and ends the step at the next one; a pin change costs about two solver points. When a program reads an input after it changed an output, the circuit is solved up to that cycle first, so a keypad scan works. A change that comes from the circuit alone reaches the program at most 1 ms late; a pulse that is shorter than that can be missed, also by a pin interrupt.
 - Controller pins without a wire, a probe or another part are not solved, and neither are buses that join only controllers, peripheral parts and pull-up resistors. The window shows their level; a probe there starts a new analysis from the present state.
 - Peripheral parts such as sensors, memories and displays answer before the program reads its next input. See [PERIPHERALS.md](PERIPHERALS.md).
 
@@ -41,7 +41,7 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
 | ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
 | STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
-| ATmega328P source debugging sample, 16 MHz (timer interrupt every 0.1 ms, ADC, port) | about 0.3 |
+| ATmega328P source debugging sample, 16 MHz (timer interrupts, ADC, port) | about 1 with the compiled core, 0.4 without |
 | MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
@@ -52,17 +52,24 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | Part | Runs as | Notes |
 |---|---|---|
 | AT89C51, AT89C52, AT89S51, AT89S52 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART. The 52 types also have 256 bytes of RAM and timer 2 (reload, capture, up and down, counter, baud rate; not its clock output). One part has all ports and the reset pin, a smaller AT89C51 symbol has P1.0 to P1.5 and P3. External memory works as data only, without bus signals on P0 and P2. The watchdog, second data pointer and SPI programming of the S types are missing |
-| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
+| AT89C2051, AT89C4051 | built in | the same CPU, timers and UART on ports 1 and 3, 2 or 4 KB of program, and the comparator on P1.0 and P1.1 (no pull-ups there) read as P3.6. No external data memory |
+| STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, EXTI, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. Analog inputs are PA0-7, PB0 and PB1; the symbol does not have PC0-5, channels 10 to 15. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
+| STM32F103C8, CB, RB | built in | Cortex-M3: floating-point and DSP instructions fault. NVIC, SysTick, GPIO on the port pins, AFIO with remapping, EXTI, USART1-3, TIM1-4, ADC1 and ADC2, SPI1/2 and I2C1/2 as the only controller of a bus. See [STM32 port pins](#stm32-port-pins) |
+| STM32F401CC, F401RE, F405RG, F411CE, F411RE | built in | the Cortex-M4F of the STM32F407 with the memories and port pins of each chip; GPIO, EXTI, USART1, 2, 6 (F405 also 3), TIM1-5, ADC1, SPI1 and I2C1. See [STM32 port pins](#stm32-port-pins) |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
+| MSP430G2211, G2231, G2452, G2253, G2353, G2453, G2513 | built in | the same CPU with the memories, pins (14 or 20 pin package), timers, USCI and ADC10 that each chip has; the UART is on P1.1 and P1.2. The USI (G2231, G2452) and the comparator are not simulated |
 | PyBoard | built in | a Python script, called every simulated millisecond |
 | ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega8, 16, 32 | built in | the classic registers (UBRRH and UCSRC at one address, MCUCR, GICR, TIMSK), timers 0/1/2 as these chips have them (Timer0 of the ATmega8 only counts), ADC, analog comparator, USART, SPI, TWI, EEPROM, watchdog, sleep. Same limits as above |
+| ATmega32U4 | built in | as the large ATmega chips, with timers 0, 1 and 3 and USART1. **No USB**, and no Timer4; a program that uses them gets a message |
+| ATtiny13, 25, 45, 85, 24, 44, 84, 2313, 4313 | built in | the instructions these chips have, their vectors, timers (Timer1 of the ATtiny25/45/85 with PWM, complementary outputs and the PLL clock), ADC, analog comparator, external and pin-change interrupts, EEPROM, watchdog, sleep; USI for SPI and I2C, USART on the ATtiny2313/4313. See [the ATtiny chips and the classic ATmega](#the-attiny-chips-and-the-classic-atmega) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
 
-### The ATmega chips
+### The AVR chips
 
-Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
+The instructions run in a [compiled core](NATIVE_CORE.md) where it is there, as in the release programs. Without it, code that runs often is translated to Python functions and a slower interpreter does the rest. Idle loops and delay loops are skipped in one step. All give the same state at the same clock cycle. How the core was checked:
 
 - Against libsimavr, instruction by instruction: program counter, registers, stack pointer, flags and clock cycle are equal over 237 349 instructions of eight random programs. `tests/fixtures/avr/simavr_reference.json` holds the results of simavr, so the test needs no simavr.
 - The ATmega1284P and the ATmega2560 in the same way, over 220 402 and 218 589 instructions of three more programs. They cover the larger memories, the 3-byte return addresses, `ELPM`, the added timers, ports and USARTs. The other chips are the same core with the memory sizes and vectors of their datasheets.
@@ -73,6 +80,28 @@ Code that runs often is translated to Python functions, and idle loops and delay
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### The ATtiny chips and the classic ATmega
+
+The part chooses the chip with its parameter *chip*; set the clock to what the fuses of the real part give (a new ATtiny25/45/85 runs at 1 MHz because of CKDIV8, the part starts with 8 MHz). Sizes and vectors are those of the data sheets. Samples: **ATtiny85 LED Fade**, **ATmega8 Voltmeter** and **ATmega32U4 Fade**.
+
+A message appears when a program uses something that is not simulated: the clock prescaler CLKPR, the dead time of Timer1 and the USI clocked by Timer0 (ATtiny), the differential channels of the ADC, the pin RESET used as a port, USB and Timer4 of the ATmega32U4, the synchronous modes of the USART. Without a message: the calibration register OSCCAL is ignored, the multiplexer of the analog comparator is not simulated, an external voltage on AREF exists only where AREF is a port pin (ATtiny), and JTAG is absent.
+
+How these chips were checked:
+
+- Against libsimavr, instruction by instruction, on random programs for the ATtiny13, 85, 84, 2313, 4313 and the ATmega8, 16, 32 and 32U4: equal over 264 543 instructions, recorded in `simavr_reference.json`.
+- `python scripts/compare_simavr.py --build-small --check-small` builds `tests/fixtures/avr/chip_check.c` for these nine chips and compares 386 000 to 418 000 instructions of each with no difference. The free-running comparison differs where simavr simplifies (it writes PWM toggles into PORT, has no Timer1 of the ATtiny85 and no USI, and other reset values).
+- Timers, PWM, ADC, USART, interrupts, EEPROM, watchdog, sleep and USI (with a PCF8574 and an MCP3008 on the bus) against values computed from the data sheets (`tests/test_avr_small.py`). The ATtiny25, 45, 24 and 44 were not compared with simavr; they are the same cores as the 85 and 84 with other memory sizes. No real chip was used.
+
+### STM32 port pins
+
+The STM32F103 and the F401, F405 and F411 parts have the pins of their packages: PA0-15, PB0-15 and PC13-15 for the 48 pin F103 (PB11 is missing on the 48 and 64 pin F401 and F411), with PC0-15 and PD2 in addition on the 64 pin chips. A USART, timer, SPI or I2C appears on a pin when the firmware gives the pin to it, as on the chip: alternate function numbers on the F4, output configuration and AFIO_MAPR on the F103. The pins of the debug port are held after a reset until the firmware frees them (SWJ_CFG on the F103, MODER on the F4). The older part *STM32F407VG* has PA0-7, PB0-7, TX and RX only.
+
+The part parameter *Clock* is the CPU clock that the firmware sets up; if the RCC registers say otherwise (F103: assuming the usual 8 MHz crystal) the part says so. Timer clocks and baud rates follow the APB prescalers, on the STM32F407VG too.
+
+What the firmware uses and the simulation does not have is reported: a unit of the chip that is missing (for example DMA, RTC, watchdogs, CAN, USB, TIM9-11, SPI2 and I2C2 of the F4, or flash programming), a unit the chip does not have, and within the simulated units DMA requests, input capture, slave and encoder modes of the timers, complementary outputs of TIM1, and ADC triggers other than software. Injected ADC channels are not simulated. The peripherals of these chips were written after the reference manuals and were not compared with a real chip or another simulator.
+
+Sample: **Samples > STM32F103 Blue Pill (LED, ADC, UART)** blinks the LED on PC13, measures a potentiometer on PA0 and sends the value to a terminal; its source is `pyvsm/examples/source_debug/bluepill.c`.
 
 ### Controllers that talk to each other
 
@@ -103,11 +132,11 @@ Code of the STM32F407 and the MSP430 that runs often is translated to Python fun
 | STM32F407, floating point | 0.3 to 0.6 | 2 to 3.4 |
 | MSP430G2553 | 0.3 to 0.6 | 6 to 16 |
 
-With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), Cortex-M4 only) the STM32F407 calculates 11 to 21 times as fast as with translation on small test loops; the figures and their conditions are in that document. So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time without the compiled core, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
+With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), which has no version for the MSP430) the STM32F407 calculates 11 to 21 times as fast as with translation on small test loops; the figures and their conditions are in that document. So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time without the compiled core, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
 
 The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
 
-The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
+The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. The STM32F103 runs a test program like that with registers of the F1 and gives the output of QEMU's `stm32vldiscovery` machine, and of 667 single 32-bit instructions it faults on those that QEMU refuses on a Cortex-M3; QEMU also runs some DSP instructions there, which the ARM architecture gives to the Cortex-M4 only, and PyVSM faults on them. The F405 and F411 run the Cortex-M4 test programs with the output of QEMU's `netduinoplus2` (an STM32F405). For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
 
 The instructions of the MSP430 and 8051 cores were compared with the processor models that [binspec](https://github.com/Foadsf/binspec) takes from Ghidra: `python scripts/compare_binspec.py msp430 --binspec PROGRAM --replay binspec/tests/replay.py`. All instructions agree in every addressing mode that was tried, alone and in sequences. The few differences were examined one by one and are errors of the reference: `@Rn+` with the same register in the destination, a comparison that overflows, and adding #255 with carry. Ghidra does not model the AC and P flags and the overflow of an addition on the 8051; those, clock cycles and peripherals are tested against computed results only. None of the cores was compared with a real chip.
 

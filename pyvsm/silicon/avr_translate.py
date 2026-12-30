@@ -315,7 +315,7 @@ class _Generator:
     # ------------------------------------------------------------------ memory
     def read(self, depth: int, path: _Path, address: int, cost: int, pc: int):
         """Value of a data address known in advance."""
-        from .avr_core import PCIFR, SPH, SPL, SREG, TIFR0
+        from .avr_core import SPH, SPL, SREG
         core = self.core
         if address < 0x20:
             return self.register(path, address)
@@ -333,14 +333,14 @@ class _Generator:
         if address in core.pin_registers:
             self.synchronise(depth, path, pc)
             return self.new(depth, f"rp({address},c+{path.k + cost - 1}) if S[2]&{core.chip.port_bit[address]} else m[{address}]")
-        if TIFR0 <= address < PCIFR:
+        if address in core.chip.timer_flags:
             # Once a program has read the flags, every change of them is an event that ends the block.
-            self.emit(depth, f"if not S[{3 + address - TIFR0}]:")
+            self.emit(depth, f"if not S[{3 + core.chip.timer_flags.index(address)}]:")
             self.leave(depth + 1, path, pc)
             return self.new(depth, f"m[{address}]")
-        if address in (0x46, 0xB2):
+        if address in core.counters:
             path.pure = False
-            return self.new(depth, f"{'t0' if address == 0x46 else 't2'}(c+{path.k + cost - 1})")
+            return self.new(depth, f"t{core.counters[address]}(c+{path.k + cost - 1})")
         if address in core.volatile:
             path.pure = False
             self.emit(depth, f"core.now=c+{path.k + cost - 1}")
@@ -353,14 +353,14 @@ class _Generator:
 
     def write(self, depth: int, path: _Path, address: int, value, cost: int, pc: int, after: int) -> bool:
         """Store to a data address known in advance; False if the block has to end before it."""
-        from .avr_core import ADCSRA, PLAIN, SPH, SPL, SREG
+        from .avr_core import SPH, SPL, SREG
         core = self.core
         if address < 0x20:
             self.set(path, address, value)
             return True
         if address > core.ram_end:
             return False
-        if address >= core.ram_start or address in PLAIN:
+        if address >= core.ram_start or address in core.plain:
             path.pure = False
             self.emit(depth, f"m[{address}]={value}")
             return True
@@ -390,7 +390,7 @@ class _Generator:
             depth += 1
             self.emit(depth, f"{moment}wr({address},{value})")
         else:
-            if address == ADCSRA:
+            if address in core.sync_writes:
                 self.synchronise(depth, path, pc)
             self.emit(depth, f"{moment}wr({address},{value})")
         self.ended(depth, path, after, path.k + cost)
@@ -490,7 +490,7 @@ class _Generator:
                 self.emit(depth, f"if c+{path.checked}>lim:")
                 self.leave(depth + 1, path, pc)
             condition = None
-            if op in ("SLEEP", "SPM", "ILLEGAL", "ELPM", "ELPM0", "EIJMP", "EICALL"):
+            if op in ("SLEEP", "SPM", "ILLEGAL", "ELPM", "ELPM0", "EIJMP", "EICALL") or op in self.core.chip.missing:
                 self.leave(depth, path, pc)
                 return
             if op in ("ADD", "ADC"):
@@ -858,7 +858,7 @@ def translate(core, head: int, long: bool = False):
 
     space = {"m": core.mem, "F": core.flags, "S": core.state, "core": core, "rd": core.io_read, "wr": core.io_write,
              "fl": core.flash, "rs": lambda: type(core).sreg.fget(core), "rp": read_pin,
-             "t0": core.timers[0].read, "t2": core.timers[2].read, **generator.used}
+             **{f"t{timer.number}": timer.read for timer in core.timers if timer.cnt in core.counters}, **generator.used}
     exec(compile(text, f"<AVR code at 0x{2 * head:04X}>", "exec"), space)
     block = space["block"]
     block.source = text

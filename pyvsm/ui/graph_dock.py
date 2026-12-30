@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import tempfile
 import wave
 from pathlib import Path
 
@@ -17,8 +18,11 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout,
                                QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from ..model import format_si
+from . import listen
 
+# On a dark and on a light background, in the same order of hues.
 TRACE_COLORS = ["#89b4fa", "#f9e2af", "#a6e3a1", "#f38ba8", "#cba6f7", "#89dceb", "#fab387"]
+LIGHT_TRACE_COLORS = ["#1f6fd0", "#b07400", "#1f8a3b", "#cf2f55", "#7a45c4", "#0b8a9c", "#c4590f"]
 
 
 def compute_bode_margins(freqs: np.ndarray, mag_db: np.ndarray, phase_deg: np.ndarray) -> dict[str, float]:
@@ -97,7 +101,15 @@ def export_trace_wav(path: str | Path, t: np.ndarray, y: np.ndarray, sample_rate
 
 
 GRAPH_MENU_TEXT = {"Param Sweep...": "Parametric sweep...", "Temp...": "Temperature sweep...",
-                   "TF...": "Transfer function...", "Envelope...": "Check against limits...", "Math...": "Add math trace..."}
+                   "TF...": "Transfer function...", "Envelope...": "Check against limits...", "Math...": "Add math trace...", "Listen": "Listen to a trace"}
+# Name: (weights, sum of the weights of a full-scale sine). A window trades sharp lines for true heights.
+WINDOWS = {"Hann": np.hanning, "Flat top (true heights)": lambda n: flat_top(n), "Blackman": np.blackman, "None": np.ones}
+
+
+def flat_top(count: int) -> np.ndarray:
+    angle = 2 * np.pi * np.arange(count) / max(count - 1, 1)
+    return sum(sign * part * np.cos(k * angle) for k, (sign, part) in enumerate(
+        ((1, 0.21557895), (-1, 0.41663158), (1, 0.277263158), (-1, 0.083578947), (1, 0.006947368))))
 
 
 def decimate(t: np.ndarray, y: np.ndarray, buckets: int = 800) -> tuple[np.ndarray, np.ndarray]:
@@ -129,8 +141,14 @@ class GraphDock(QDockWidget):
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("bottom", "time", units="s")
         self.plot.setLabel("left", "voltage", units="V")
-        self.legend = self.plot.addLegend(offset=(10, 10), brush=pg.mkBrush(17, 17, 27, 215),
-                                          pen=pg.mkPen("#45475a"))
+        # Above the curves in a row of its own: on top of them it hides what one wants to see.
+        item = self.plot.getPlotItem()
+        self.legend = item.legend = pg.LegendItem(horSpacing=16, verSpacing=-4, colCount=8, labelTextSize="9pt")
+        item.layout.addItem(self.legend, 0, 1)
+        item.layout.setAlignment(self.legend, Qt.AlignLeft)
+        self.legend.layout.setContentsMargins(4, 0, 4, 0)
+        self.legend.setFixedHeight(20)
+        self.dark = True
         self.current_view = pg.ViewBox()
         self.plot.scene().addItem(self.current_view)
         self.plot.getAxis("right").linkToView(self.current_view)
@@ -157,6 +175,8 @@ class GraphDock(QDockWidget):
         self.readout = QLabel("Left-click: primary (green) cursor | Ctrl+click: reference (red) cursor")
         self.readout.setStyleSheet("font-family:Consolas; padding:4px;")
         self.readout.setWordWrap(True)
+        self.readout.hide()                         # until there is a cursor; its hint stands in the tooltip
+        self.plot.setToolTip("Click: green cursor.  Ctrl+click: red cursor for differences.  Wheel: zoom.")
 
         header = QHBoxLayout()
         header.setContentsMargins(4, 2, 4, 2)
@@ -177,6 +197,14 @@ class GraphDock(QDockWidget):
         ])
         self.view_mode.currentIndexChanged.connect(self._render_mode)
         header.addWidget(self.view_mode)
+        self.window_box = QComboBox()
+        self.window_box.setObjectName("graphFftWindow")
+        self.window_box.setAccessibleName("Window of the spectrum")
+        self.window_box.setToolTip("Window of the spectrum: Hann separates neighbouring lines, flat top shows their true heights")
+        self.window_box.addItems(list(WINDOWS))
+        self.window_box.currentIndexChanged.connect(self._render_mode)
+        self.window_box.hide()
+        header.addWidget(self.window_box)
         self.ac_button = QPushButton("AC Sweep...")
         self.ac_button.setObjectName("graphAcSweep")
         self.ac_button.clicked.connect(self.ac_sweep_requested.emit)
@@ -214,17 +242,22 @@ class GraphDock(QDockWidget):
         self.export_wav_btn.setObjectName("graphExportWav")
         self.export_wav_btn.clicked.connect(self._export_wav_dialog)
 
+        self.listen_btn = QPushButton("Listen")
+        self.listen_btn.setObjectName("graphListen")
+        self.listen_btn.clicked.connect(lambda: self.listen())
+
         box = QWidget()
         # Twelve buttons in a row need 2800 pixels. They live in two menus; the buttons stay for scripts.
         self.analyse_menu, self.export_menu = QMenu(self), QMenu(self)
         for menu, buttons in (
                 (self.analyse_menu, (self.ac_button, self.dc_button, self.noise_button, self.param_button, self.mc_button,
                                      self.temp_button, self.tf_button, self.env_button, self.math_button)),
-                (self.export_menu, (self.export_csv_btn, self.export_png_btn, self.export_wav_btn))):
+                (self.export_menu, (self.listen_btn, self.export_csv_btn, self.export_png_btn, self.export_wav_btn))):
             for button in buttons:
                 button.setParent(box)
                 button.hide()
                 menu.addAction(GRAPH_MENU_TEXT.get(button.text(), button.text())).triggered.connect(button.clicked)
+        self.analyse_menu.addAction("Remove math traces").triggered.connect(lambda: self.remove_math_traces())
         for text, menu in (("Analyse", self.analyse_menu), ("Export", self.export_menu)):
             opener = QToolButton()
             opener.setText(text)
@@ -243,6 +276,7 @@ class GraphDock(QDockWidget):
 
         self._t = np.array([])
         self._traces: dict[str, np.ndarray] = {}
+        self._formulas: dict[str, str] = {}         # calculated traces: they follow the measured ones
         self._curves: dict[str, pg.PlotDataItem] = {}
         self._units: dict[str, str] = {}
         self._x_active = np.array([])
@@ -265,6 +299,24 @@ class GraphDock(QDockWidget):
         self._family_curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._last_thd: dict[str, tuple[float, float]] = {}
         self.setMinimumHeight(215)
+
+    # ---------------------------------------------------------------- colours
+    def _color(self, index: int) -> str:
+        colors = TRACE_COLORS if self.dark else LIGHT_TRACE_COLORS
+        return colors[index % len(colors)]
+
+    def set_theme(self, theme) -> None:
+        self.dark = theme.dark
+        self.plot.setBackground(theme.panel)
+        for side in ("bottom", "left", "right"):
+            axis = self.plot.getAxis(side)
+            axis.setPen(theme.border)
+            axis.setTextPen(theme.text)
+        self.legend.setLabelTextColor(theme.text)
+        self.primary.setPen(pg.mkPen("#a6e3a1" if self.dark else "#1f8a3b", width=2))
+        self.reference.setPen(pg.mkPen("#f38ba8" if self.dark else "#cf2f55", width=2))
+        self.playhead.setPen(pg.mkPen("#f9e2af" if self.dark else "#b07400", width=1, style=Qt.DashLine))
+        self._render_mode()
 
     # ------------------------------------------------------------------ data
     def _set_log(self, x: bool, y: bool) -> None:
@@ -296,6 +348,8 @@ class GraphDock(QDockWidget):
         self._t = np.asarray(t, dtype=float)
         self._traces = {k: np.asarray(v, dtype=float) for k, v in {**series, **currents}.items() if len(v) == len(t)}
         self._units = {k: "A" if k in currents else "V" for k in self._traces}
+        self._traces |= self._calculated(self._t, self._traces)
+        self._units |= {k: "V" for k in self._formulas if k in self._traces}
         if currents:
             self.capture_status.setText(f"{len(t)} samples | {len(series)} voltage probes | {len(currents)} current probes")
         if self.view_mode.currentText() in ("AC Bode (dB / deg)", "DC Sweep", "Noise (V/sqrt(Hz))"):
@@ -307,6 +361,7 @@ class GraphDock(QDockWidget):
     def update_live(self, t: np.ndarray, series: dict[str, np.ndarray], currents: dict[str, np.ndarray]) -> None:
         """Refresh a running simulation. The curves stay, so zoom, cursors and legend stay too."""
         traces = {**series, **currents}
+        traces |= self._calculated(t, traces)
         same = list(traces) == list(self._traces) and set(self._curves) == set(traces)
         if self.view_mode.currentText() != "Transient" or not same:
             if self.view_mode.currentText() in ("Transient", "FFT Spectrum (dB)"):
@@ -384,13 +439,14 @@ class GraphDock(QDockWidget):
         self._clear_curves()
         self._limit_zoom()
         self._set_log(x=False, y=False)
+        self.window_box.setVisible(mode == "FFT Spectrum (dB)")
         if mode == "Transient":
             self.plot.setLabel("bottom", "time", units="s")
             self.plot.setLabel("left", "voltage", units="V")
             self.plot.getAxis("right").setLabel("current", units="A")
             has_curr = any(u == "A" for u in self._units.values())
             for i, (name, y) in enumerate(self._traces.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 if self._units[name] == "A":
                     self.current_view.addItem(curve)
@@ -416,7 +472,7 @@ class GraphDock(QDockWidget):
                 dt = float(grid[1] - grid[0])
                 if dt > 0:
                     freqs = np.fft.rfftfreq(count, d=dt)
-                    win = np.hanning(count)
+                    win = WINDOWS[self.window_box.currentText()](count)
                     norm = max(float(np.sum(win)) / 2.0, 1e-12)
                     self._x_active = freqs
                     self._last_thd = {}
@@ -430,7 +486,7 @@ class GraphDock(QDockWidget):
                         if math.isfinite(f0) and math.isfinite(thd_pct):
                             thd_parts.append(f"{name}: f0={format_si(f0, 'Hz')}, THD={thd_pct:.2f}%")
                         curve = pg.PlotDataItem(name=f"{name} (dB)",
-                                                pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                                                pen=pg.mkPen(self._color(i), width=2))
                         self._curves[name] = curve
                         self.plot.addItem(curve)
                         curve.setData(freqs, mag_db)
@@ -449,7 +505,7 @@ class GraphDock(QDockWidget):
             has_phase = bool(self._ac_phase_deg)
             margin_notes = []
             for i, (name, mag) in enumerate(self._ac_mag_db.items()):
-                col = TRACE_COLORS[i % len(TRACE_COLORS)]
+                col = self._color(i)
                 c_mag = pg.PlotDataItem(name=f"{name} |dB|", pen=pg.mkPen(col, width=2))
                 self._curves[f"{name}_mag"] = c_mag
                 self.plot.addItem(c_mag)
@@ -485,7 +541,7 @@ class GraphDock(QDockWidget):
             self._y_active = dict(self._dc_series)
             self._active_units = {k: "V" for k in self._dc_series}
             for i, (name, y) in enumerate(self._dc_series.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(self._dc_x, y)
@@ -498,7 +554,7 @@ class GraphDock(QDockWidget):
             self._y_active = dict(self._noise_series)
             self._active_units = {k: "V/rtHz" for k in self._noise_series}
             for i, (name, y) in enumerate(self._noise_series.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(self._noise_freq, np.maximum(y, 1e-20))
@@ -511,7 +567,7 @@ class GraphDock(QDockWidget):
             self._active_units = {}
             self._x_active = np.array([])
             for i, (name, (xv, yv)) in enumerate(self._family_curves.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=1.8))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=1.8))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(xv, yv)
@@ -537,6 +593,7 @@ class GraphDock(QDockWidget):
         self.primary.setVisible(False)
         self.reference.setVisible(False)
         self.readout.setText("Left-click: primary (green) cursor | Ctrl+click: reference (red) cursor")
+        self.readout.hide()
 
     # --------------------------------------------------------------- cursors
     def _on_click(self, ev) -> None:
@@ -561,6 +618,7 @@ class GraphDock(QDockWidget):
         return format_si(value, "V") if np.isfinite(value) else "--"
 
     def _update_readout(self) -> None:
+        self.readout.setVisible(self.primary.isVisible() or self.reference.isVisible())
         if not self.primary.isVisible() and not self.reference.isVisible():
             return
         mode = self.view_mode.currentText()
@@ -659,26 +717,66 @@ class GraphDock(QDockWidget):
         return export_trace_wav(path, self._t, self._traces[name], sample_rate=sample_rate)
 
     def add_math_trace(self, expr: str, label: str | None = None) -> str:
-        """Evaluate a numpy expression over existing transient traces (e.g. 'VOUT - VIN') and plot it."""
+        """Plot an expression over the transient traces (e.g. 'VOUT - VIN'). It is calculated anew with every result."""
         if not len(self._t) or not self._traces:
             raise ValueError("no transient traces available for math expression")
-        env = {"__builtins__": {}, "np": np, "abs": np.abs, "sqrt": np.sqrt,
-               "sin": np.sin, "cos": np.cos, "log10": np.log10, "t": self._t}
-        for name, arr in self._traces.items():
-            safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name)
-            env[safe] = arr
-        result = np.asarray(eval(expr, env, env), dtype=float)
-        if result.ndim == 0:
-            result = np.full_like(self._t, float(result))
-        if len(result) != len(self._t):
-            raise ValueError("expression must evaluate to a trace matching time length")
-        name = label or f"={expr}"
+        result, name = self._evaluate(expr, self._t, self._traces), label or f"={expr}"
+        self._formulas[name] = expr
         self._traces[name] = result
         self._units[name] = "V"
         self.view_mode.blockSignals(True)
         self.view_mode.setCurrentText("Transient")
         self.view_mode.blockSignals(False)
         self._render_mode()
+        return name
+
+    def remove_math_traces(self) -> None:
+        for name in self._formulas:
+            self._traces.pop(name, None)
+            self._units.pop(name, None)
+        self._formulas.clear()
+        self._render_mode()
+
+    def _calculated(self, t: np.ndarray, traces: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        out = {}
+        for name, expr in self._formulas.items():
+            try:
+                out[name] = self._evaluate(expr, t, {**traces, **out})
+            except Exception:                       # a trace it needs is gone for now, for example with its probe
+                continue
+        return out
+
+    @staticmethod
+    def _evaluate(expr: str, t: np.ndarray, traces: dict[str, np.ndarray]) -> np.ndarray:
+        env = {"__builtins__": {}, "np": np, "abs": np.abs, "sqrt": np.sqrt,
+               "sin": np.sin, "cos": np.cos, "log10": np.log10, "t": t}
+        for name, arr in traces.items():
+            safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name)
+            env[safe] = arr
+        result = np.asarray(eval(expr, env, env), dtype=float)
+        if result.ndim == 0:
+            result = np.full_like(t, float(result))
+        if len(result) != len(t):
+            raise ValueError("expression must evaluate to a trace matching time length")
+        return result
+
+    def listen(self, trace_name: str | None = None) -> str:
+        """Play a trace. With several of them the user chooses; its loudest moment gets full volume."""
+        if len(self._t) < 2 or not self._traces:
+            self.capture_status.setText("There is nothing to listen to yet: run the simulation first")
+            return ""
+        names = list(self._traces)
+        if trace_name is None and len(names) > 1:
+            trace_name, ok = QInputDialog.getItem(self, "Listen", "Trace:", names, 0, False)
+            if not ok:
+                return ""
+        name = trace_name or names[0]
+        path = Path(tempfile.gettempdir()) / "pyvsm-listen.wav"
+        listen.stop()                               # Windows keeps the file open while it plays
+        self.export_audio_wav(path, name)
+        length = float(self._t[-1] - self._t[0])
+        self.capture_status.setText(listen.play(path) or f"Playing {name}, {min(length, 30.0):.3g} s"
+                                    + ("" if length >= 0.05 else "; that is too short to hear a tone"))
         return name
 
     def _add_math_trace_dialog(self) -> None:

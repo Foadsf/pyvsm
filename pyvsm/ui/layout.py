@@ -73,6 +73,7 @@ class LayoutMixin:
         self.act_paste = act("Paste", scene.paste_selection, "Ctrl+V", icon="paste")
         self.act_duplicate = act("Duplicate", scene.duplicate_selection, "Ctrl+D", icon="duplicate")
         self.act_select_all = act("Select All", scene.select_all, "Ctrl+A")
+        self._build_package_actions()
         self.act_rotate = act("Rotate", scene.rotate_selection, "R", icon="rotate")
         self.act_mirror_x = act("Mirror Horizontal", lambda: scene.mirror_selection("x"), "X", icon="mirror_x")
         self.act_mirror_y = act("Mirror Vertical", lambda: scene.mirror_selection("y"), "Y", icon="mirror_y")
@@ -124,6 +125,7 @@ class LayoutMixin:
         self.act_ac_sweep = act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
         self.act_dc_sweep = act("DC Transfer Sweep...", self.run_dc_sweep_dialog)
         self.act_noise = act("Spectral Noise Analysis...", self.run_noise_dialog)
+        self.act_solver = act("Simulation Options...", self.edit_solver_dialog, tip="Accuracy, temperature and method of the solver")
         self.act_param_sweep = act("Parametric Sweep...", self.run_parametric_sweep_dialog)
         self.act_monte_carlo = act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
         self.act_temp_sweep = act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
@@ -250,7 +252,7 @@ class LayoutMixin:
         fill(m, None, self.act_quit)
         align = fill(QMenu("Align", self), *self.act_align)
         fill(mb.addMenu("&Edit"), self.act_undo, self.act_redo, None, self.act_cut, self.act_copy, self.act_paste,
-             self.act_duplicate, self.act_delete, self.act_select_all, None, self.act_find, self.act_property_tool, None,
+             self.act_duplicate, self.act_delete, self.act_select_all, self.act_group, self.act_ungroup, None, self.act_find, self.act_property_tool, None,
              self.act_rotate, self.act_mirror_x, self.act_mirror_y, align, None, self.act_repeat, self.act_numbered)
         m = fill(mb.addMenu("&View"), self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_zoom_area,
                  self.act_center, None, self.act_grid, self.act_grid_lines, self.act_op_labels, self.act_flow_arrows,
@@ -271,11 +273,11 @@ class LayoutMixin:
                      self.logic_analyser, self.protocol_debugger, self.can_analyzer, self.terminal, self.debugger,
                      self.script_console):
             panels.addAction(dock.toggleViewAction())
-        fill(mb.addMenu("&Design"), self.act_new_sheet, self.act_child, self.act_parent, self.act_sheet_info, self.act_add_note, None, self.act_check,
+        fill(mb.addMenu("&Design"), self.act_new_sheet, self.act_child, self.act_parent, self.act_sheet_parameters, self.act_annotate, self.act_sheet_info, self.act_add_note, None, self.act_check,
              self.act_export_erc, None, self.act_bom)
         fill(mb.addMenu("&Graph"), self.act_dc_op, self.act_tf, None, self.act_ac_sweep, self.act_dc_sweep,
              self.act_noise, None, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep, None,
-             self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
+             self.act_solver, None, self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
              self.act_check_reference)
         fill(mb.addMenu("De&bug"), self.act_play, self.act_step, self.act_pause, self.act_stop, None, self.act_capture,
              None, self.debugger.toggleViewAction(), self.act_gdb, self.act_pic_firmware, self.act_mcu_backends, None, self.act_sim_log)

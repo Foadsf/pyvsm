@@ -6,11 +6,12 @@ from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable
 
-from . import logic_parts
+from . import logic_parts, mcu_variants, packages, parameters
 from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value, plain_value
+from .waves import SOURCES
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class ParamSpec:
     label: str
     choices: tuple[str, ...] = ()
     positive: bool = False
+    optional: bool = False      # not in a part unless it was given one
 
 
 @dataclass(frozen=True)
@@ -51,17 +53,23 @@ def _mcu_params(clock: str) -> tuple[ParamSpec, ...]:
 
 
 def _port_pins(supply: tuple[str, ...], ports: tuple[tuple[str, int], ...], pitch: int = 2) -> tuple[Pin, ...]:
-    names = [*supply, *(f"{port}{i}" for port, count in ports for i in range(count))]
+    """`ports`: (name, number of its pins) or (name, their numbers)."""
+    names = [*supply, *(f"{port}{i}" for port, bits in ports for i in (range(bits) if isinstance(bits, int) else bits))]
     rows = (len(names) + 1) // 2
     return tuple(Pin(name, (-4 if index < rows else 4, pitch * (index % rows) - pitch * (rows - 1) // 2))
                  for index, name in enumerate(names))
 
 
 # The chips of each part. Those of one part have the same pins; most differ in their memories only.
-CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
-         K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
+CHIPS = {K.ATMEGA328P: ("ATmega8", "ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
+         K.ATMEGA1284P: ("ATmega16", "ATmega32", "ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
          K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
+         K.ATTINY85: ("ATtiny13", "ATtiny25", "ATtiny45", "ATtiny85"),
+         K.ATTINY84: ("ATtiny24", "ATtiny44", "ATtiny84"),
+         K.ATTINY2313: ("ATtiny4313", "ATtiny2313"),
+         K.ATMEGA32U4: ("ATmega32U4",),
          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
+CHIPS |= mcu_variants.CHIPS
 
 
 def _chip(kind: K) -> ParamSpec:
@@ -75,15 +83,18 @@ def chip_name(comp) -> str:
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
-    found = re.search(r"ATMEGA(\d+)|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
-    if found and found[2]:
-        return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[2]}"}
+    if other := mcu_variants.part_of_name(text):
+        return other
+    # The number, and the "U4" that makes another chip of it; letters for the package or the voltage may follow.
+    found = re.search(r"AT(MEGA|TINY)(\d+)(U\d)?|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
+    if found and found[4]:
+        return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[4]}"}
     for kind, chips in CHIPS.items():
         for chip in chips:
-            if found and chip.startswith("ATmega") and re.sub(r"\D", "", chip) == found[1]:
+            own = re.match(r"AT(MEGA|TINY)(\d+)(U\d)?", chip.upper())
+            if found and own and own.groups() == found.groups()[:3]:
                 return kind, {"chip": chip}
     return None
-
 
 
 _PWM = ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))
@@ -187,12 +198,24 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
                    _PWM),
                   category="Microcontrollers"),
-    ComponentSpec(K.ATMEGA1284P, "U", "ATmega164P / 324P / 644P / 1284P (built-in core)",
+    ComponentSpec(K.ATMEGA1284P, "U", "ATmega16 / 32 / 164P / 324P / 644P / 1284P (built-in core)",
                   _port_pins(("VCC", "GND", "RESET"), (("PA", 8), ("PB", 8), ("PC", 8), ("PD", 8))),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA1284P), _PWM), category="Microcontrollers"),
     ComponentSpec(K.ATMEGA2560, "U", "ATmega640 / 1280 / 2560, as in the Arduino Mega (built-in core)",
                   _port_pins(("VCC", "GND", "RESET"), tuple((f"P{port}", 6 if port == "G" else 8) for port in "ABCDEFGHJKL"), 1),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA2560), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY85, "U", "ATtiny13 / 25 / 45 / 85, 8 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PB", 6),)),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY85), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY84, "U", "ATtiny24 / 44 / 84, 14 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PA", 8), ("PB", 4))),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY84), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY2313, "U", "ATtiny2313 / 4313, 20 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PA", 3), ("PB", 8), ("PD", 7))),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY2313), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATMEGA32U4, "U", "ATmega32U4 without its USB, as in the Arduino Leonardo (built-in core)",
+                  _port_pins(("VCC", "GND", "RESET"), (("PB", 8), ("PC", (6, 7)), ("PD", 8), ("PE", (2, 6)), ("PF", (0, 1, 4, 5, 6, 7)))),
+                  (*_mcu_params("16e6"), _chip(K.ATMEGA32U4), _PWM), category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",
                   _port_pins(("VDD", "VSS"), (("RA", 6), ("RB", 8), ("RC", 8),
                                                ("RD", 8), ("RE", 3))), _mcu_params("4e6"),
@@ -238,6 +261,17 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("mod_freq", "100", "number", "FM signal frequency (Hz)", positive=True),
                    ParamSpec("mod_index", "2", "number", "FM modulation index")),
                   category="Virtual Instruments"),
+    ComponentSpec(K.WAVE_SOURCE, "WS", "Recorded Signal or Noise (WAV / CSV / random)", (Pin("+", (0, -2)), Pin("-", (0, 2))),
+                  (ParamSpec("source", "NOISE", "choice", "Signal from", SOURCES),
+                   ParamSpec("file", "", "file", "WAV or CSV file (time, value)"),
+                   ParamSpec("amplitude", "1", "number", "Amplitude: RMS of noise, peak of audio, factor for CSV (V)"),
+                   ParamSpec("offset", "0", "number", "DC offset (V)"),
+                   ParamSpec("rate", "8k", "number", "Values per second (noise, audio)", positive=True),
+                   ParamSpec("start", "0", "number", "Begin in the file (s)"),
+                   ParamSpec("length", "1", "number", "Length used of the file (s)", positive=True),
+                   ParamSpec("repeat", True, "bool", "Repeat"),
+                   ParamSpec("seed", "1", "number", "Start value of the noise")),
+                  category="Sources & Rails"),
     # Virtual Counter / Timer / Frequency Meter
     ComponentSpec(K.COUNTER_TIMER, "CT", "Counter Timer / Frequency Meter",
                   (Pin("IN", (-4, 0)),),
@@ -386,6 +420,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("clock_hz", "1e6", "number", "MCLK (Hz); about 1 MHz after reset", positive=True),
                    ParamSpec("p1_out", "0", "number", "Initial P1OUT (0..255)")),
                   category="Microcontrollers"),
+    *mcu_variants.specs(ComponentSpec, ParamSpec),
     ComponentSpec(K.OLED_128X64, "OLED", "SSD1306 128x64 I2C Graphical OLED Display",
                   (Pin("SCL", (-6, -3)), Pin("SDA", (-6, -1)), Pin("VCC", (-6, 1)), Pin("GND", (-6, 3))),
                   (ParamSpec("address", "0x3C", "choice", "I2C address", ("0x3C", "0x3D")),
@@ -453,7 +488,8 @@ def _spec(kind: K) -> ComponentSpec:
 SPECS.update({kind: _spec(kind) for kind in PARTS})
 SPECS[K.SHEET_SYMBOL] = ComponentSpec(K.SHEET_SYMBOL, "SUB", "Subcircuit sheet", (), (
     ParamSpec("circuit", "CIRCUIT", "text", "Circuit name"), ParamSpec("ports", "none", "text", "Ports (name:in|out|bidir:L|R|T|B:offset;...)"),
-    ParamSpec("width", "12", "number", "Width", positive=True), ParamSpec("height", "10", "number", "Height", positive=True)), "Sheets")
+    ParamSpec("width", "12", "number", "Width", positive=True), ParamSpec("height", "10", "number", "Height", positive=True),
+    ParamSpec("values", "none", "text", "Values of this instance (name=value;...)", optional=True)), "Sheets")
 
 
 def _logic_pins(params: dict) -> tuple[Pin, ...]:
@@ -542,11 +578,21 @@ for _name in TABLES:
         SPECS[_kind] = replace(SPECS[_kind], params=(_part(_kind, "Colour" if _kind == K.LED else "Part"), *SPECS[_kind].params))
 
 
+# The units of a package name the nets that their hidden supply pins join (`packages.py`).
+_SUPPLY = (ParamSpec("vcc_net", "", "text", "Net of the positive supply pin", optional=True),
+           ParamSpec("gnd_net", "", "text", "Net of the negative supply pin", optional=True),
+           ParamSpec("show_supply", False, "bool", "Show the supply pins on the sheet", optional=True))
+for _kind in packages.KINDS:
+    SPECS[_kind] = replace(SPECS[_kind], params=(*SPECS[_kind].params, *_SUPPLY))
+
+
 def pins_of(kind: K, params: dict[str, Any] | None = None) -> tuple[Pin, ...]:
     """The pins of a part that would be made with these parameters, see `create_component`."""
     if params and params.get("@device"):
         from . import user_devices
         return user_devices.pins_of(params["@device"])
+    if params and params.get("@unit"):                  # one unit of a package (`packages.py`)
+        return packages.unit_pins(kind, {**default_params(kind), **params}, params["@unit"])
     spec = SPECS[kind]
     return spec.pins if spec.shape is None else spec.shape(params or {})
 
@@ -563,8 +609,21 @@ def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+def shown_specs(comp: ComponentInstance) -> list[ParamSpec]:
+    """The parameters that the properties of a part list: the optional ones only where they mean something."""
+    unit = ":" in comp.ref
+    return [s for s in SPECS[comp.kind].params if not s.optional or unit and s.name in packages.SUPPLY_PARAMS]
+
+
+def shown_value(comp: ComponentInstance, spec: ParamSpec) -> Any:
+    """The value of a parameter as the part uses it; the supply nets of a unit have a default of their own."""
+    if spec.name in ("vcc_net", "gnd_net") and ":" in comp.ref:
+        return packages.supply_nets(comp)[spec.name == "gnd_net"]
+    return comp.params.get(spec.name, spec.default)
+
+
 def default_params(kind: K) -> dict[str, Any]:
-    return {p.name: p.default for p in SPECS[kind].params}
+    return {p.name: p.default for p in SPECS[kind].params if not p.optional}
 
 
 def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
@@ -572,8 +631,8 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
                      mirror_x: bool = False, mirror_y: bool = False, device: str = "") -> ComponentInstance:
     params = dict(params or {})
     device = params.pop("@device", "") or device         # how a placement says that the part is a drawn device
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", ref):
-        raise ValueError("component reference must contain only letters, digits and underscores")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(:[A-H])?", ref):
+        raise ValueError("component reference must contain only letters, digits and underscores, and the letter of a unit")
     if rotation_deg % 90:
         raise ValueError("rotation must be a multiple of 90 degrees")
     merged = default_params(kind)
@@ -588,11 +647,27 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
         raise ValueError(f"unknown parameters for {ref}: {sorted(merged.keys() - specs.keys())}")
     merged = {name: validate_param(specs[name], value) for name, value in merged.items()}
     check_together(kind, merged)
+    check_unit(ref, kind, merged, device)
     return ComponentInstance(ref, kind, grid_pos, rotation_deg, merged, bool(mirror_x), bool(mirror_y), device)
+
+
+def check_unit(ref: str, kind: K, merged: dict[str, Any], device: str = "") -> None:
+    letter = packages.split(ref)[1]
+    if not letter:
+        return
+    count = 0 if device else packages.unit_count(kind, merged)
+    if not count:
+        raise ValueError(f"{ref}: {packages.part_name(kind, merged)} has no separate units")
+    if packages.LETTERS.index(letter) >= count:
+        raise ValueError(f"{ref}: {packages.part_name(kind, merged)} has the units A to {packages.LETTERS[count - 1]}")
 
 
 def check_together(kind: K, merged: dict[str, Any]) -> None:
     """What the values of a part must fulfil together. A project with a part that does not cannot be opened."""
+    if any(map(parameters.uses, merged.values())):
+        if kind not in parameters.KINDS:
+            raise ValueError("a value of this part cannot name a parameter of the sheet")
+        return                      # checked when each instance has its values
     if kind == K.LOGIC_IC:
         logic_parts.check_supply(merged["device"], parse_spice_value(merged["vcc"]))
     if kind in (K.V_SOURCE, K.I_SOURCE):
@@ -620,6 +695,8 @@ def validate_param(spec: ParamSpec, text: Any) -> Any:
             raise ValueError(f"{spec.label}: choose one of {', '.join(spec.choices)}")
         return found
     if spec.kind in ("value", "number"):
+        if parameters.uses(text):
+            return text.strip()
         text = plain_value(text)
     if spec.kind == "value":
         if parse_spice_value(text) <= 0:

@@ -18,13 +18,13 @@ from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, 
 from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
-from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
+from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_complete_circuit, load_project,
                      parse_spice_value, save_project)
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
 from ..model.peripheral_demos import PERIPHERAL_DEMOS
 from ..model.kicad_import import load_kicad_schematic
-from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
+from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs, units_elsewhere
 from ..netlist import NetlistCompiler
 from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
@@ -34,6 +34,8 @@ from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog,
                       LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
                       ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog,
                       SimulationLogDialog, TemperatureSweepDialog)
+from .themes import THEMES
+from .run_dialogs import ProbeDialog, SolverDialog
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
 from .inspector_dock import PropertyInspectorDock
@@ -52,6 +54,7 @@ from .icons import tool_icon
 from .hierarchy import HierarchyMixin
 from .layout import LayoutMixin
 from .editing import DrawingMixin
+from .packages import PackagesMixin
 
 SLICE_DT = 1e-3        # simulated seconds per slice
 TICK_MS = 30           # wall-clock pause between slices while playing
@@ -85,7 +88,7 @@ def lcd_screen(text: bytes) -> tuple[str, str]:
     return lines[0][:16], lines[1][:16]
 
 
-class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
+class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"PyVSM {__version__}")
@@ -157,6 +160,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.setCentralWidget(sheet)
         self.palette = PaletteDock(self, self.view)
         self.graph = GraphDock(self)
+        self.graph.set_theme(THEMES[self.current_theme])
         self.scope = OscilloscopeDock(self)
         self.logic_analyser = LogicAnalyserDock(self)
         self.terminal = VirtualTerminalDock(self)
@@ -225,6 +229,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.scene.sheet_menu_requested.connect(self.show_sheet_menu)
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(self.edit_part)
+        self.scene.edit_probe_requested.connect(self.edit_probe)
         self._connect_sheet_signals()
         self.scene.placement_finished.connect(self.select_mode)
         self.scene.drawing_edit_requested.connect(self.edit_drawing)
@@ -272,7 +277,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self._set_hint("Ready. F12 runs; select a device to place; click a pin to wire.")
 
     def _has_real_mcu(self) -> bool:
-        return any(component.kind in MCU_KINDS for component in self.circuit.components.values())
+        return any(component.kind in MCU_KINDS for component in self.circuit.for_simulation().components.values())
 
     def _run_is_live(self) -> bool:
         """Run (F12) is a continuous simulation, except without libngspice or with a batch-only part."""
@@ -440,6 +445,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
     def _reserve_refs(self) -> None:
         self.circuit.reserved_refs = {c["ref"] for k, (_name, sheet) in enumerate(self._sheets)
                                       if k != self._active_sheet_idx for c in sheet.get("components", [])}
+        self.circuit.reserved_units = units_elsewhere(self._sheets, self._active_sheet_idx)
+        self.circuit.package_listener = self._share_package
 
     def rename_sheet(self, index: int, name: str | None = None) -> None:
         if not 0 <= index < len(self._sheets):
@@ -503,10 +510,11 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         comp_refs = [r for r in refs if r in self.circuit.components]
         wire_refs = [r for r in refs if r in self.circuit.wires]
         co = self.coordinator
-        ext = co.extracted if co and co.extracted else self.compiler.extract(self.circuit)
+        solved = co.extracted if co else None
+        ext = solved or self.compiler.extract(self.circuit)
         volts = co.latest_node_voltages if co else None
         self.inspector.inspect(self.circuit, comp_refs[0] if comp_refs else None, ext, volts)
-        net_msg = self.scene.highlight_net_for_wire(wire_refs[0] if wire_refs else None)
+        net_msg = self.scene.highlight_net_for_wire(wire_refs[0] if wire_refs else None, None if solved else ext)
         if net_msg:
             self._set_hint(net_msg)
 
@@ -1378,7 +1386,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.coordinator.reset()
         self.live.speed = self.speed_box.currentData()
         base = self.project_path.parent if self.project_path else Path.cwd()
-        self.live.start(self.project_circuit(), base, run, self.debugger.all_breakpoints())
+        self.live.start(self.project_circuit(), base, run, self.all_breakpoints())
         self.sim_label.setText("STARTING...")
 
     def pause(self) -> None:
@@ -1569,7 +1577,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     # -------------------------------------------------------- continuous simulation
     def _on_live_frames(self, frames: list[dict]) -> None:
-        terminals = [c.ref for c in self.project_circuit().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        terminals = [c.ref for c in self.project_circuit().for_simulation().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
         for frame in frames:
             for ref, data in frame["serial"].items():
                 if terminals and ref == terminals[0]:
@@ -1653,8 +1661,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         """Controllers with source-level debugging and their firmware files."""
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
         for comp in self.project_circuit().components.values():
-            if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P,
-                             ComponentKind.ATMEGA2560) and comp.params.get("core") != "simavr":
+            if comp.kind in (ComponentKind.STM32F407, ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2553,
+                             ComponentKind.MSP430G2, *AVR_KINDS) and comp.params.get("core") != "simavr":
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out
@@ -1679,10 +1687,49 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             self.debugger.source.set_controllers(self._firmware_files())
             self.debugger.breakpoints.set_nets(self._net_names())
 
+    def probe_conditions(self) -> list[tuple]:
+        """What the voltage probes of all sheets pause the run at."""
+        armed = [probe for probe in self.project_circuit().probes.values() if probe.pause]
+        nets = self._net_names() if armed else {}
+        return [(nets[probe.label], probe.pause, probe.level, probe.label, probe.arm) for probe in armed if probe.label in nets]
+
+    def all_breakpoints(self) -> tuple[list, list]:
+        lines, conditions = self.debugger.all_breakpoints()
+        of_probes = self.probe_conditions()
+        self.debugger.breakpoints.set_probe_conditions(of_probes)
+        return lines, conditions + of_probes
+
+    def edit_probe(self, probe_id: str) -> None:
+        probe = self.circuit.probes.get(probe_id)
+        if probe is None:
+            return
+        dialog = ProbeDialog(probe, self)
+        while self.suppress_dialogs or dialog.exec() == dialog.DialogCode.Accepted:
+            try:
+                self.circuit.edit_probe(probe_id, **dialog.values())
+                self._send_breakpoints()
+                return
+            except ValueError as exc:
+                self._set_hint(f"Probe: {exc}")
+                if self.suppress_dialogs:
+                    return
+                QMessageBox.warning(self, "Probe", str(exc))
+
+    def edit_solver_dialog(self) -> None:
+        dialog = SolverDialog(self.circuit.simulation, self)
+        if self.suppress_dialogs or dialog.exec() == dialog.DialogCode.Accepted:
+            try:
+                self.circuit.set_simulation(**dialog.values())
+                self._set_hint("Simulation options changed. They count from the next run or analysis on.")
+            except ValueError as exc:
+                self._set_hint(f"Simulation options: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Simulation options", str(exc))
+
     def _send_breakpoints(self) -> None:
         if self.live.active:
-            self.live.client.set_breakpoints(*self.debugger.all_breakpoints())
-        elif any(self.debugger.all_breakpoints()) and not self._run_is_live():
+            self.live.client.set_breakpoints(*self.all_breakpoints())
+        elif any(self.all_breakpoints()) and not self._run_is_live():
             self._set_hint("Breakpoints need the ngspice shared library; this installation runs without it.")
 
     def _source_step(self, ref: str, kind: str) -> None:
@@ -1700,8 +1747,9 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         if halt["reason"] == "refused":
             self._set_hint(halt["text"])
             return
-        self.debugger.show()
-        self.debugger.raise_()
+        if halt["ref"] or self._firmware_files() or self.debugger.isVisible():
+            self.debugger.show()                # without a controller the hint and the probe say it all
+            self.debugger.raise_()
         self.debugger.show_halt(halt)
         if halt["reason"] == "net":
             self._set_hint(f"Paused: {halt['text']}")
@@ -1753,7 +1801,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         if not self.live.active:
             self._set_hint("Start the simulation (F12) before sending text.")
             return
-        ref = next((c.ref for c in self.project_circuit().components.values()
+        ref = next((c.ref for c in self.project_circuit().for_simulation().components.values()
                     if c.kind == ComponentKind.VIRTUAL_TERMINAL), None)
         self.live.client.send_uart(ref, data)
 
@@ -1765,11 +1813,14 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     def project_circuit(self) -> CircuitGraph:
         """What is simulated: the sheet, or all sheets as one circuit."""
+        base = self.project_path.parent if self.project_path else Path.cwd()
         if len(self._sheets) == 1 and not self._has_symbols():
+            self.circuit.base_dir = base
             return self.circuit
         sheets = self._project_sheets()
         if self._flat[0] != sheets:
             self._flat = (list(sheets), flatten(sheets))
+        self._flat[1].base_dir = base
         return self._flat[1]
 
     def _sheet_view(self, extracted):
@@ -1869,7 +1920,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     def _update_scope(self, live: bool = False) -> None:
         """Feed the first OSCILLOSCOPE part's A-D nets from the published capture."""
-        scopes = [c for c in self.circuit.components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
+        scopes = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
         co = self.coordinator
         if not scopes or co is None or co.extracted is None:
             return
@@ -1892,7 +1943,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     def _update_logic_analyser(self, live: bool = False) -> None:
         """Feed the first LOGIC_ANALYSER part's D0-D7 nets from the published capture."""
-        las = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
+        las = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
         co = self.coordinator
         if not las or co is None or co.extracted is None:
             return
@@ -1916,7 +1967,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
                                             nets, threshold_v=thr)
 
     def _update_terminal_from_capture(self) -> None:
-        terms = [c for c in self.circuit.components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        terms = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
         lcds = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LCD_16X2]
         co = self.coordinator
         if co is None or co.extracted is None or len(co.history_t) < 4:
@@ -1948,7 +1999,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         if co is None or co.extracted is None or len(co.history_t) < 2:
             return
         ext = co.extracted
-        counters = [c for c in self.circuit.components.values() if c.kind == ComponentKind.COUNTER_TIMER]
+        counters = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.COUNTER_TIMER]
         if counters:
             comp = counters[0]
             node = ext.pin_to_node.get(f"{comp.ref}.IN")
@@ -1977,7 +2028,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
         from .protocol_dock import format_i2c_event, format_spi_frame
         all_rows: list[tuple[str, float, str, str]] = []
-        for comp in self.circuit.components.values():
+        for comp in self.circuit.for_simulation().components.values():
             if comp.kind == ComponentKind.I2C_DEBUGGER:
                 scl = ext.pin_to_node.get(f"{comp.ref}.SCL")
                 sda = ext.pin_to_node.get(f"{comp.ref}.SDA")
@@ -2026,7 +2077,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             node = co.extracted.point_to_node.get(probe.grid_pos)
             if node in volts:
                 watch_vals[probe.label] = format_si(volts[node], "V")
-        everything = self.project_circuit().components
+        everything = self.project_circuit().for_simulation().components
         mcus = [everything[ref]] if ref in everything else [c for c in everything.values() if c.kind in MCU_KINDS]
         pin_rows: list[tuple[str, str, str, str]] = []
         if mcus:

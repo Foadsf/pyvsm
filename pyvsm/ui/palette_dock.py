@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QMessageBox, QPushButton, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout,
                                QWidget)
 
-from ..model import SPECS, CircuitGraph, ParamSpec, user_devices, validate_param
+from ..model import SPECS, CircuitGraph, ParamSpec, packages, user_devices, validate_param
+from ..model.catalog import shown_specs, shown_value
+from ..model.circuit import ALWAYS_USED
 from ..model.library_index import entry_of, part_entries
 from ..model.types import ComponentKind as K
 from .canvas_scene import PROBE
@@ -22,7 +24,9 @@ GENERATORS = (("DC", ("preset", K.V_SOURCE, {"waveform": "DC"})),
               ("SINE", ("preset", K.V_SOURCE, {"waveform": "SIN"})),
               ("PULSE", ("preset", K.V_SOURCE, {"waveform": "PULSE"})),
               ("CURRENT SOURCE", K.I_SOURCE), ("DCLOCK (digital clock)", K.DCLOCK),
-              ("DPATTERN (4-bit pattern)", K.PATTERN_GEN), ("SIGNAL GENERATOR", K.SIGNAL_GEN))
+              ("DPATTERN (4-bit pattern)", K.PATTERN_GEN), ("SIGNAL GENERATOR", K.SIGNAL_GEN),
+              ("RANDOM (noise)", ("preset", K.WAVE_SOURCE, {"source": "NOISE"})), ("AUDIO (WAV file)", ("preset", K.WAVE_SOURCE, {"source": "WAV"})),
+              ("FILE (CSV data)", ("preset", K.WAVE_SOURCE, {"source": "CSV"})))
 MODES: dict[str, tuple[str, tuple | None]] = {
     "device": ("DEVICES", None),
     "terminal": ("TERMINALS", (("GROUND", K.GND), ("POWER", K.POWER_RAIL), ("DEFAULT (net label)", K.NET_LABEL),
@@ -397,12 +401,31 @@ class PropertyDialog(QDialog):
         self.setWindowTitle(f"{ref} - {title}")
         form = QFormLayout(self)
         self._getters: dict[str, tuple[ParamSpec, object]] = {}
-        for spec in SPECS[comp.kind].params:
-            widget, getter = _editor_for(spec, comp.params.get(spec.name, spec.default))
+        self.package, self.unit = None, None
+        if ":" in ref:                  # which unit of which package: changing either swaps or moves it
+            base, letter = packages.split(ref)
+            self.package, self.unit = QLineEdit(base), QComboBox()
+            self.package.setObjectName("unitPackage")
+            self.unit.setObjectName("unitLetter")
+            self.unit.addItems(list(packages.LETTERS[:packages.unit_count(comp.kind, comp.params)]))
+            self.unit.setCurrentText(letter)
+            form.addRow("Package (reference)", self.package)
+            form.addRow("Unit", self.unit)
+            form.addRow(QLabel("All units of a package share the values below."))
+        for spec in shown_specs(comp):
+            widget, getter = _editor_for(spec, shown_value(comp, spec))
             form.addRow(spec.label, widget)
             self._getters[spec.name] = (spec, getter)
         if not self._getters:
             form.addRow(QLabel("This part has no editable parameters."))
+        self.unsimulated, self.unlisted = QCheckBox("Exclude from simulation"), QCheckBox("Exclude from parts list")
+        self.unsimulated.setObjectName("excludeSimulation")
+        self.unlisted.setObjectName("excludeParts")
+        self.unsimulated.setChecked(not comp.simulated)
+        self.unlisted.setChecked(not comp.listed)
+        if comp.kind not in ALWAYS_USED:
+            form.addRow(self.unsimulated)
+            form.addRow(self.unlisted)
         self.error = QLabel("")
         self.error.setStyleSheet("color:#f38ba8;")
         form.addRow(self.error)
@@ -420,7 +443,11 @@ class PropertyDialog(QDialog):
             self.error.setText(str(exc))
             return
         try:
-            self.circuit.set_params(self.ref, cleaned)
+            with self.circuit.edit(f"properties of {self.ref}"):
+                self.circuit.set_params(self.ref, cleaned)
+                self.circuit.set_use([self.ref], not self.unsimulated.isChecked(), not self.unlisted.isChecked())
+                if self.package is not None:
+                    self.ref = self.circuit.set_unit(self.ref, f"{self.package.text().strip()}:{self.unit.currentText()}")
         except ValueError as exc:
             self.error.setText(str(exc))
             return
