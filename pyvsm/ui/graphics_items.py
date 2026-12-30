@@ -364,7 +364,8 @@ class ComponentItem(QGraphicsObject):
         detail = opt.levelOfDetailFromTransform(p.worldTransform()) if opt is not None else 1.0
         self.paint_symbol(p)
         if not self.comp.simulated:                 # crossed out: the simulation leaves it out
-            area = self._rect.adjusted(8, 12, -8, -12)
+            half = min(max(min(self._rect.width(), self._rect.height()) / 2 - 8, 16.0), 44.0)
+            area = QRectF(-half, -half, 2 * half, 2 * half).translated(self._rect.center())
             p.setPen(QPen(WARNING, 2.5))
             p.drawLine(area.topLeft(), area.bottomRight())
             p.drawLine(area.bottomLeft(), area.topRight())

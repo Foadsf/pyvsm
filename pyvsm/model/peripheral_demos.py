@@ -150,7 +150,7 @@ def lcd_thermometer() -> CircuitGraph:
 def tiny85_fade() -> CircuitGraph:
     """ATtiny85: a PWM fades an LED, a potentiometer on the ADC sets the speed."""
     s = _Sheet("5")
-    cpu = s.part(K.ATTINY85, (20, 18), firmware=str(_FIRMWARE / "tiny85_fade.hex"))
+    cpu = s.part(K.ATTINY85, (20, 18), pwm="average", firmware=str(_FIRMWARE / "tiny85_fade.hex"))
     s.power(cpu)
     s.net("LED", cpu["PB0"], -4)
     s.net("KNOB", cpu["PB3"], 4)
@@ -169,7 +169,7 @@ def tiny85_fade() -> CircuitGraph:
 def mega8_voltmeter() -> CircuitGraph:
     """ATmega8: the voltage of a potentiometer on the ADC, to a terminal and to the brightness of an LED."""
     s = _Sheet("5")
-    cpu = s.part(K.ATMEGA328P, (16, 24), chip="ATmega8", firmware=str(_FIRMWARE / "mega8_voltmeter.hex"))
+    cpu = s.part(K.ATMEGA328P, (16, 24), chip="ATmega8", pwm="average", firmware=str(_FIRMWARE / "mega8_voltmeter.hex"))
     s.power(cpu)
     s.net("KNOB", cpu["PC0"], -4)
     s.net("LED", cpu["PB1"], -4)
