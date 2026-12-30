@@ -28,6 +28,7 @@ class FamilySweepResult:
 def _clone_circuit(circuit: CircuitGraph) -> CircuitGraph:
     clone = CircuitGraph()
     clone.load_dict(circuit.to_dict())
+    clone.base_dir = circuit.base_dir
     return clone
 
 

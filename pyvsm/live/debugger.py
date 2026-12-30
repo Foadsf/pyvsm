@@ -10,9 +10,10 @@ from __future__ import annotations
 from ..debug.dwarf import Unavailable
 from ..debug.program import Program
 from ..model import format_si
+from ..model.types import PROBE_CONDITIONS
 
 STEPS = ("into", "over", "out")
-NET_KINDS = ("above", "below", "rising", "falling", "edge")
+NET_KINDS = PROBE_CONDITIONS
 
 
 class DebugError(ValueError):
@@ -200,10 +201,11 @@ class NetCondition:
     CMOS input levels, 30 % and 70 % of the logic supply `value`, so noise at one level is no edge.
     """
 
-    def __init__(self, net: str, kind: str, value: float, label: str = "") -> None:
+    def __init__(self, net: str, kind: str, value: float, label: str = "", arm: float = 0.0) -> None:
         if kind not in NET_KINDS:
             raise DebugError(f"unknown net condition: {kind}")
         self.net, self.kind, self.value, self.label = net, kind, float(value), label or net
+        self.arm = float(arm)               # seconds before which it does not pause the run
         logic = kind in ("rising", "falling", "edge")
         self.low, self.high = (0.3 * self.value, 0.7 * self.value) if logic else (self.value, self.value)
         self.node = ""                      # its name in the present netlist
@@ -211,7 +213,7 @@ class NetCondition:
 
     @property
     def key(self) -> tuple:
-        return self.net, self.kind, self.value
+        return self.net, self.kind, self.value, self.arm
 
     @staticmethod
     def find(net: str, pin_to_node: dict[str, str]) -> str:

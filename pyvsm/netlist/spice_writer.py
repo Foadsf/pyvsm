@@ -8,6 +8,8 @@ import math
 from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
 from ..model.part_numbers import parts_of
+from ..model.waves import spice_waveform
+from ..model.circuit import SOLVER
 from .extractor import ExtractedNetlist, extract_netlist
 
 R_CLOSED, R_OPEN, R_MIN = "1m", "1G", 1e-3
@@ -33,7 +35,7 @@ MODELS: dict[K, str] = {
 _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.PUSHBUTTON: "R",
                    K.POTENTIOMETER: "R", K.MCU_PLACEHOLDER: "R", K.OPAMP: "X", K.NE555: "X",
                    K.LM741: "X", K.OSCILLOSCOPE: "R", K.LOGIC_ANALYSER: "R", K.VIRTUAL_TERMINAL: "R",
-                   K.PATTERN_GEN: "V", K.SIGNAL_GEN: "V", K.COUNTER_TIMER: "R",
+                   K.PATTERN_GEN: "V", K.SIGNAL_GEN: "V", K.WAVE_SOURCE: "V", K.COUNTER_TIMER: "R",
                    K.I2C_DEBUGGER: "R", K.SPI_DEBUGGER: "R", K.VOLTMETER: "R", K.AMMETER: "V",
                    K.WATTMETER: "V", K.LOGIC_STATE: "V", K.LOGIC_PROBE: "R", K.DCLOCK: "V",
                    K.RELAY_SPDT: "S", K.DC_MOTOR: "R", K.BUZZER: "R", K.OPTOCOUPLER: "X",
@@ -113,7 +115,7 @@ class NetlistCompiler:
         ac_target = ac_source
         if ac_target == "auto":
             ac_target = next((c.ref for c in circuit.components.values()
-                              if c.kind in (K.V_SOURCE, K.SIGNAL_GEN)), None)
+                              if c.kind in (K.V_SOURCE, K.SIGNAL_GEN, K.WAVE_SOURCE)), None)
         used = {c.kind for c in circuit.components.values()}
         lines += [MODELS[k] for k in MODELS if k in used]
         if (used & {K.SEVEN_SEG, K.LED_BARGRAPH, K.OPTOCOUPLER}) and K.LED not in used:
@@ -283,6 +285,13 @@ class NetlistCompiler:
                           K.COUNTER_TIMER, K.I2C_DEBUGGER, K.SPI_DEBUGGER):
                 for pin in comp.world_pins():
                     lines.append(f"R{ref}_{pin} {node(pin)} 0 {R_SCOPE_INPUT}")
+            elif kind == K.WAVE_SOURCE:
+                try:
+                    waveform = spice_waveform(p, circuit.base_dir)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"{ref}: {exc}") from exc
+                ac_tail = " AC 1" if ac_target == ref else ""
+                lines.append(f"{name} {node('+')} {node('-')} DC {p['offset']}{ac_tail} {waveform}")
             elif kind == K.SIGNAL_GEN:
                 wf = str(p["waveform"]).upper()
                 amp = parse_spice_value(p["amplitude"])
@@ -527,6 +536,12 @@ class NetlistCompiler:
                     if level in ("0", "5"):  # static digital output through 100 ohm
                         lines.append(f"V{ref}_{pin} {ref}_{pin}_drv 0 DC {level}")
                         lines.append(f"R{ref}_{pin}_o {node(pin)} {ref}_{pin}_drv 100")
+        for probe in circuit.probes.values():
+            loaded = ext.point_to_node.get(probe.grid_pos)
+            if probe.load and loaded and loaded != "0":
+                lines.append(f"Rload_{probe.probe_id} {loaded} 0 {probe.load:.9g}")
+        if solver := [f"{key}={value}" for key, value in circuit.simulation.items() if key in SOLVER]:
+            lines.append(".options " + " ".join(solver))
         if analysis_cmd:
             lines.append(analysis_cmd)
         lines.append(".end")

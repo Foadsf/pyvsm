@@ -124,6 +124,7 @@ class LayoutMixin:
         self.act_ac_sweep = act("AC Frequency Sweep (Bode)...", self.run_ac_sweep_dialog)
         self.act_dc_sweep = act("DC Transfer Sweep...", self.run_dc_sweep_dialog)
         self.act_noise = act("Spectral Noise Analysis...", self.run_noise_dialog)
+        self.act_solver = act("Simulation Options...", self.edit_solver_dialog, tip="Accuracy, temperature and method of the solver")
         self.act_param_sweep = act("Parametric Sweep...", self.run_parametric_sweep_dialog)
         self.act_monte_carlo = act("Monte Carlo Tolerance...", self.run_monte_carlo_dialog)
         self.act_temp_sweep = act("Temperature Sweep (.temp)...", self.run_temperature_sweep_dialog)
@@ -275,7 +276,7 @@ class LayoutMixin:
              self.act_export_erc, None, self.act_bom)
         fill(mb.addMenu("&Graph"), self.act_dc_op, self.act_tf, None, self.act_ac_sweep, self.act_dc_sweep,
              self.act_noise, None, self.act_param_sweep, self.act_monte_carlo, self.act_temp_sweep, None,
-             self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
+             self.act_solver, None, self.act_current_probe, self.act_differential_probe, None, self.act_save_reference,
              self.act_check_reference)
         fill(mb.addMenu("De&bug"), self.act_play, self.act_step, self.act_pause, self.act_stop, None, self.act_capture,
              None, self.debugger.toggleViewAction(), self.act_gdb, self.act_pic_firmware, self.act_mcu_backends, None, self.act_sim_log)

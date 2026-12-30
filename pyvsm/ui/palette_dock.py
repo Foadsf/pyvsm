@@ -22,7 +22,9 @@ GENERATORS = (("DC", ("preset", K.V_SOURCE, {"waveform": "DC"})),
               ("SINE", ("preset", K.V_SOURCE, {"waveform": "SIN"})),
               ("PULSE", ("preset", K.V_SOURCE, {"waveform": "PULSE"})),
               ("CURRENT SOURCE", K.I_SOURCE), ("DCLOCK (digital clock)", K.DCLOCK),
-              ("DPATTERN (4-bit pattern)", K.PATTERN_GEN), ("SIGNAL GENERATOR", K.SIGNAL_GEN))
+              ("DPATTERN (4-bit pattern)", K.PATTERN_GEN), ("SIGNAL GENERATOR", K.SIGNAL_GEN),
+              ("RANDOM (noise)", ("preset", K.WAVE_SOURCE, {"source": "NOISE"})), ("AUDIO (WAV file)", ("preset", K.WAVE_SOURCE, {"source": "WAV"})),
+              ("FILE (CSV data)", ("preset", K.WAVE_SOURCE, {"source": "CSV"})))
 MODES: dict[str, tuple[str, tuple | None]] = {
     "device": ("DEVICES", None),
     "terminal": ("TERMINALS", (("GROUND", K.GND), ("POWER", K.POWER_RAIL), ("DEFAULT (net label)", K.NET_LABEL),

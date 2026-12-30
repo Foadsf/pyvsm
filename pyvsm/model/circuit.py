@@ -17,12 +17,27 @@ from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltagePr
 _MAX_UNDO = 200
 
 
+# Options of ngspice that a project may set: its default, the allowed range, and what it means.
+SOLVER = {"reltol": (1e-3, 1e-9, 0.1, "Relative error"), "abstol": (1e-12, 1e-18, 1e-3, "Absolute current error (A)"),
+          "vntol": (1e-6, 1e-12, 0.1, "Absolute voltage error (V)"), "gmin": (1e-12, 1e-18, 1e-6, "Smallest conductance (S)"),
+          "chgtol": (1e-14, 1e-20, 1e-6, "Absolute charge error (C)"), "itl1": (100, 10, 10000, "Iterations for the operating point"),
+          "itl4": (10, 5, 1000, "Iterations for a time step"), "temp": (27, -100, 300, "Temperature (°C)"),
+          "method": ("automatic", ("gear", "trap"), None, "Integration method")}
+
+
 def _simulation_settings(data):
     result = dict(data)
     for key, value in result.items():
-        if key not in ("duration_s", "max_step_s", "uic"):
+        if key not in ("duration_s", "max_step_s", "uic", *SOLVER):
             raise ValueError(f"unknown simulation setting: {key}")
-        if key == "uic":
+        if key == "method":
+            if value not in SOLVER[key][1]:
+                raise ValueError("the integration method must be gear or trap")
+        elif key in SOLVER:
+            _, low, high, text = SOLVER[key]
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError(f"{text} must be between {low:g} and {high:g}")
+        elif key == "uic":
             if not isinstance(value, bool):
                 raise ValueError("uic must be boolean")
         elif type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
@@ -51,6 +66,7 @@ class CircuitGraph:
             "size": "A4",
         }
         self.simulation: dict[str, Any] = {}
+        self.base_dir: Any = "."            # where relative file names of parts start; not part of the project
         self.reserved_refs: set[str] = set()        # parts on the other sheets of the project
         self._undo: list[tuple[str, dict[str, Any]]] = []
         self._redo: list[tuple[str, dict[str, Any]]] = []
@@ -157,7 +173,7 @@ class CircuitGraph:
         self._wire_counter = wire_counter
 
     def set_simulation(self, **settings):
-        updated = _simulation_settings({**self.simulation, **settings})
+        updated = _simulation_settings({key: value for key, value in {**self.simulation, **settings}.items() if value is not None})
         if updated != self.simulation:
             self._push("capture settings")
             self.simulation = updated
@@ -623,6 +639,19 @@ class CircuitGraph:
         self.probes[pid] = VoltageProbe(pid, label or pid, grid_pos, reference)
         self._notify()
         return pid
+
+    def edit_probe(self, probe_id: str, **changes) -> None:
+        """Change the name, the condition that pauses a run, or the load of a voltage probe."""
+        old = self.probes[probe_id]
+        new = replace(old, **changes)
+        new.label = str(new.label).strip()
+        new.check()
+        if not new.label or new.label in {p.label for p in [*self.probes.values(), *self.current_probes.values()] if p is not old}:
+            raise ValueError("a probe needs a name of its own")
+        if new != old:
+            self._push(f"edit {probe_id}")
+            self.probes[probe_id] = new
+            self._notify()
 
     def add_current_probe(self, component_ref: str, label: str | None = None, direction: int = 1) -> str:
         component = self.components[component_ref]

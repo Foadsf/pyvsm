@@ -267,6 +267,6 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         if pins_per_node[node] == 1:
             diags.append(Diagnostic("warning", "ERC_FLOATING_PIN", f"{key} is not connected to anything.", [ref]))
     for comp in circuit.components.values():
-        if comp.kind in (ComponentKind.V_SOURCE, ComponentKind.SIGNAL_GEN) and out.pin_to_node[f"{comp.ref}.+"] == out.pin_to_node[f"{comp.ref}.-"]:
+        if comp.kind in (ComponentKind.V_SOURCE, ComponentKind.SIGNAL_GEN, ComponentKind.WAVE_SOURCE) and out.pin_to_node[f"{comp.ref}.+"] == out.pin_to_node[f"{comp.ref}.-"]:
             diags.append(Diagnostic("error", "ERC_VOLTAGE_SHORT",
                                     f"{comp.ref}: both terminals are on the same node (short circuit).", [comp.ref]))

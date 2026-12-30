@@ -34,6 +34,7 @@ from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog,
                       LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
                       ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog,
                       SimulationLogDialog, TemperatureSweepDialog)
+from .run_dialogs import ProbeDialog, SolverDialog
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
 from .inspector_dock import PropertyInspectorDock
@@ -225,6 +226,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.scene.sheet_menu_requested.connect(self.show_sheet_menu)
         self.scene.status_message.connect(self._set_hint)
         self.scene.edit_properties_requested.connect(self.edit_part)
+        self.scene.edit_probe_requested.connect(self.edit_probe)
         self._connect_sheet_signals()
         self.scene.placement_finished.connect(self.select_mode)
         self.scene.drawing_edit_requested.connect(self.edit_drawing)
@@ -1378,7 +1380,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.coordinator.reset()
         self.live.speed = self.speed_box.currentData()
         base = self.project_path.parent if self.project_path else Path.cwd()
-        self.live.start(self.project_circuit(), base, run, self.debugger.all_breakpoints())
+        self.live.start(self.project_circuit(), base, run, self.all_breakpoints())
         self.sim_label.setText("STARTING...")
 
     def pause(self) -> None:
@@ -1679,10 +1681,47 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             self.debugger.source.set_controllers(self._firmware_files())
             self.debugger.breakpoints.set_nets(self._net_names())
 
+    def probe_conditions(self) -> list[tuple]:
+        """What the voltage probes of all sheets pause the run at."""
+        armed = [probe for probe in self.project_circuit().probes.values() if probe.pause]
+        nets = self._net_names() if armed else {}
+        return [(nets[probe.label], probe.pause, probe.level, probe.label, probe.arm) for probe in armed if probe.label in nets]
+
+    def all_breakpoints(self) -> tuple[list, list]:
+        lines, conditions = self.debugger.all_breakpoints()
+        return lines, conditions + self.probe_conditions()
+
+    def edit_probe(self, probe_id: str) -> None:
+        probe = self.circuit.probes.get(probe_id)
+        if probe is None:
+            return
+        dialog = ProbeDialog(probe, self)
+        while self.suppress_dialogs or dialog.exec() == dialog.DialogCode.Accepted:
+            try:
+                self.circuit.edit_probe(probe_id, **dialog.values())
+                self._send_breakpoints()
+                return
+            except ValueError as exc:
+                self._set_hint(f"Probe: {exc}")
+                if self.suppress_dialogs:
+                    return
+                QMessageBox.warning(self, "Probe", str(exc))
+
+    def edit_solver_dialog(self) -> None:
+        dialog = SolverDialog(self.circuit.simulation, self)
+        if self.suppress_dialogs or dialog.exec() == dialog.DialogCode.Accepted:
+            try:
+                self.circuit.set_simulation(**dialog.values())
+                self._set_hint("Simulation options changed. They count from the next run or analysis on.")
+            except ValueError as exc:
+                self._set_hint(f"Simulation options: {exc}")
+                if not self.suppress_dialogs:
+                    QMessageBox.warning(self, "Simulation options", str(exc))
+
     def _send_breakpoints(self) -> None:
         if self.live.active:
-            self.live.client.set_breakpoints(*self.debugger.all_breakpoints())
-        elif any(self.debugger.all_breakpoints()) and not self._run_is_live():
+            self.live.client.set_breakpoints(*self.all_breakpoints())
+        elif any(self.all_breakpoints()) and not self._run_is_live():
             self._set_hint("Breakpoints need the ngspice shared library; this installation runs without it.")
 
     def _source_step(self, ref: str, kind: str) -> None:
@@ -1765,11 +1804,14 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     def project_circuit(self) -> CircuitGraph:
         """What is simulated: the sheet, or all sheets as one circuit."""
+        base = self.project_path.parent if self.project_path else Path.cwd()
         if len(self._sheets) == 1 and not self._has_symbols():
+            self.circuit.base_dir = base
             return self.circuit
         sheets = self._project_sheets()
         if self._flat[0] != sheets:
             self._flat = (list(sheets), flatten(sheets))
+        self._flat[1].base_dir = base
         return self._flat[1]
 
     def _sheet_view(self, extracted):

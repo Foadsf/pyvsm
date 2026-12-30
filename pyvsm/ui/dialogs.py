@@ -184,7 +184,8 @@ class ACSweepDialog(QDialog):
     def __init__(self, circuit: CircuitGraph, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("AC Frequency Sweep (Bode Analysis)")
-        sources = [c.ref for c in circuit.components.values() if c.kind == ComponentKind.V_SOURCE]
+        sources = [c.ref for c in circuit.components.values()
+                   if c.kind in (ComponentKind.V_SOURCE, ComponentKind.SIGNAL_GEN, ComponentKind.WAVE_SOURCE)]
 
         form = QFormLayout()
         self.source_box = QComboBox()

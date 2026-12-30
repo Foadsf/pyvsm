@@ -210,6 +210,7 @@ def _source(circuit, ref, kinds, what):
 
 def run(circuit: CircuitGraph, analysis: dict | None = None, base_dir=".") -> Capture:
     """Run one analysis. File parameters of the circuit must be absolute or relative to `base_dir`."""
+    circuit.base_dir = base_dir
     a = normalize(circuit, analysis)
     kind = a["type"]
     if kind == "live":
@@ -243,8 +244,8 @@ def run(circuit: CircuitGraph, analysis: dict | None = None, base_dir=".") -> Ca
     if kind == "ac":
         source = a["source"]
         if source != "auto":
-            _source(circuit, source, (K.V_SOURCE, K.SIGNAL_GEN), "AC")
-        elif not any(c.kind in (K.V_SOURCE, K.SIGNAL_GEN) for c in circuit.components.values()):
+            _source(circuit, source, (K.V_SOURCE, K.SIGNAL_GEN, K.WAVE_SOURCE), "AC")
+        elif not any(c.kind in (K.V_SOURCE, K.SIGNAL_GEN, K.WAVE_SOURCE) for c in circuit.components.values()):
             raise ValueError("AC needs a voltage source or signal generator")
         result, ext = coordinator.run_ac(circuit, "dec", a["points_per_decade"], a["f_start"], a["f_stop"], source)
         return Capture(a, circuit, np.asarray(result.freq_hz), result.node_complex, {}, ext, engine.name)

@@ -75,6 +75,7 @@ def _shape_of(comp) -> tuple:
 class CircuitScene(SchematicTools, QGraphicsScene):
     status_message = Signal(str)
     edit_properties_requested = Signal(str)   # component ref
+    edit_probe_requested = Signal(str)
     selection_refs_changed = Signal(list)
     placement_finished = Signal()
     sheet_menu_requested = Signal(object, object, object)       # screen position, grid point, wire id or None
@@ -363,8 +364,8 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self._drop_missing(self._probes, self.circuit.probes)
         for pid, pr in self.circuit.probes.items():
             old = self._probes.get(pid)
-            if old is None or old.label != pr.label or old.pos() != to_px(pr.grid_pos):
-                self._replace(self._probes, pid, ProbeItem(pid, pr.label, pr.grid_pos))
+            if old is None or old.label != pr.label or old.pauses != bool(pr.pause) or old.pos() != to_px(pr.grid_pos):
+                self._replace(self._probes, pid, ProbeItem(pid, pr.label, pr.grid_pos, bool(pr.pause)))
             elif not self._results:
                 old.set_reading(None)
             if pr.reference is not None:
@@ -862,6 +863,10 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.drawing_edit_requested.emit(item.key)
             ev.accept()
             return
+        if isinstance(item, ProbeItem) and self.placing is None and self._wire_start is None:
+            self.edit_probe_requested.emit(item.probe_id)
+            ev.accept()
+            return
         if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
             signal = self.child_requested if item.comp.kind == K.SHEET_SYMBOL else self.edit_properties_requested
             signal.emit(item.ref)
@@ -1046,6 +1051,16 @@ class CircuitScene(SchematicTools, QGraphicsScene):
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.scenePos(), self.views()[0].transform()) if self.views() else None
         if self.placing is not None or self.tool is not None:
+            return
+        if isinstance(item, ProbeItem):
+            menu = QMenu()
+            edit, delete = menu.addAction("Edit Probe..."), menu.addAction("Delete")
+            chosen = menu.exec(ev.screenPos())
+            if chosen is not None and chosen is edit:
+                self.edit_probe_requested.emit(item.probe_id)
+            elif chosen is not None and chosen is delete:
+                self.circuit.remove_probe(item.probe_id)
+            ev.accept()
             return
         if not isinstance(item, ComponentItem):
             wire = item.wire_id if isinstance(item, WireItem) else None

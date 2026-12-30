@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 from typing import Any
 
 Point = tuple[int, int]
@@ -42,6 +43,7 @@ class ComponentKind(str, Enum):
     VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
     PATTERN_GEN = "PATTERN_GEN"
     SIGNAL_GEN = "SIGNAL_GEN"
+    WAVE_SOURCE = "WAVE_SOURCE"
     COUNTER_TIMER = "COUNTER_TIMER"
     I2C_DEBUGGER = "I2C_DEBUGGER"
     SPI_DEBUGGER = "SPI_DEBUGGER"
@@ -275,15 +277,23 @@ class WireSegment:
                            (int(d["end"][0]), int(d["end"][1])))
 
 
+PROBE_CONDITIONS = ("above", "below", "rising", "falling", "edge")
+
+
 @dataclass
 class VoltageProbe:
     probe_id: str
     label: str
     grid_pos: Point
     reference: Point | None = None
+    pause: str = ""             # pause the run when the voltage is so: a kind of `NetCondition`
+    level: float = 2.5          # volts; for edges the logic supply
+    arm: float = 0.0            # seconds before which nothing pauses the run
+    load: float = 0.0           # ohms to ground, 0: none
 
     def to_dict(self) -> dict[str, Any]:
         data = {"probe_id": self.probe_id, "label": self.label, "grid_pos": list(self.grid_pos)}
+        data |= {name: value for name in ("pause", "level", "arm", "load") if (value := getattr(self, name)) != getattr(VoltageProbe, name)}
         if self.reference is not None:
             data["reference"] = list(self.reference)
         return data
@@ -291,7 +301,16 @@ class VoltageProbe:
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "VoltageProbe":
         reference = tuple(map(int, d["reference"])) if d.get("reference") is not None else None
-        return VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference)
+        probe = VoltageProbe(d["probe_id"], d["label"], (int(d["grid_pos"][0]), int(d["grid_pos"][1])), reference,
+                             str(d.get("pause", "")), *(float(d.get(name, getattr(VoltageProbe, name))) for name in ("level", "arm", "load")))
+        probe.check()
+        return probe
+
+    def check(self) -> None:
+        if self.pause not in ("", *PROBE_CONDITIONS):
+            raise ValueError(f"{self.label}: unknown condition {self.pause}")
+        if not all(math.isfinite(value) for value in (self.level, self.arm, self.load)) or self.arm < 0 or self.load < 0:
+            raise ValueError(f"{self.label}: level, start and load must be numbers, the last two not negative")
 
 
 @dataclass

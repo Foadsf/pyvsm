@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import colorsys
 import math
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF, QTransform
@@ -89,9 +90,9 @@ class JunctionDot(QGraphicsPathItem):
 
 
 class ProbeItem(QGraphicsObject):
-    def __init__(self, probe_id: str, label: str, pt: tuple[int, int]) -> None:
+    def __init__(self, probe_id: str, label: str, pt: tuple[int, int], pauses: bool = False) -> None:
         super().__init__()
-        self.probe_id, self.label = probe_id, label
+        self.probe_id, self.label, self.pauses = probe_id, label, pauses
         self.setPos(to_px(pt))
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setZValue(5)
@@ -113,6 +114,10 @@ class ProbeItem(QGraphicsObject):
         p.drawLine(0, 0, 10, -14)
         p.setBrush(QBrush(col))
         p.drawEllipse(QPointF(0, 0), 3, 3)
+        if self.pauses:                         # the red dot of a breakpoint
+            p.setBrush(QBrush(WARNING))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(1, -23), 4.5, 4.5)
         p.setFont(QFont("Consolas", 8, QFont.Bold))
         text = f"{self.label} --" if self.reading is None else f"{self.label} {format_si(self.reading, 'V')}"
         p.setPen(QPen(col))
@@ -472,6 +477,8 @@ class ComponentItem(QGraphicsObject):
             return "HIGH" if prm["high"] else "LOW"
         if c.kind == K.DCLOCK:
             return f"DCLOCK {prm['frequency']} Hz"
+        if c.kind == K.WAVE_SOURCE:
+            return f"noise {prm['amplitude']} V" if prm["source"] == "NOISE" else Path(str(prm["file"])).name or f"no {prm['source']} file"
         if c.kind == K.SIGNAL_GEN:
             return f"{prm['waveform']} {prm['amplitude']}V {prm['frequency']}Hz"
         if c.kind == K.REGULATOR_7805:
@@ -895,6 +902,17 @@ class ComponentItem(QGraphicsObject):
             p.drawText(QRectF(-48, -50 + idx * 20, 66, 18), Qt.AlignLeft | Qt.AlignVCenter, f"{pin.name}: 0101")
         p.setPen(QPen(col))
         p.drawText(QRectF(-56, 36, 108, 30), Qt.AlignCenter, "PATTERN GEN")
+
+    def _draw_wave_source(self, p, col):
+        _lead(p, (0, -40), (0, -14))
+        _lead(p, (0, 14), (0, 40))
+        p.drawEllipse(QPointF(0, 0), 14, 14)
+        path = QPainterPath(QPointF(-10, 1))
+        for x, y in ((-8, -4), (-6, 6), (-4, -8), (-1, 3), (1, -3), (3, 8), (5, -6), (7, 4), (10, -1)):
+            path.lineTo(x, y)
+        p.setPen(QPen(col, 1.4))
+        p.drawPath(path)
+        p.drawText(QRectF(4, -36, 14, 14), Qt.AlignCenter, "+")
 
     def _draw_signal_gen(self, p, col):
         p.setBrush(QBrush(BODY))

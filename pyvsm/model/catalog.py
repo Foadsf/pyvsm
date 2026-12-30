@@ -11,6 +11,7 @@ from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value, plain_value
+from .waves import SOURCES
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,17 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("mod_freq", "100", "number", "FM signal frequency (Hz)", positive=True),
                    ParamSpec("mod_index", "2", "number", "FM modulation index")),
                   category="Virtual Instruments"),
+    ComponentSpec(K.WAVE_SOURCE, "WS", "Recorded Signal or Noise (WAV / CSV / random)", (Pin("+", (0, -2)), Pin("-", (0, 2))),
+                  (ParamSpec("source", "NOISE", "choice", "Signal from", SOURCES),
+                   ParamSpec("file", "", "file", "WAV or CSV file (time, value)"),
+                   ParamSpec("amplitude", "1", "number", "Amplitude: RMS of noise, peak of audio, factor for CSV (V)"),
+                   ParamSpec("offset", "0", "number", "DC offset (V)"),
+                   ParamSpec("rate", "8k", "number", "Values per second (noise, audio)", positive=True),
+                   ParamSpec("start", "0", "number", "Begin in the file (s)"),
+                   ParamSpec("length", "1", "number", "Length used of the file (s)", positive=True),
+                   ParamSpec("repeat", True, "bool", "Repeat"),
+                   ParamSpec("seed", "1", "number", "Start value of the noise")),
+                  category="Sources & Rails"),
     # Virtual Counter / Timer / Frequency Meter
     ComponentSpec(K.COUNTER_TIMER, "CT", "Counter Timer / Frequency Meter",
                   (Pin("IN", (-4, 0)),),
