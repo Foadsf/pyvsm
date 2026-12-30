@@ -41,7 +41,7 @@ Larger functions take 1.6 to 3 gate delays. Monostable pulses are K R C with K =
 - One input threshold and one delay per gate level; no setup and hold checks, no clamp diodes, no supply current.
 - Plain inverters (04, 4049, 4069) and the oscillator of the 4060 are analog stages with a gain of about 15, so that R-C and crystal oscillators work. All other inputs switch at one voltage without hysteresis: a slow edge on a clock input can count more than once, so use a Schmitt-trigger part there.
 - The `BI/RBO` pin of the 47/48 is two pins, `BI` and `RBO`.
-- Flip-flops and counters start at zero; real parts start at random.
+- Flip-flops, latches and counters start at zero with the ngspice of the Windows programs; with older versions, as in Ubuntu, one whose clock or enable is high at the start may begin at one. Real parts start at random, so use their reset input where the first state matters.
 - The 4046 phase-locked loop is not there.
 - Analog switches (4051, 4052, 4053, 4066) are resistances of 50 to 400 ohm with no charge injection and no voltage limit.
 

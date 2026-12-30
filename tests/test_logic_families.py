@@ -245,9 +245,13 @@ def test_seven_segment_decoders():
     assert bench.read(held, outputs) == segments(DIGITS[3])
 
 
-def count(device, names, pulses, levels, clock="CLK", idle=0, outputs=None, period=2e-6, vcc=5.0):
-    """The count after each clock pulse; `levels` are set first."""
+def count(device, names, pulses, levels, clock="CLK", idle=0, outputs=None, period=2e-6, vcc=5.0, clear=""):
+    """The count after each clock pulse; `levels` are set first, after a pulse on the `clear` inputs.
+
+    A clock that is high from the start leaves some flip-flops at 1 in ngspice 42."""
     bench = Bench(device, vcc, period)
+    if clear:
+        bench.do({clock: idle, **levels, **dict.fromkeys(clear.split(), 1)})
     bench.do({clock: idle, **levels})
     steps = [bench.clock(clock, idle) for _ in range(pulses)]
     bench.run()
@@ -296,22 +300,23 @@ def test_up_down_counters():
 
 
 def test_ripple_counters():
-    assert count("74LS90", Q, 11, {"R01": 0, "R02": 0, "R91": 0, "R92": 0, "CKB": 1}, "CKA", 1, "QA") == [1, 0] * 5 + [1]
+    assert count("74LS90", Q, 11, {"R01": 0, "R02": 0, "R91": 0, "R92": 0, "CKB": 1}, "CKA", 1, "QA", clear="R01 R02") == [1, 0] * 5 + [1]
     bench = Bench("74LS90")
-    bench.do({"R01": 0, "R02": 0, "R91": 0, "R92": 0, "CKA": 1, "CKB": 1})
+    bench.do({"R01": 1, "R02": 1, "R91": 0, "R92": 0, "CKA": 1, "CKB": 1})
+    bench.do({"R01": 0, "R02": 0})
     five = [bench.clock("CKB", 1) for _ in range(6)]
     nine = bench.do({"R91": 1, "R92": 1})
     zero = bench.do({"R91": 0, "R92": 0, "R01": 1, "R02": 1})
     bench.run()
     assert [bench.read(s, "QB QC QD") for s in five] == [1, 2, 3, 4, 0, 1]
     assert bench.read(nine, Q) == 9 and bench.read(zero, Q) == 0
-    six = count("74LS92", "", 7, {"R01": 0, "R02": 0, "CKA": 1}, "CKB", 1, "QB QC QD")
+    six = count("74LS92", "", 7, {"R01": 0, "R02": 0, "CKA": 1}, "CKB", 1, "QB QC QD", clear="R01 R02")
     assert six == [1, 2, 4, 5, 6, 0, 1]
-    assert count("74LS93", "", 9, {"R01": 0, "R02": 0, "CKA": 1}, "CKB", 1, "QB QC QD") == [1, 2, 3, 4, 5, 6, 7, 0, 1]
-    assert count("74HC393", "", 18, {"1CLR": 0}, "1CLK", 1, "1QA 1QB 1QC 1QD") == [n % 16 for n in range(1, 19)]
-    assert count("74LS390", "", 6, {"1CLR": 0, "1CKA": 1}, "1CKB", 1, "1QB 1QC 1QD") == [1, 2, 3, 4, 0, 1]
-    assert count("CD4040", "", 9, {"RST": 0}, "CLK", 1, "Q1 Q2 Q3 Q4") == list(range(1, 10))
-    assert count("74HC4020", "", 17, {"RST": 0}, "CLK", 1, "Q1 Q4 Q5")[-3:] == [3, 4, 5]
+    assert count("74LS93", "", 9, {"R01": 0, "R02": 0, "CKA": 1}, "CKB", 1, "QB QC QD", clear="R01 R02") == [1, 2, 3, 4, 5, 6, 7, 0, 1]
+    assert count("74HC393", "", 18, {"1CLR": 0}, "1CLK", 1, "1QA 1QB 1QC 1QD", clear="1CLR") == [n % 16 for n in range(1, 19)]
+    assert count("74LS390", "", 6, {"1CLR": 0, "1CKA": 1}, "1CKB", 1, "1QB 1QC 1QD", clear="1CLR") == [1, 2, 3, 4, 0, 1]
+    assert count("CD4040", "", 9, {"RST": 0}, "CLK", 1, "Q1 Q2 Q3 Q4", clear="RST") == list(range(1, 10))
+    assert count("74HC4020", "", 17, {"RST": 0}, "CLK", 1, "Q1 Q4 Q5", clear="RST")[-3:] == [3, 4, 5]
 
 
 def test_decade_counters_of_the_4000_series():
@@ -425,8 +430,9 @@ def test_latches_and_registers():
     bench.run()
     assert bench.read(one, "1Q") == 1 and bench.read(kept, "1Q") == 1
     bench = Bench("74HC75")
-    bench.do({"1D": 1, "E12": 1, "E34": 0, "3D": 1})
-    bench.do({"E12": 0})
+    bench.do({"1D": 1, "E12": 1, "E34": 1, "3D": 0})
+    bench.do({"E12": 0, "E34": 0})
+    bench.do({"3D": 1})
     held = bench.do({"1D": 0})
     bench.run()
     assert bench.read(held, "1Q 3Q") == 1

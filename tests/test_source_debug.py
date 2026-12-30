@@ -377,7 +377,7 @@ def test_a_session_pauses_at_the_line_and_at_the_voltage(make):
         core = session.cores["U1"]
         path = Path(core.firmware())
         # R1 and the pin driver (100 ohm) charge C1 from the supply.
-        supply = 5 if path == AVR else 3.3
+        supply = 5 if path.name == AVR.name else 3.3            # the installed package has its own copy
         reaches = lambda volts: 10.1e3 * 1e-6 * -math.log(1 - volts / supply)
         session.set_breakpoints([], [("R1.B", "rising", supply, "DRIVE")])
         session.advance(1.0)
