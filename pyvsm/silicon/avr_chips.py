@@ -394,9 +394,8 @@ def _classic_timers(t0: str, a: str, b: str, t2: str) -> tuple[TimerSpec, ...]:
 
 def _classic(name: str, kilobytes: int, vectors: str, sleep: tuple, **fields) -> Chip:
     eight = kilobytes == 8
-    twenty_eight = eight
-    ports = {"B": (0x36, 0xFF), "C": (0x33, 0x7F if twenty_eight else 0xFF), "D": (0x30, 0xFF)}
-    if not twenty_eight:
+    ports = {"B": (0x36, 0xFF), "C": (0x33, 0x7F if eight else 0xFF), "D": (0x30, 0xFF)}
+    if not eight:
         ports = {"A": (0x39, 0xFF), **ports}
     external = ("PD2", "PD3") if eight else ("PD2", "PD3", "PB2")
     interrupts = ((0x5B, 0x5A, 0x40, 0x55, 0, False), (0x5B, 0x5A, 0x80, 0x55, 2, False), (0x5B, 0x5A, 0x20, 0x54, 6, True))
