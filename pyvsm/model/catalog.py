@@ -192,7 +192,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    Pin("GP3", (-3, 3)), Pin("GP2", (3, 3)), Pin("GP1", (3, 1)),
                    Pin("GP0", (3, -1)), Pin("VSS", (3, -3))), _mcu_params("4e6"),
                   category="Microcontrollers"),
-    ComponentSpec(K.ATMEGA328P, "U", "ATmega328P (also 8 / 48 / 88 / 168)",
+    ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA328P),
                    ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
