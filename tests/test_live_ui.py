@@ -90,8 +90,10 @@ def test_run_edit_pause_resume_stop(win):
     win.act_play.trigger()
     wait(lambda: win.live.store.time > held + 0.05)
     process = win.live.client._process
+    assert win.statusBar().currentMessage().startswith("Running")
     win.act_stop.trigger()
     assert win.sim_state == "stopped" and not win.live.active
+    assert win.statusBar().currentMessage().startswith("Stopped")
     wait(lambda: process.poll() is not None, 5)
 
 

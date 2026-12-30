@@ -1424,6 +1424,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
             self.sim_label.setText(f"{self._capture_label()}: cancelling...")
             self._set_hint("Cancellation requested; waiting for the circuit backend to finish safely.")
             return
+        if self.sim_state != "stopped":
+            self._set_hint("Stopped. Run starts again from the beginning.")
         self.sim_state = "stopped"
         self.live.close()
         if self.coordinator:

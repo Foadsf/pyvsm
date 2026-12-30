@@ -9,7 +9,7 @@ Try it: **Samples > STM32 Source Debugging (RC oscillator)**, or the ATmega328P 
 ## Use
 
 1. Compile the firmware with `-g` and choose the **ELF** file in the properties of the part. HEX and BIN files do not contain source lines.
-2. Open the debugger with **View > VSM DEBUGGER**. The *Source* tab shows the file that contains `main()`.
+2. Open the debugger with **View > Panels > VSM DEBUGGER**. The *Source* tab shows the file that contains `main()`.
 3. Click a line number to set or remove a breakpoint, or press **F9** in the text. Bold numbers have machine code; a click on another line uses the next one that has.
 4. Run (F12). At a breakpoint the line, the call stack and the variables are shown. Values that changed since the previous pause are highlighted.
 
