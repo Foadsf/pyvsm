@@ -62,6 +62,7 @@ def checksum(core: AvrCore, cycles: int) -> tuple[int, int]:
 def test_every_instruction_gives_the_state_and_the_cycle_of_simavr(program):
     core = AvrCore(chip=program["chip"])
     core.load_flash(bytes.fromhex(program["code"]))
+    core.flags[3] = core.ram_end        # as simavr starts; the ATmega8, 16 and 32 start at 0 until the program sets it
     assert checksum(core, program["cycles"]) == (program["instructions"], program["crc32"])
     assert bytes(core.mem[:32]).hex() == program["registers"]
     assert zlib.crc32(bytes(core.mem[core.ram_start:])) == program["sram_crc32"]

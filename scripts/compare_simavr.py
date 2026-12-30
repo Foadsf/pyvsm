@@ -5,6 +5,8 @@
     python scripts/compare_simavr.py --record tests/fixtures/avr/simavr_reference.json
     python scripts/compare_simavr.py --build-chips        (tests/fixtures/avr/mega_check.*, needs avr-gcc)
     python scripts/compare_simavr.py --check-chips        (the same program on the larger chips against simavr)
+    python scripts/compare_simavr.py --build-small        (tests/fixtures/avr/chip_check_*.hex, needs avr-gcc)
+    python scripts/compare_simavr.py --check-small        (the same program without what simavr does otherwise, against simavr)
 
 Both run the same firmware with the same constant inputs. The script compares the program counter,
 all registers, the stack pointer and SREG before every instruction, then the data space and the pin
@@ -55,11 +57,11 @@ class SimavrTiming(AvrCore):
     def _start_conversion(self, at, triggered=False):
         self._adc_origin = at = self.cycles
         super()._start_conversion(at, triggered)
-        self._adc_result = int(self.adc_volts[self.mem[0x7C] & 7] * 1023 / self.vcc)
+        self._adc_result = int(self.adc_volts[self.mem[self._admux] & 7] * 1023 / self.vcc)
 
     def io_write(self, address, value):
         self.now = self.cycles
-        if address == 0x7A:
+        if address == self._adcsra:
             value &= ~0x10
         for timer in self.timers:
             if address == timer.control + 1 and (self.mem[address] ^ value) & 7:
@@ -75,6 +77,10 @@ class SimavrTiming(AvrCore):
         if 0x20 <= address < 0x5D or 0x60 <= address < self.ram_start:
             self.peripheral_read = True
         return super().read_data(address, cycles)
+
+    def reset(self, cause: int = 1):
+        super().reset(cause)
+        self.flags[3] = self.ram_end            # simavr starts the ATmega8, 16 and 32 with SP at the end, the chips with 0
 
 
 def reference_command(workdir: Path) -> tuple[list[str], dict]:
@@ -97,7 +103,7 @@ def reference_trace(firmware: Path, cycles: int, clock: int, adc_v: float, pins,
     with tempfile.TemporaryDirectory() as folder:
         command, environment = reference_command(Path(folder))
         path = to_wsl(firmware) if os.name == "nt" else str(firmware)
-        arguments = [chip.lower(), path, str(clock), str(cycles), str(round(adc_v * 1000)), *map(str, pins)]
+        arguments = [chip.lower().replace("atmega8535", "atmega8"), path, str(clock), str(cycles), str(round(adc_v * 1000)), *map(str, pins)]
         if uart:
             arguments += [str(uart_cycle), uart.hex()]
         result = subprocess.run(command + arguments, capture_output=True, env=environment, timeout=300)
@@ -112,9 +118,10 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
     core = SimavrTiming(clock, chip)
     size = core.chip.ram_end + 1
     core.load_file(firmware)
-    core.set_analog([adc_v] + [0.0] * 5, 5.0)
+    core.set_analog([adc_v] + [0.0] * (len(core.chip.adc) - 1) if core.chip.adc else [], 5.0)
     for port, value in zip("BCD", pins):
-        core.set_input(port, value)
+        if port in core.chip.ports:
+            core.set_input(port, value)
     core.take_events()
     position, count, drift, differences, history = 0, 0, 0, [], []
     sent = not uart
@@ -165,9 +172,10 @@ def compare(firmware: Path, cycles: int, clock: int = 16_000_000, adc_v: float =
         # The same firmware on its own, translated and with the timing of the chip.
         core, end = AvrCore(clock, chip), position
         core.load_file(firmware)
-        core.set_analog([adc_v * 1023 / 1024 + 1e-4] + [0.0] * 5, 5.0)
+        core.set_analog([adc_v * 1023 / 1024 + 1e-4] + [0.0] * (len(core.chip.adc) - 1) if core.chip.adc else [], 5.0)
         for port, value in zip("BCD", pins):
-            core.set_input(port, value)
+            if port in core.chip.ports:
+                core.set_input(port, value)
         core.take_events()
         if uart:
             core.run_until(uart_cycle)
@@ -199,12 +207,15 @@ def record(target: Path, cycles: int = 40_000) -> None:
     """Results of simavr for random programs: a checksum over every instruction and the final state."""
     sys.path.insert(0, str(ROOT / "tests"))
     from avr_asm import intel_hex
-    from avr_random import random_program
+    from avr_random import random_program, small_program
     out = []
     with tempfile.TemporaryDirectory() as folder:
-        for seed, chip in [*((k, "ATmega328P") for k in range(8)), (8, "ATmega1284P"), (9, "ATmega2560"), (10, "ATmega2560")]:
+        for seed, chip in [*((k, "ATmega328P") for k in range(8)), (8, "ATmega1284P"), (9, "ATmega2560"), (10, "ATmega2560"),
+                           *enumerate(("ATtiny13", "ATtiny85", "ATtiny84", "ATtiny2313", "ATtiny4313", "ATmega8", "ATmega16", "ATmega32"), 11),
+                           (19, "ATmega32U4")]:
             size = CHIPS[chip].ram_end + 1
-            code = random_program(1000 + seed, chip=CHIPS[chip])
+            generate = small_program if CHIPS[chip].ram_start == 0x60 else random_program
+            code = generate(1000 + seed, chip=CHIPS[chip])
             firmware = Path(folder) / f"random{seed}.hex"
             firmware.write_text(intel_hex(code))
             data = reference_trace(firmware, cycles, 16_000_000, 0.0, (0, 0, 0), b"", 0, chip)
@@ -234,6 +245,38 @@ def build_chips(folder: Path | None = None) -> None:
             compare(target, 400_000, chip=chip)
 
 
+# The chips of tests/fixtures/avr/chip_check.c, one of each kind.
+SMALL = ("ATtiny13", "ATtiny85", "ATtiny84", "ATtiny2313", "ATtiny4313", "ATmega8", "ATmega16", "ATmega32", "ATmega32U4")
+
+
+def build_small(folder: Path | None = None) -> None:
+    """The peripheral check for the ATtiny, the ATmega8/16/32 and the ATmega32U4; in a folder of its own the variant for simavr."""
+    source = ROOT / "tests/fixtures/avr/chip_check.c"
+    for chip in SMALL:
+        target = (folder or source.parent) / f"chip_check_{chip.lower()}.hex"
+        elf = target.with_suffix(".elf")
+        mcu = {"ATtiny13": "attiny13a"}.get(chip, chip.lower())
+        # The results are at the start of the SRAM, so initialised data goes behind them.
+        data = f"-Wl,--section-start=.data=0x{0x800000 + CHIPS[chip].ram_start + 16:X}"
+        subprocess.run(["avr-gcc", f"-mmcu={mcu}", "-DF_CPU=8000000UL", "-Os", "-std=gnu11", "-Wall", data,
+                        *(["-DREFERENCE"] if folder else []), "-o", str(elf), str(source)], check=True)
+        subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", str(elf), str(target)], check=True)
+        target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
+        elf.unlink()
+        if folder:
+            compare(target, 900_000, clock=8_000_000, adc_v=0.25, chip=chip)
+    for chip in () if folder else ("ATtiny85", "ATtiny84", "ATtiny4313"):      # the USI, which simavr does not have
+        source = ROOT / "tests/fixtures/avr/usi_bus.c"
+        target = source.parent / f"usi_bus_{chip.lower()}.hex"
+        elf = target.with_suffix(".elf")
+        data = f"-Wl,--section-start=.data=0x{0x800000 + CHIPS[chip].ram_start + 16:X}"
+        subprocess.run(["avr-gcc", f"-mmcu={chip.lower()}", "-DF_CPU=8000000UL", "-Os", "-std=gnu11", "-Wall", data, "-o", str(elf),
+                        str(source)], check=True)
+        subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", str(elf), str(target)], check=True)
+        target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
+        elf.unlink()
+
+
 def report(firmware: Path, out: dict) -> None:
     print(f"{firmware.name}: {out['instructions']} instructions, {out['cycles']} cycles, {len(out['differences'])} differences; "
           f"{out['readings']} peripheral readings at another moment, largest clock difference {out['drift']}, "
@@ -257,6 +300,8 @@ def main() -> int:
     parser.add_argument("--record", type=Path, metavar="FILE")
     parser.add_argument("--build-chips", action="store_true")
     parser.add_argument("--check-chips", action="store_true")
+    parser.add_argument("--build-small", action="store_true")
+    parser.add_argument("--check-small", action="store_true")
     parser.add_argument("--chip", choices=sorted(CHIPS), default="ATmega328P")
     parser.add_argument("--ms", type=float, default=20)
     parser.add_argument("--clock", type=int, default=16_000_000)
@@ -268,6 +313,13 @@ def main() -> int:
     args = parser.parse_args()
     if args.record:
         record(args.record)
+        return 0
+    if args.build_small:
+        build_small()
+        return 0
+    if args.check_small:
+        with tempfile.TemporaryDirectory() as folder:
+            build_small(Path(folder))
         return 0
     if args.build_chips:
         build_chips()

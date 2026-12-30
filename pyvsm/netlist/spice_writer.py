@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
+from ..model import (AVR_KINDS, BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
 from ..model.part_numbers import parts_of
 from .extractor import ExtractedNetlist, extract_netlist
@@ -495,7 +495,7 @@ class NetlistCompiler:
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node('GND')} 10Meg" if pin.name[:2] == "P0" else f"{node('GND')} 100k" if
                           pin.name == "RST" else f"{node('VCC')} 30k") for pin in comp.pins if pin.name not in ("VCC", "GND")]
-            elif kind in (K.ATMEGA1284P, K.ATMEGA2560):     # after a reset every pin is an input
+            elif kind in AVR_KINDS - {K.ATMEGA328P}:        # after a reset every pin is an input
                 lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
                 lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]
             elif kind in DEVICE_KINDS:                      # as after power-on; only a live simulation runs the model

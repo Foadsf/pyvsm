@@ -374,7 +374,7 @@ class AvrTarget(CoreTarget):
         data = bytearray(cpu.mem[offset:offset + size])
         computed = {0x5D: lambda: cpu.sp & 0xFF, 0x5E: lambda: cpu.sp >> 8 & 0xFF, 0x5F: lambda: cpu.sreg}
         for timer in cpu.timers:
-            at = timer.control + (4 if timer.wide else 2)
+            at = timer.cnt
             if offset <= at + 1 and offset + size > at:
                 cpu.now = cpu.cycles
                 value = timer.read(cpu.now)
