@@ -307,7 +307,7 @@ class ComponentItem(QGraphicsObject):
     def _is_vertical(self) -> bool:
         if self.comp.device:
             return False
-        return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
+        return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.WAVE_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
 
     def _turned_rect(self) -> QRectF:
         """The space of a drawn symbol as it is seen: its pins may stand on any side, so labels go round it."""

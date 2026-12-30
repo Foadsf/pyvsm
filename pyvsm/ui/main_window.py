@@ -34,6 +34,7 @@ from .dialogs import (ACSweepDialog, BomExplorerDialog, DCSweepDialog,
                       LibraryManagerDialog, MonteCarloDialog, NoiseDialog, OperatingPointDialog,
                       ParametricSweepDialog, PickDeviceDialog, PluginManagerDialog,
                       SimulationLogDialog, TemperatureSweepDialog)
+from .themes import THEMES
 from .run_dialogs import ProbeDialog, SolverDialog
 from .debugger_dock import DebuggerDock
 from .graph_dock import GraphDock
@@ -158,6 +159,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         self.setCentralWidget(sheet)
         self.palette = PaletteDock(self, self.view)
         self.graph = GraphDock(self)
+        self.graph.set_theme(THEMES[self.current_theme])
         self.scope = OscilloscopeDock(self)
         self.logic_analyser = LogicAnalyserDock(self)
         self.terminal = VirtualTerminalDock(self)
@@ -1689,7 +1691,9 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
 
     def all_breakpoints(self) -> tuple[list, list]:
         lines, conditions = self.debugger.all_breakpoints()
-        return lines, conditions + self.probe_conditions()
+        of_probes = self.probe_conditions()
+        self.debugger.breakpoints.set_probe_conditions(of_probes)
+        return lines, conditions + of_probes
 
     def edit_probe(self, probe_id: str) -> None:
         probe = self.circuit.probes.get(probe_id)
@@ -1739,8 +1743,9 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         if halt["reason"] == "refused":
             self._set_hint(halt["text"])
             return
-        self.debugger.show()
-        self.debugger.raise_()
+        if halt["ref"] or self._firmware_files() or self.debugger.isVisible():
+            self.debugger.show()                # without a controller the hint and the probe say it all
+            self.debugger.raise_()
         self.debugger.show_halt(halt)
         if halt["reason"] == "net":
             self._set_hint(f"Paused: {halt['text']}")

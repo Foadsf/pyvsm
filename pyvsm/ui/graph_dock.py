@@ -20,7 +20,9 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout,
 from ..model import format_si
 from . import listen
 
+# On a dark and on a light background, in the same order of hues.
 TRACE_COLORS = ["#89b4fa", "#f9e2af", "#a6e3a1", "#f38ba8", "#cba6f7", "#89dceb", "#fab387"]
+LIGHT_TRACE_COLORS = ["#1f6fd0", "#b07400", "#1f8a3b", "#cf2f55", "#7a45c4", "#0b8a9c", "#c4590f"]
 
 
 def compute_bode_margins(freqs: np.ndarray, mag_db: np.ndarray, phase_deg: np.ndarray) -> dict[str, float]:
@@ -139,8 +141,14 @@ class GraphDock(QDockWidget):
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("bottom", "time", units="s")
         self.plot.setLabel("left", "voltage", units="V")
-        self.legend = self.plot.addLegend(offset=(10, 10), brush=pg.mkBrush(17, 17, 27, 215),
-                                          pen=pg.mkPen("#45475a"))
+        # Above the curves in a row of its own: on top of them it hides what one wants to see.
+        item = self.plot.getPlotItem()
+        self.legend = item.legend = pg.LegendItem(horSpacing=16, verSpacing=-4, colCount=8, labelTextSize="9pt")
+        item.layout.addItem(self.legend, 0, 1)
+        item.layout.setAlignment(self.legend, Qt.AlignLeft)
+        self.legend.layout.setContentsMargins(4, 0, 4, 0)
+        self.legend.setFixedHeight(20)
+        self.dark = True
         self.current_view = pg.ViewBox()
         self.plot.scene().addItem(self.current_view)
         self.plot.getAxis("right").linkToView(self.current_view)
@@ -167,6 +175,8 @@ class GraphDock(QDockWidget):
         self.readout = QLabel("Left-click: primary (green) cursor | Ctrl+click: reference (red) cursor")
         self.readout.setStyleSheet("font-family:Consolas; padding:4px;")
         self.readout.setWordWrap(True)
+        self.readout.hide()                         # until there is a cursor; its hint stands in the tooltip
+        self.plot.setToolTip("Click: green cursor.  Ctrl+click: red cursor for differences.  Wheel: zoom.")
 
         header = QHBoxLayout()
         header.setContentsMargins(4, 2, 4, 2)
@@ -289,6 +299,24 @@ class GraphDock(QDockWidget):
         self._family_curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._last_thd: dict[str, tuple[float, float]] = {}
         self.setMinimumHeight(215)
+
+    # ---------------------------------------------------------------- colours
+    def _color(self, index: int) -> str:
+        colors = TRACE_COLORS if self.dark else LIGHT_TRACE_COLORS
+        return colors[index % len(colors)]
+
+    def set_theme(self, theme) -> None:
+        self.dark = theme.dark
+        self.plot.setBackground(theme.panel)
+        for side in ("bottom", "left", "right"):
+            axis = self.plot.getAxis(side)
+            axis.setPen(theme.border)
+            axis.setTextPen(theme.text)
+        self.legend.setLabelTextColor(theme.text)
+        self.primary.setPen(pg.mkPen("#a6e3a1" if self.dark else "#1f8a3b", width=2))
+        self.reference.setPen(pg.mkPen("#f38ba8" if self.dark else "#cf2f55", width=2))
+        self.playhead.setPen(pg.mkPen("#f9e2af" if self.dark else "#b07400", width=1, style=Qt.DashLine))
+        self._render_mode()
 
     # ------------------------------------------------------------------ data
     def _set_log(self, x: bool, y: bool) -> None:
@@ -418,7 +446,7 @@ class GraphDock(QDockWidget):
             self.plot.getAxis("right").setLabel("current", units="A")
             has_curr = any(u == "A" for u in self._units.values())
             for i, (name, y) in enumerate(self._traces.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 if self._units[name] == "A":
                     self.current_view.addItem(curve)
@@ -458,7 +486,7 @@ class GraphDock(QDockWidget):
                         if math.isfinite(f0) and math.isfinite(thd_pct):
                             thd_parts.append(f"{name}: f0={format_si(f0, 'Hz')}, THD={thd_pct:.2f}%")
                         curve = pg.PlotDataItem(name=f"{name} (dB)",
-                                                pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                                                pen=pg.mkPen(self._color(i), width=2))
                         self._curves[name] = curve
                         self.plot.addItem(curve)
                         curve.setData(freqs, mag_db)
@@ -477,7 +505,7 @@ class GraphDock(QDockWidget):
             has_phase = bool(self._ac_phase_deg)
             margin_notes = []
             for i, (name, mag) in enumerate(self._ac_mag_db.items()):
-                col = TRACE_COLORS[i % len(TRACE_COLORS)]
+                col = self._color(i)
                 c_mag = pg.PlotDataItem(name=f"{name} |dB|", pen=pg.mkPen(col, width=2))
                 self._curves[f"{name}_mag"] = c_mag
                 self.plot.addItem(c_mag)
@@ -513,7 +541,7 @@ class GraphDock(QDockWidget):
             self._y_active = dict(self._dc_series)
             self._active_units = {k: "V" for k in self._dc_series}
             for i, (name, y) in enumerate(self._dc_series.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(self._dc_x, y)
@@ -526,7 +554,7 @@ class GraphDock(QDockWidget):
             self._y_active = dict(self._noise_series)
             self._active_units = {k: "V/rtHz" for k in self._noise_series}
             for i, (name, y) in enumerate(self._noise_series.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=2))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=2))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(self._noise_freq, np.maximum(y, 1e-20))
@@ -539,7 +567,7 @@ class GraphDock(QDockWidget):
             self._active_units = {}
             self._x_active = np.array([])
             for i, (name, (xv, yv)) in enumerate(self._family_curves.items()):
-                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(TRACE_COLORS[i % len(TRACE_COLORS)], width=1.8))
+                curve = pg.PlotDataItem(name=name, pen=pg.mkPen(self._color(i), width=1.8))
                 self._curves[name] = curve
                 self.plot.addItem(curve)
                 curve.setData(xv, yv)
@@ -565,6 +593,7 @@ class GraphDock(QDockWidget):
         self.primary.setVisible(False)
         self.reference.setVisible(False)
         self.readout.setText("Left-click: primary (green) cursor | Ctrl+click: reference (red) cursor")
+        self.readout.hide()
 
     # --------------------------------------------------------------- cursors
     def _on_click(self, ev) -> None:
@@ -589,6 +618,7 @@ class GraphDock(QDockWidget):
         return format_si(value, "V") if np.isfinite(value) else "--"
 
     def _update_readout(self) -> None:
+        self.readout.setVisible(self.primary.isVisible() or self.reference.isVisible())
         if not self.primary.isVisible() and not self.reference.isVisible():
             return
         mode = self.view_mode.currentText()

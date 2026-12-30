@@ -379,6 +379,7 @@ class BreakpointPanel(QWidget):
         self.conditions: list[tuple[str, str, float, str]] = []     # net or pin, kind, value, label
         self._lines: list[tuple[str, str, int]] = []
         self._nets: dict[str, str] = {}
+        self._of_probes: list[tuple] = []       # conditions that belong to a voltage probe on the sheet
         bar = FlowLayout()
         bar.setSpacing(4)
         self.net_box = QComboBox()
@@ -428,6 +429,11 @@ class BreakpointPanel(QWidget):
         if text:
             self.net_box.setEditText(text)
 
+    def set_probe_conditions(self, conditions: list[tuple]) -> None:
+        if conditions != self._of_probes:
+            self._of_probes = conditions
+            self.show_lines(self._lines)
+
     def add_condition(self, label: str, kind: str, value: float) -> None:
         label = label.strip()
         item = self._nets.get(label, label), kind, float(value), label
@@ -438,6 +444,8 @@ class BreakpointPanel(QWidget):
 
     def _remove_selected(self) -> None:
         for row in sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True):
+            if row >= len(self._lines) + len(self.conditions):
+                continue                        # it is changed at its probe
             if row < len(self._lines):
                 self.line_removed.emit(self._lines[row])
             else:
@@ -450,11 +458,12 @@ class BreakpointPanel(QWidget):
         self._lines = sorted(lines)
         texts = [(f"{ref}  {file.rsplit('/', 1)[-1]}:{line}", (ref, file, line)) for ref, file, line in self._lines]
         texts += [(f"{label} {KINDS[kind]}" + (f" {format_si(value, 'V')}" if kind in ("above", "below") else f" ({format_si(value, 'V')} logic)"),
-                   (net, kind)) for net, kind, value, label in self.conditions]
+                   (net, kind)) for net, kind, value, label, *_ in [*self.conditions, *self._of_probes]]
+        own = len(self._lines) + len(self.conditions)
         self.table.setRowCount(len(texts))
         for r, (text, key) in enumerate(texts):
             here = bool(hit) and key[:len(hit)] == hit
-            for c, value in enumerate((text, "paused here" if here else "armed")):
+            for c, value in enumerate((text, "paused here" if here else "armed" if r < own else "armed by its probe")):
                 item = QTableWidgetItem(value)
                 if here:
                     item.setBackground(_CHANGED)

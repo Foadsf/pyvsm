@@ -273,3 +273,27 @@ def test_listening_plays_the_chosen_trace(window, monkeypatch):
     t = np.linspace(0, 0.5, 2000)
     window.graph.set_data(t, {"A": np.sin(2 * np.pi * 440 * t), "B": t})
     assert window.graph.listen("A") == "A" and played[0].nframes == 22050
+
+
+def test_graph_follows_the_theme(window):
+    from pyvsm.ui.graph_dock import LIGHT_TRACE_COLORS, TRACE_COLORS
+    from pyvsm.ui.themes import THEMES
+    window.graph.set_data(np.arange(5.0), {"A": np.arange(5.0)})
+    for name, colors in (("Modern Dark", TRACE_COLORS), ("Modern Light", LIGHT_TRACE_COLORS)):
+        window.set_theme(name)
+        assert window.graph.plot.backgroundBrush().color().name() == THEMES[name].panel.lower()
+        assert window.graph._curves["A"].opts["pen"].color().name() == colors[0]
+
+
+def test_a_probe_that_paused_the_run_is_in_the_list_and_opens_no_debugger(window):
+    window.circuit.load_dict(bench().to_dict())
+    window.circuit.edit_probe("P1", pause="above", level=1.0)
+    window.all_breakpoints()
+    table = window.debugger.breakpoints.table
+    assert (table.item(0, 0).text(), table.item(0, 1).text()) == ("OUT goes above 1 V", "armed by its probe")
+    table.selectRow(0)
+    window.debugger.breakpoints._remove_selected()              # it belongs to the probe, so it stays
+    assert table.rowCount() == 1
+    window.debugger.hide()
+    window._on_halt({"reason": "net", "net": "WS1.+", "ref": "", "text": "OUT went above 1 V"})
+    assert not window.debugger.isVisibleTo(window) and table.item(0, 1).text() == "paused here"
