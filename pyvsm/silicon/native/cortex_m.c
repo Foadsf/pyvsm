@@ -40,6 +40,7 @@ typedef struct {
     pv_insn *cache;                 /* one entry per half word of the start of the flash */
     uint8_t *marks;                 /* one bit per half word of the flash: stop here. Or NULL */
     uint64_t flash_len, sram_len, ccm_len, cache_len;
+    uint64_t m3;                    /* a Cortex-M3: no FPU and no DSP extension */
     /* A load or store outside of memory: Python performs the access, the next run finishes the instruction. */
     uint32_t ready, address, size_of_access, value, next;
     /* Private: the search for loops that repeat without changing anything. */
@@ -760,6 +761,25 @@ static void decode32(uint32_t hw, uint32_t hw2, pv_insn *i)
     }
 }
 
+/* A 32-bit instruction that a Cortex-M3 does not have, as `_needs_m4` of thumb_decode.py. */
+static int needs_m4(uint32_t hw, uint32_t hw2)
+{
+    unsigned op = hw >> 4 & 15, op2 = hw2 >> 4 & 15, low = op & 7;
+
+    if ((hw & 0xEC00) == 0xEC00 || (hw & 0xFFE0) == 0xEAC0)         /* coprocessor and FPU, PKH */
+        return 1;
+    if (((hw & 0xFFF0) == 0xF320 || (hw & 0xFFF0) == 0xF3A0) && !(hw2 & 0xF0F0))        /* SSAT16, USAT16 */
+        return 1;
+    if (hw >> 8 == 0xFA)
+        return !((op < 8 && !op2) || ((op == 0 || op == 1 || op == 4 || op == 5) && op2 >= 8 && (hw & 15) == 15) ||
+                 (op == 9 && op2 >= 8 && op2 < 12) || (op == 11 && op2 == 8));
+    if (hw >> 7 == 0x1F6)
+        return low != 0 || op2 > 1;
+    if (hw >> 7 == 0x1F7)
+        return !((op2 == 0 && (low == 0 || low == 2 || low == 4 || low == 6)) || (op2 == 15 && (low == 1 || low == 3)));
+    return 0;
+}
+
 /* `off` is checked: at least two bytes of flash are there. */
 static void decode(const pv_arm *a, uint32_t off, pv_insn *i)
 {
@@ -767,8 +787,11 @@ static void decode(const pv_arm *a, uint32_t off, pv_insn *i)
 
     memset(i, 0, sizeof *i);
     if (hw >> 11 >= 29) {
-        if (a->flash_len - off >= 4)
-            decode32(hw, pv_load(a->flash + off + 2, 2), i);
+        if (a->flash_len - off >= 4) {
+            uint32_t hw2 = pv_load(a->flash + off + 2, 2);
+            if (!(a->m3 && needs_m4(hw, hw2)))
+                decode32(hw, hw2, i);
+        }
     } else {
         decode16(hw, i);
     }
@@ -997,7 +1020,7 @@ static inline uint8_t *writable(const pv_arm *a, uint32_t address, uint32_t size
     if (off <= a->sram_len - size)
         return a->sram + off;
     off = address - CCM;
-    if (off <= a->ccm_len - size)
+    if (a->ccm_len && off <= a->ccm_len - size)     /* not every chip has this RAM */
         return a->ccm + off;
     return NULL;
 }
@@ -1013,7 +1036,7 @@ static inline const uint8_t *readable(const pv_arm *a, uint32_t address, uint32_
     if (address <= a->flash_len - size)                 /* the flash also appears at 0 */
         return a->flash + address;
     off = address - CCM;
-    if (off <= a->ccm_len - size)
+    if (a->ccm_len && off <= a->ccm_len - size)     /* not every chip has this RAM */
         return a->ccm + off;
     return NULL;
 }
@@ -1765,7 +1788,7 @@ PV_API size_t pv_arm_entry_size(void)
 
 PV_API int pv_arm_run(pv_arm *a)
 {
-    if (a->flash_len < 8 || a->sram_len < 8 || a->ccm_len < 8)
+    if (a->flash_len < 8 || a->sram_len < 8 || (a->ccm_len && a->ccm_len < 8))
         return PV_BAIL;
     if (a->fresh) {
         a->fresh = 0;
