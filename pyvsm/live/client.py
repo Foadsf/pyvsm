@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -17,7 +18,12 @@ def worker_command() -> list[str]:
     if getattr(sys, "frozen", False):               # the single-file application starts itself
         return [sys.executable, "--live-worker"]
     isolated = ["-I"] if sys.flags.isolated else []  # the portable bundle ignores the user's Python
-    return [sys.executable, *isolated, "-m", "pyvsm.live.worker"]
+    # Not `-m`: that looks in the current folder first and would run a folder `pyvsm` that happens to lie there.
+    # The worker takes the package that this process has, wherever it was found.
+    package = str(Path(__file__).resolve().parents[2])
+    code = (f"import sys; sys.path = [{package!r}] + [p for p in sys.path if p]; import pyvsm; del sys.path[0]; "
+            "from pyvsm.live.worker import main; raise SystemExit(main())")
+    return [sys.executable, *isolated, "-c", code]
 
 
 def _spawn() -> subprocess.Popen:
