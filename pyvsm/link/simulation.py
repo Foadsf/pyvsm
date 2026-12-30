@@ -15,7 +15,7 @@ from typing import Any
 from ..engine import best_engine
 from ..mcu.common import MCUError
 from ..mcu.networks import extract_circuit, gpio_inputs, stamp_gpio
-from ..model import MCU_KINDS, ComponentKind as K, parse_spice_value
+from ..model import MCU_KINDS, ComponentKind as K, chip_name, parse_spice_value
 from ..tempdirs import TemporaryDirectory
 from ..model.io import load_complete_circuit
 from ..netlist import element_name
@@ -103,6 +103,8 @@ class LinkSimulation:
         self.comp = mcus[0]
         if self.comp.kind == K.PIC12F629:
             raise MCUError("PIC12F629 runs inside of a batch analysis of ngspice and cannot run continuously")
+        if self.comp.kind == K.ATMEGA328P and chip_name(self.comp) != "ATmega328P":
+            raise MCUError(f"{self.comp.ref}: a plant for hardware in the loop runs the ATmega328P, not the {chip_name(self.comp)}")
         self._refuse_unsupported_parts()
         self.firmware = self._find_firmware(firmware)
         self.clock_hz = int(parse_spice_value(self.comp.params["clock_hz"]))

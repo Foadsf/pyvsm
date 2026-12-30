@@ -95,7 +95,7 @@ def test_run_keeps_real_time_and_pause_stops_it(client):
     time.sleep(0.2)
     c.poll()
     c.step(1e-3)
-    held = frames(c.wait_frame())[-1]["time"]
+    held = frames(c.wait_frame(steps=1))[-1]["time"]
     time.sleep(0.2)
     assert all(f["time"] == held for f in frames(c.poll()))
     t = store.times()
@@ -180,3 +180,22 @@ def test_command_line_capture_runs_a_built_in_controller(tmp_path):
     high = np.array(data["voltage_probes"]["OUT"]) > 2.5
     assert np.count_nonzero(high[1:] != high[:-1]) in (19, 20)
     assert data["time_s"][-1] == pytest.approx(0.01, abs=1e-9)
+
+
+@pytest.mark.parametrize("bits, parity", [(7, None), (7, 0), (8, None), (8, 1), (9, None)])
+def test_uart_decoder_reads_other_formats(bits, parity):
+    """A frame whose last bit is 0 used to be taken for one without a stop bit."""
+    sent = [value & (1 << bits) - 1 for value in b"Hello" + bytes([0, 255])] + [(1 << bits) - 1]
+    raw = [v if parity is None else v | (v.bit_count() + parity & 1) << bits for v in sent]
+    count = bits + (parity is not None)
+    levels = [1, 1]
+    for value in raw:
+        levels += [0, *(value >> k & 1 for k in range(count)), 1]
+    levels += [1, 1]
+    bit = 1 / 9600
+    t = np.arange(0, len(levels) * bit, bit / 20) + bit / 40
+    v = 5.0 * np.array([levels[min(int(x / bit), len(levels) - 1)] for x in t])
+    decoder = UartDecoder(9600)
+    decoder.bits = count
+    got = [value for k in range(0, len(t), 333) for value in decoder.frames(t[k:k + 333], v[k:k + 333])]
+    assert got == raw and not decoder.framing_errors

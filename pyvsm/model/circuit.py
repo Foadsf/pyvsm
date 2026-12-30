@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import copy
 import math
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any, Callable
 
-from .catalog import SPECS, create_component, validate_param
+from . import user_devices
+from .catalog import SPECS, check_together, create_component, pins_of, validate_param
 from .current_probe import CurrentProbe
+from .drawing import clean_shape, clean_shapes, moved
 from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltageProbe, WireSegment,
                     rotate_point)
 
@@ -31,9 +34,15 @@ class CircuitGraph:
     def __init__(self) -> None:
         self.components: dict[str, ComponentInstance] = {}
         self.wires: dict[str, WireSegment] = {}
+        self.buses: dict[str, WireSegment] = {}     # thick lines; `buses.py`
+        self.child = False                          # a child sheet of the project (`hierarchy.py`)
+        self.tags: list[tuple[int, int, str]] = []  # flat circuits only: names at a point, and findings
+        self.problems: list = []
+        self.places: dict = {}                      # flat circuits only: where the sheets are (not saved)
         self.probes: dict[str, VoltageProbe] = {}
         self.current_probes: dict[str, CurrentProbe] = {}
         self.notes: dict[str, TextNote] = {}
+        self.drawings: dict[str, dict] = {}     # 2D graphics and pins (`drawing.py`), drawn in this order
         self.sheet_info: dict[str, str] = {
             "title": "Untitled Schematic",
             "author": "",
@@ -47,6 +56,7 @@ class CircuitGraph:
         self._redo: list[tuple[str, dict[str, Any]]] = []
         self._listeners: list[Callable[[], None]] = []
         self._wire_counter = 0
+        self._batch = False              # inside `edit`
         self.last_change = "structure"   # "live" = interactive param tweak: views update in place, no rebuild
 
     # ------------------------------------------------------------ listeners
@@ -54,12 +64,15 @@ class CircuitGraph:
         self._listeners.append(fn)
 
     def _notify(self, live: bool = False) -> None:
+        if self._batch:
+            return
         self.last_change = "live" if live else "structure"
         for fn in list(self._listeners):
             fn()
 
     # ------------------------------------------------------------- snapshot
     def to_dict(self) -> dict[str, Any]:
+        """All of it is new: later changes of the circuit do not reach it. Parameter values are plain scalars."""
         out: dict[str, Any] = {
             "components": [c.to_dict() for c in self.components.values()],
             "wires": [w.to_dict() for w in self.wires.values()],
@@ -68,15 +81,42 @@ class CircuitGraph:
             "simulation": dict(self.simulation),
             "wire_counter": self._wire_counter,
         }
+        if self.buses:
+            out["buses"] = [b.to_dict() for b in self.buses.values()]
+        if self.child:
+            out["child"] = True
+        if self.tags:
+            out["tags"] = [list(t) for t in self.tags]
+        if self.problems:
+            out["problems"] = [list(p) for p in self.problems]
         if self.notes:
             out["notes"] = [n.to_dict() for n in self.notes.values()]
+        if self.drawings:
+            out["drawings"] = list(self.drawings.values())      # never changed in place, so they can be shared
+        used = {c.device for c in self.components.values() if c.device}
+        if used:
+            out["devices"] = {key: user_devices.definition(key) for key in sorted(used)}
         if any(v for k, v in self.sheet_info.items() if k not in ("title", "revision", "size")) or self.sheet_info.get("title") != "Untitled Schematic":
             out["sheet_info"] = dict(self.sheet_info)
         return out
 
     def load_dict(self, d: dict[str, Any]) -> None:
-        components = [ComponentInstance.from_dict(c) for c in d.get("components", [])]
+        entries = d.get("components", [])
+        embedded = d.get("devices") or {}
+        if not isinstance(embedded, dict):
+            raise ValueError("the device definitions of the project are damaged")
+        renamed = {}
+        for key in {str(c["device"]) for c in entries if c.get("device")} & set(embedded):
+            if not user_devices.is_current(key, embedded[key]):
+                renamed[key] = user_devices.register(embedded[key])     # the key follows from the content
+        components = [ComponentInstance.from_dict({**c, "device": renamed.get(c["device"], c["device"])}
+                                                  if c.get("device") else c) for c in entries]
+        drawings = clean_shapes(d.get("drawings", []))
+        if len({s.get("id") for s in drawings} - {None}) != len(drawings):
+            raise ValueError("duplicate drawing id in project")
         wires = [WireSegment.from_dict(w) for w in d.get("wires", [])]
+        buses = [WireSegment.from_dict(w) for w in d.get("buses", [])]
+        tags = [(int(x), int(y), str(name)) for x, y, name in d.get("tags", [])]
         probes = [VoltageProbe.from_dict(p) for p in d.get("probes", [])]
         currents = [CurrentProbe.from_dict(p) for p in d.get("current_probes", [])]
         simulation = _simulation_settings(d.get("simulation", {}))
@@ -90,7 +130,7 @@ class CircuitGraph:
         labels = [p.label for p in [*probes, *currents]]
         if len(set(labels)) != len(labels):
             raise ValueError("duplicate probe label")
-        for records, key in ((components, "ref"), (wires, "wire_id"), (probes, "probe_id"), (currents, "probe_id")):
+        for records, key in ((components, "ref"), (wires, "wire_id"), (buses, "wire_id"), (probes, "probe_id"), (currents, "probe_id")):
             ids = [getattr(item, key) for item in records]
             if len(set(ids)) != len(ids):
                 raise ValueError(f"duplicate {key} in project")
@@ -98,9 +138,13 @@ class CircuitGraph:
                            max((int(w.wire_id[1:]) for w in wires if w.wire_id[1:].isdigit()), default=0))
         self.components = {c.ref: c for c in components}
         self.wires = {w.wire_id: w for w in wires}
+        self.buses = {b.wire_id: b for b in buses}
+        self.child, self.tags, self.places = bool(d.get("child")), tags, {}
+        self.problems = [list(p) for p in d.get("problems", [])]
         self.probes = {p.probe_id: p for p in probes}
         self.current_probes = {p.probe_id: p for p in currents}
         self.notes = {n.note_id: n for n in (TextNote.from_dict(x) for x in d.get("notes", []))}
+        self.drawings = {s["id"]: s for s in drawings}
         self.sheet_info = {
             "title": "Untitled Schematic",
             "author": "",
@@ -119,8 +163,29 @@ class CircuitGraph:
             self.simulation = updated
             self._notify()
 
+    @contextmanager
+    def edit(self, label: str):
+        """Several changes as one: one undo step and one notification, none of either if nothing changed."""
+        if self._batch:
+            yield
+            return
+        before, redo = self.to_dict(), list(self._redo)
+        self._push(label)
+        self._batch = True
+        try:
+            yield
+        finally:
+            self._batch = False
+            if self.to_dict() == before:
+                self._undo.pop()
+                self._redo = redo
+            else:
+                self._notify()
+
     def _push(self, label: str) -> None:
-        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        if self._batch:
+            return
+        self._undo.append((label, self.to_dict()))
         del self._undo[:-_MAX_UNDO]
         self._redo.clear()
 
@@ -137,7 +202,7 @@ class CircuitGraph:
         if not self._undo:
             return False
         label, snap = self._undo.pop()
-        self._redo.append((label, copy.deepcopy(self.to_dict())))
+        self._redo.append((label, self.to_dict()))
         self.load_dict(snap)
         self._notify()
         return True
@@ -146,10 +211,23 @@ class CircuitGraph:
         if not self._redo:
             return False
         label, snap = self._redo.pop()
-        self._undo.append((label, copy.deepcopy(self.to_dict())))
+        self._undo.append((label, self.to_dict()))
         self.load_dict(snap)
         self._notify()
         return True
+
+    def rename_circuit(self, old: str, new: str, histories=()) -> None:
+        """Sheet symbols follow the new name of their circuit, now and in every undo step, since a sheet's name has none."""
+        def follow(comps: list[dict]) -> list[dict]:
+            return [{**c, "params": {**c["params"], "circuit": new}} if c["kind"] == ComponentKind.SHEET_SYMBOL.value
+                    and str(c["params"].get("circuit", "")).strip() == old else c for c in comps]
+        for steps in (self._undo, self._redo, *histories):
+            for _label, snap in steps:
+                snap["components"] = follow(snap["components"])
+        for comp in self.components.values():
+            if comp.kind == ComponentKind.SHEET_SYMBOL and str(comp.params.get("circuit", "")).strip() == old:
+                comp.params["circuit"] = new
+        self._notify()
 
     def clear_history(self) -> None:
         self._undo.clear()
@@ -161,8 +239,8 @@ class CircuitGraph:
         self._notify()
 
     # ------------------------------------------------------------ components
-    def next_ref(self, kind: ComponentKind) -> str:
-        prefix = SPECS[kind].prefix
+    def next_ref(self, kind: ComponentKind, device: str = "") -> str:
+        prefix = user_devices.definition(device)["prefix"] if device else SPECS[kind].prefix
         n = 1
         while f"{prefix}{n}" in self.components or f"{prefix}{n}" in self.reserved_refs:
             n += 1
@@ -171,7 +249,7 @@ class CircuitGraph:
     def add_component(self, kind: ComponentKind, grid_pos: Point, rotation_deg: int = 0,
                       params: dict[str, Any] | None = None, ref: str | None = None,
                       auto_split_wire: bool = False) -> str:
-        ref = ref or self.next_ref(kind)
+        ref = ref or self.next_ref(kind, (params or {}).get("@device", ""))
         if ref in self.components or ref in self.reserved_refs:
             raise ValueError(f"duplicate reference {ref}")
         comp = create_component(kind, ref, grid_pos, rotation_deg, params)
@@ -254,7 +332,7 @@ class CircuitGraph:
             for name, new_pt in comp.world_pins().items():
                 remap[old_pins[name]] = new_pt
         if drag_wires:
-            for w in self.wires.values():
+            for w in (*self.wires.values(), *self.buses.values()):
                 w.start = remap.get(w.start, w.start)
                 w.end = remap.get(w.end, w.end)
         self._notify()
@@ -264,6 +342,8 @@ class CircuitGraph:
 
     def rotate_component(self, ref: str, delta_deg: int = 90) -> None:
         comp = self.components[ref]
+        if comp.kind == ComponentKind.SHEET_SYMBOL:      # its ports carry their side themselves
+            return
         self._push(f"rotate {ref}")
         old_pins = comp.world_pins()
         comp.rotation_deg = (comp.rotation_deg + delta_deg) % 360
@@ -280,6 +360,8 @@ class CircuitGraph:
         comp = self.components[ref]
         if axis not in ("x", "y"):
             raise ValueError("mirror axis must be 'x' or 'y'")
+        if comp.kind == ComponentKind.SHEET_SYMBOL:
+            return
         self._push(f"mirror {ref} {axis}")
         old_pins = comp.world_pins()
         if axis == "x":
@@ -295,29 +377,80 @@ class CircuitGraph:
                     w.end = new_pins[name]
         self._notify()
 
-    def copy_selection(self, comp_refs: list[str], wire_ids: list[str]) -> dict[str, Any]:
-        return {
+    # ---------------------------------------------------------------- drawings
+    def add_drawings(self, shapes: list[dict]) -> list[str]:
+        """New shapes on top of the others, in one undo step; returns their ids."""
+        shapes = clean_shapes(shapes)
+        if not shapes:
+            return []
+        self._push("draw")
+        ids, number = [], 0
+        for shape in shapes:
+            number += 1
+            while f"#{number}" in self.drawings:
+                number += 1
+            ids.append(f"#{number}")
+            self.drawings[ids[-1]] = {**shape, "id": ids[-1]}
+        self._notify()
+        return ids
+
+    def update_drawings(self, shapes: dict[str, dict]) -> None:
+        changed = {key: {**clean_shape(s), "id": key} for key, s in shapes.items() if key in self.drawings}
+        changed = {key: s for key, s in changed.items() if s != self.drawings[key]}
+        if changed:
+            self._push("change drawing")
+            self.drawings.update(changed)
+            self._notify()
+
+    def remove_drawings(self, ids) -> None:
+        ids = [key for key in ids if key in self.drawings]
+        if ids:
+            self._push("delete drawing")
+            for key in ids:
+                del self.drawings[key]
+            self._notify()
+
+    def reorder_drawings(self, ids, front: bool) -> None:
+        """In front of everything, parts included, or behind everything."""
+        chosen = [{**self.drawings[key], "front": True} if front else
+                  {k: v for k, v in self.drawings[key].items() if k != "front"} for key in self.drawings if key in set(ids)]
+        others = [s for key, s in self.drawings.items() if key not in set(ids)]
+        ordered = {s["id"]: s for s in (others + chosen if front else chosen + others)}
+        if list(ordered.items()) != list(self.drawings.items()):
+            self._push("order of drawings")
+            self.drawings = ordered
+            self._notify()
+
+    def copy_selection(self, comp_refs: list[str], wire_ids: list[str], drawing_ids=()) -> dict[str, Any]:
+        out = {
+            "drawings": [shape for key, shape in self.drawings.items() if key in set(drawing_ids)],   # keeps their order
             "components": [self.components[r].to_dict() for r in comp_refs if r in self.components],
             "wires": [self.wires[w].to_dict() for w in wire_ids if w in self.wires],
         }
+        if buses := [self.buses[w].to_dict() for w in wire_ids if w in self.buses]:
+            out["buses"] = buses
+        return out
 
     def paste_clipboard(self, payload: dict[str, Any], offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
         comps = payload.get("components", [])
         wires = payload.get("wires", [])
-        if not comps and not wires:
+        drawings, buses = payload.get("drawings", []), payload.get("buses", [])
+        self.pasted_drawings: list[str] = []
+        if not comps and not wires and not drawings and not buses:
             return ([], [])
         dx, dy = offset
         self._push("paste")
         new_refs: list[str] = []
         for item in comps:
             kind = ComponentKind(item["kind"])
-            ref = self.next_ref(kind)
+            ref = self.next_ref(kind, item.get("device", ""))
             pos = (int(item["grid_pos"][0]) + dx, int(item["grid_pos"][1]) + dy)
             comp = create_component(
                 kind, ref, pos, int(item.get("rotation_deg", 0)),
                 dict(item.get("params", {})),
                 mirror_x=bool(item.get("mirror_x", False)),
                 mirror_y=bool(item.get("mirror_y", False)),
+                device=item.get("device", ""),
             )
             self.components[ref] = comp
             new_refs.append(ref)
@@ -329,6 +462,18 @@ class CircuitGraph:
                 wid = self._new_wire_id()
                 self.wires[wid] = WireSegment(wid, a, b)
                 new_wids.append(wid)
+        if drawings:
+            batch, self._batch = self._batch, True      # part of this paste, not a step of its own
+            try:
+                self.pasted_drawings = self.add_drawings([moved(s, dx, dy) for s in drawings])
+            finally:
+                self._batch = batch
+        for item in buses:
+            a = (int(item["start"][0]) + dx, int(item["start"][1]) + dy)
+            b = (int(item["end"][0]) + dx, int(item["end"][1]) + dy)
+            wid = self._new_bus_id()
+            self.buses[wid] = WireSegment(wid, a, b)
+            new_wids.append(wid)
         self._notify()
         return (new_refs, new_wids)
 
@@ -345,15 +490,69 @@ class CircuitGraph:
         self._notify()
 
     def set_param(self, ref: str, name: str, value: Any, record: bool = True) -> None:
+        self.set_params(ref, {name: value}, record)
+
+    def set_params(self, ref: str, values: dict[str, Any], record: bool = True) -> None:
+        """Change values of a part in one step, all or none: ValueError if they do not fit together or to the wiring."""
         comp = self.components[ref]
-        spec = next(p for p in SPECS[comp.kind].params if p.name == name)
-        clean = validate_param(spec, value)
-        if comp.params.get(name) == clean:
+        specs = {p.name: p for p in SPECS[comp.kind].params}
+        clean = {name: validate_param(specs[name], value) for name, value in values.items()}
+        clean = {name: value for name, value in clean.items() if comp.params.get(name) != value}
+        if not clean:
             return
+        merged = {**comp.params, **clean}
+        if record:                                  # an analysis may go through values that cannot be saved
+            check_together(comp.kind, merged)
+        moves = self._moved_pins(comp, merged) if SPECS[comp.kind].shape else {}
         if record:
-            self._push(f"set {ref}.{name}")
-        comp.params[name] = clean
+            self._push(f"set {ref}.{next(iter(clean))}")
+        comp.params.update(clean)
+        self._stretch(moves)
         self._notify(live=not record)
+
+    def _stretch(self, moves: dict[Point, Point]) -> None:
+        for line in (*self.wires.values(), *self.buses.values()) if moves else ():
+            line.start, line.end = moves.get(line.start, line.start), moves.get(line.end, line.end)
+
+    def _moved_pins(self, comp: ComponentInstance, params: dict[str, Any]) -> dict[Point, Point]:
+        """Where the pins go when the part becomes another one. Its wires follow them by their names.
+
+        Refused if that would cut a connection or make a new one: the pin may not exist any more."""
+        names = [p.name for p in pins_of(comp.kind, comp.params)]
+        after = [p.name for p in pins_of(comp.kind, params)]
+        if comp.device:
+            if names != after:
+                raise ValueError(f"{comp.ref} is a drawn device; it only fits parts with the same connections")
+            return {}
+        old = comp.world_pins()
+        new = replace(comp, params=params).world_pins()
+        if old == new:
+            return {}
+        from ..netlist import extract_netlist      # lazy: it imports this package
+
+        def joined() -> set[frozenset[str]]:
+            groups: dict[str, set[str]] = {}
+            for pin, node in extract_netlist(self).pin_to_node.items():
+                groups.setdefault(node, set()).add(pin)
+            return {frozenset(group) for group in groups.values() if len(group) > 1}
+        before = joined()
+        gone = [name for name in old if name not in new and any(f"{comp.ref}.{name}" in group for group in before)]
+        part = str(next((params[key] for key in ("device", "part") if key in params), comp.kind.value))
+        if gone:
+            raise ValueError(f"{comp.ref}: {part} has no pin {', '.join(gone)}, which is connected. Remove those wires first, or place a new part.")
+        moves = {old[name]: new[name] for name in old if name in new and old[name] != new[name]}
+        kept, lines = comp.params, [(line, line.start, line.end) for line in (*self.wires.values(), *self.buses.values())]
+        try:
+            comp.params = params
+            self._stretch(moves)
+            changed = joined() != before
+        finally:
+            comp.params = kept
+            for line, start, end in lines:
+                line.start, line.end = start, end
+        if changed:
+            raise ValueError(f"{comp.ref}: with the pins of {part} the wires would join other nets. Remove its wires first, or place a new part.")
+        return moves
 
     # ----------------------------------------------------------------- wires
     def _new_wire_id(self) -> str:
@@ -379,8 +578,35 @@ class CircuitGraph:
         self._notify()
         return ids
 
+    # ----------------------------------------------------------------- buses
+    def _new_bus_id(self) -> str:
+        n = 1
+        while f"B{n}" in self.buses:
+            n += 1
+        return f"B{n}"
+
+    def add_bus_path(self, points: list[Point]) -> list[str]:
+        """A thick line through these points as one undo step."""
+        existing = {(b.start, b.end) for b in self.buses.values()} | {(b.end, b.start) for b in self.buses.values()}
+        segs = [(a, b) for a, b in zip(points, points[1:]) if a != b and (a, b) not in existing]
+        if not segs:
+            return []
+        self._push("bus")
+        ids = []
+        for a, b in segs:
+            bid = self._new_bus_id()
+            self.buses[bid] = WireSegment(bid, a, b)
+            ids.append(bid)
+        self._notify()
+        return ids
+
     def remove_wire(self, wire_id: str) -> None:
-        if wire_id in self.wires:
+        """A wire or a bus segment."""
+        if wire_id in self.buses:
+            self._push(f"delete {wire_id}")
+            del self.buses[wire_id]
+            self._notify()
+        elif wire_id in self.wires:
             self._push(f"delete {wire_id}")
             del self.wires[wire_id]
             self._notify()

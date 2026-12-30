@@ -39,7 +39,7 @@ class LiveClient:
 
     def __init__(self, circuit, base_dir=".", run: bool = True, speed: float = 1.0,
                  max_step: float | None = None, breakpoints: tuple = ((), ()), source: bool = False,
-                 only_connected: bool = False) -> None:
+                 only_connected: bool = False, gdb: bool = False) -> None:
         self.error: str | None = None
         self.details = ""
         self._extracted = None
@@ -51,7 +51,7 @@ class LiveClient:
         for target in (self._read, self._read_errors):
             threading.Thread(target=target, daemon=True).start()
         self._send("start", circuit.to_dict(), str(base_dir), {
-            "run": run, "speed": speed, "max_step": max_step, "source": source, "only_connected": only_connected,
+            "run": run, "speed": speed, "max_step": max_step, "source": source, "only_connected": only_connected, "gdb": gdb,
             "breakpoints": (list(breakpoints[0]), list(breakpoints[1]))})
 
     # ---------------------------------------------------------------- transport
@@ -102,6 +102,10 @@ class LiveClient:
         """Run to the next source line of a controller: "into", "over" or "out"."""
         self._send("source_step", ref, kind)
 
+    def set_gdb(self, on: bool) -> None:
+        """Open or close a port for GDB or LLDB for every controller; the message ("gdb", {ref: port}) names them."""
+        self._send("gdb", on)
+
     def set_speed(self, speed: float) -> None:
         """Simulated seconds per second; 0 runs as fast as the computer allows."""
         self._send("speed", speed)
@@ -111,7 +115,8 @@ class LiveClient:
 
     # ------------------------------------------------------------------ results
     def poll(self, timeout: float = 0.0) -> list[tuple]:
-        """Messages since the last call: ("frame", dict), ("rejected", text), ("notice", text), ("error", text)."""
+        """Messages since the last call: ("frame", dict), ("rejected", text), ("notice", text), ("gdb", ports), ("resumed",) by another
+        debugger, ("error", text)."""
         out = []
         while True:
             try:

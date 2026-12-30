@@ -129,8 +129,11 @@ class PropertyInspectorDock(QDockWidget):
         except ValueError as exc:
             self.error_label.setText(str(exc))
             return False
+        try:
+            self._circuit.set_params(self._ref, cleaned)
+        except ValueError as exc:
+            self.error_label.setText(str(exc))
+            return False
         self.error_label.setText("")
-        for name, value in cleaned.items():
-            self._circuit.set_param(self._ref, name, value)
         self.component_edited.emit(self._ref)
         return True

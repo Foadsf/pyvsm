@@ -10,6 +10,7 @@ from pathlib import Path
 def check_library() -> str:
     from .engine.ngspice_lib import LibNgspiceEngine
     engine = LibNgspiceEngine()
+    engine.load_models()
     mid = engine.run_dc_op("* self-test\nV1 in 0 DC 5\nR1 in mid 1k\nR2 mid 0 1k\n").v("mid")
     if abs(mid - 2.5) > 1e-3:
         raise RuntimeError(f"a divider of 5 V gave {mid} V instead of 2.5 V")
@@ -44,7 +45,8 @@ def main() -> int:
     uno = Path(__file__).with_name("mcu") / "examples" / "ATMEGA328P" / "uno_io" / "uno_io.json"
     if hasattr(sys.stdout, "reconfigure"):      # a file or pipe may not know the letters of the folder
         sys.stdout.reconfigure(errors="backslashreplace")
-    lines = [check_library()]
+    from .silicon import native
+    lines = [check_library(), native.description()]
     for name, circuit in (("analog", next(iter(INSTRUMENT_DEMOS.values()))()), ("STM32F407", stm32_source_debugging()),
                           ("ATmega328P", load_complete_circuit(uno))):
         begin = time.monotonic()

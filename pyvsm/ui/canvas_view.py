@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QLineF, QPoint, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QGraphicsView, QRubberBand
 
 from .graphics_items import ComponentItem
 from ..model.types import ComponentKind
+from .themes import theme_color
 
 
 class CircuitView(QGraphicsView):
@@ -21,12 +22,15 @@ class CircuitView(QGraphicsView):
         self.setMouseTracking(True)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self._follow = True             # keep the drawing fitted until the user zooms or pans
         self._panning = False
         self._pan_last = QPoint()
         self._zoom_area_mode = False
+        self._crosshair = False
+        self._mouse = None                  # scene position under the mouse
+        self._origin = None                 # false origin, in grid units
         self._zoom_origin = QPoint()
         self._zoom_band = QRubberBand(QRubberBand.Rectangle, self.viewport())
         self.centerOn(240, 160)
@@ -94,8 +98,35 @@ class CircuitView(QGraphicsView):
             return
         super().mousePressEvent(ev)
 
+    def set_crosshair(self, on: bool) -> None:
+        self._crosshair = bool(on)
+        self.viewport().update()
+
+    def set_origin(self, point) -> None:
+        self._origin = point
+        self.viewport().update()
+
+    def drawForeground(self, painter: QPainter, rect) -> None:
+        super().drawForeground(painter, rect)
+        grid = 20
+        if self._origin is not None:
+            x, y = self._origin[0] * grid, self._origin[1] * grid
+            painter.setPen(QPen(theme_color("accent"), 0))
+            painter.drawLine(QLineF(x - 14, y, x + 14, y))
+            painter.drawLine(QLineF(x, y - 14, x, y + 14))
+            painter.drawEllipse(QPointF(x, y), 6, 6)
+        if self._crosshair and self._mouse is not None:
+            step = getattr(self.scene(), "snap_step", 1.0) * grid
+            x, y = round(self._mouse.x() / step) * step, round(self._mouse.y() / step) * step
+            painter.setPen(QPen(theme_color("focus"), 0))
+            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+            painter.drawLine(QLineF(x, rect.top(), x, rect.bottom()))
+
     def mouseMoveEvent(self, ev) -> None:
-        self.cursor_moved.emit(self.mapToScene(ev.position().toPoint()))
+        self._mouse = self.mapToScene(ev.position().toPoint())
+        if self._crosshair:
+            self.viewport().update()
+        self.cursor_moved.emit(self._mouse)
         if self._zoom_area_mode and self._zoom_band.isVisible():
             self._zoom_band.setGeometry(QRect(self._zoom_origin, ev.position().toPoint()).normalized())
             ev.accept()

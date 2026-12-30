@@ -10,7 +10,8 @@ Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX
 with update/compare interrupts and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as
 controllers (`stm32_serial.py`), SysTick, NVIC. DMA is not modelled.
 
-Code that runs often becomes Python functions (`thumb_translate.py`) with the same results.
+Code that runs often becomes Python functions (`thumb_translate.py`) with the same results. With the compiled
+library of `native/` most instructions run in C instead, again with the same results.
 
 `clock_hz` is the SYSCLK the firmware configures (16 MHz HSI after reset); the PLL itself is
 not simulated. Pin changes are recorded with the CPU cycle at which they occur.
@@ -25,7 +26,8 @@ import shutil
 import struct
 import subprocess
 
-from .block_translate import Translator
+from .block_translate import LOOK, Translator
+from .native import cortex as accelerated
 from .stm32_serial import I2cUnit, SpiUnit
 from .thumb_fpu import FloatingPoint
 from .thumb_translate import ThumbGenerator
@@ -228,7 +230,7 @@ class _Usart:
 
     def reset(self) -> None:
         self.cr1 = self.cr2 = self.cr3 = self.brr = 0
-        self.txe, self.tc, self.rxne, self.dr = True, True, False, 0
+        self.txe, self.tc, self.rxne, self.wrong, self.dr = True, True, False, False, 0
         self.shift_end = _NEVER
         self.holding: int | None = None
         self.level = 1
@@ -237,15 +239,24 @@ class _Usart:
         self.rx_due = _NEVER
 
     def status(self) -> int:
-        return self.txe << 7 | self.tc << 6 | self.rxne << 5
+        return self.txe << 7 | self.tc << 6 | self.rxne << 5 | self.wrong
 
     def frame_bits(self) -> int:
-        return 10 + (self.cr1 >> 12 & 1)
+        return 2 + self.data_bits() + (self.cr2 >> 13 & 1)
+
+    def data_bits(self) -> int:
+        """Between start and stop; with PCE the last one is the parity."""
+        return 8 + (self.cr1 >> 12 & 1)
+
+    def parity_error(self, value: int) -> bool:
+        return bool(self.cr1 & 0x400) and value.bit_count() & 1 != self.cr1 >> 9 & 1
 
 
 class CortexMCore(Translator):
     """ARMv7E-M core. Instructions are decoded once per address into closures."""
     generator, PC = ThumbGenerator, 15
+    native = True               # use the compiled library where there is one
+    _context = None             # its view of this core
 
     def __init__(self, variant: str = "STM32F407VG", clock_hz: float = 16e6, strict_clock_gate: bool = True,
                  flash_size: int = 1 << 20, sram_size: int = 128 << 10) -> None:
@@ -473,7 +484,7 @@ class CortexMCore(Translator):
         if isinstance(obj, _Usart):
             self._run_usart(name, obj)
             if off == 0x04 and not peek:
-                obj.rxne = False
+                obj.rxne = obj.wrong = False
                 self._dirty = True
             return {0x00: obj.status(), 0x04: obj.dr, 0x08: obj.brr, 0x0C: obj.cr1, 0x10: obj.cr2,
                     0x14: obj.cr3}.get(off, 0)
@@ -510,6 +521,7 @@ class CortexMCore(Translator):
         return self.scs.get(addr, 0)
 
     def _bus_write(self, addr: int, value: int) -> None:
+        before = self._dirty
         if 0x40020000 <= addr < 0x40021400 and addr & 0x3FF in (0x14, 0x18):
             self.effects += 1                               # an output moves no event of the peripherals
         else:
@@ -541,7 +553,7 @@ class CortexMCore(Translator):
         elif isinstance(obj, _Usart):
             self._run_usart(name, obj)
             if off == 0x04:
-                self._usart_send(obj, value & 0xFF)
+                self._usart_send(obj, value & 0x1FF)
             elif off == 0x00:
                 obj.tc, obj.rxne = obj.tc and bool(value & 0x40), obj.rxne and bool(value & 0x20)
             elif off in (0x08, 0x0C, 0x10, 0x14):
@@ -555,6 +567,8 @@ class CortexMCore(Translator):
             if off == 0x08 and value & 1 and value & (1 << 30 | 2):
                 self.adc_result = self._convert()
                 self.adc_eoc = self.cycles + 30 * 2          # 15 ADC clocks at PCLK2 / 2
+            self._due = min(self._due, self.adc_eoc)        # the only event that this can move
+            self._dirty = before or LOOK
 
     def _adc_done(self) -> bool:
         return self.cycles >= self.adc_eoc
@@ -586,16 +600,19 @@ class CortexMCore(Translator):
             u.rx_due = self.cycles + u.frame_bits() * self._bit_cycles(u)
 
     def _usart_start(self, u: _Usart, value: int, at: int) -> None:
-        bit = self._bit_cycles(u)
-        for i, level in enumerate((0, *(value >> k & 1 for k in range(8)), 1)):
+        bit, count, parity = self._bit_cycles(u), u.data_bits(), u.cr1 >> 10 & 1
+        value &= (1 << count - parity) - 1
+        self.uart_tx.append(value & 0xFF)
+        if parity:
+            value |= (value.bit_count() + (u.cr1 >> 9 & 1) & 1) << count - 1
+        for i, level in enumerate((0, *(value >> k & 1 for k in range(count)), 1)):
             u.edges.append((at + i * bit, level))
         u.shift_end = at + u.frame_bits() * bit
-        self.uart_tx.append(value)
 
     def _usart_send(self, u: _Usart, value: int) -> None:
         u.tc = False
         if not u.cr1 & 0x2008 == 0x2008:
-            self.uart_tx.append(value)              # transmitter not enabled: visible, but no waveform
+            self.uart_tx.append(value & 0xFF)       # transmitter not enabled: visible, but no waveform
             u.tc = True
             return
         if u.shift_end == _NEVER:
@@ -621,7 +638,8 @@ class CortexMCore(Translator):
         if u.rx_due <= now:
             u.rx_due = _NEVER
             if u.rx and not u.rxne:
-                u.dr, u.rxne = u.rx.popleft(), True
+                value = u.rx.popleft()
+                u.dr, u.wrong, u.rxne = value & 0x1FF, bool(value >> 9), True
                 self._dirty = True
             if u.rx:
                 u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and not u.holding else 64)
@@ -854,7 +872,7 @@ class CortexMCore(Translator):
         r = self.regs
         if not self.active:
             raise CortexMFault(f"exception return outside of a handler (LR 0x{code:08X})")
-        self.active.pop()
+        number = self.active.pop()
         if code & 0xF == 0xD:
             r[13], self.other_sp = self.other_sp, r[13]
             self.control |= 2
@@ -879,7 +897,7 @@ class CortexMCore(Translator):
         self.it = (values[7] >> 25 & 3) | (values[7] >> 10 & 0x3F) << 2
         self.faultmask = 0
         self.cycles += 10
-        self._dirty = True
+        self._dirty = True if number >= 16 else self._dirty or LOOK     # a peripheral may still ask
 
     def _bx(self, target: int) -> None:
         if target >= 0xFFFFFFE0 and self.active:
@@ -945,6 +963,69 @@ class CortexMCore(Translator):
             raise
         self.cycles += cost
 
+    def forget(self) -> None:
+        super().forget()
+        self._context = None
+
+    def accelerator(self):
+        """The compiled core for this one, or None; `translate = False` asks for the interpreter alone."""
+        if not (self.native and self.translate):
+            return None
+        context = self._context
+        if context is None or context is not False and not context.fits(self):
+            context = self._context = accelerated.context(self) or False
+        return context or None
+
+    def run_native(self, context, limit: int) -> None:
+        """``run_blocks`` with the compiled library.
+
+        It runs what it can. For a load or store outside of memory it asks: the registers stay over there meanwhile,
+        only the cycle counter and the PC are brought up to date for the peripheral. The interpreter does the rest."""
+        r, stops, flash = self.regs, self._breakpoints, len(self.flash)
+        go, fresh = context.go, True
+        while self.cycles < limit and not self._dirty:
+            pc = r[15]
+            if not (FLASH_BASE <= pc < FLASH_BASE + flash or pc < flash):
+                return self.run_blocks(limit)           # code in the RAM is for Python alone
+            context.store(self, limit, fresh)
+            why = go()
+            while why >= accelerated.LOAD:
+                address, size, value, after = context.access()
+                self.cycles, r[15] = context.cycles(), after
+                effects = self.effects
+                try:
+                    plain = size == 4 and not address & 3 and address >= 0x40000000 and not 0x42000000 <= address < 0x44000000
+                    if why == accelerated.LOAD:         # a whole peripheral register goes to the bus at once
+                        value, changed = self._bus_read(address) if plain else self.read(address, size), False
+                    else:
+                        if plain:
+                            self._bus_write(address, value)
+                        else:
+                            self.write(address, value, size)
+                        changed = True
+                except _SyncNeeded:
+                    context.load(self)                  # the state is that before the instruction
+                    raise
+                except Exception:
+                    context.load(self)
+                    self._execute()                     # the fault again, with the state the interpreter leaves
+                    raise
+                context.reply(value, bool(self._dirty))
+                # A load that changed nothing leaves a waiting loop a waiting loop.
+                context.keep(changed or self.effects != effects)
+                why = go()
+            context.load(self)
+            if why == accelerated.LIMIT:
+                return
+            pc = r[15]
+            if stops and pc in stops and pc != self.skip:
+                self.skip, self.stopped = pc, True
+                return
+            self._execute()
+            if pc == self.skip:
+                self.skip = -1
+            fresh = True
+
     def step(self) -> int:
         """Execute one instruction, or accept one exception; returns the cycles used."""
         start = self.cycles
@@ -992,7 +1073,11 @@ class CortexMCore(Translator):
                     continue
             try:
                 if watch is None:
-                    self.run_blocks(limit)
+                    context = self.accelerator()
+                    if context is None:
+                        self.run_blocks(limit)
+                    else:
+                        self.run_native(context, limit)
                     continue
                 while self.cycles < limit and not self._dirty:
                     pc = r[15]

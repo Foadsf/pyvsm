@@ -2,7 +2,7 @@
 
     python pyvsm/examples/source_debug/build.py
 
-STM32: clang and ld.lld. MSP430: clang writes LLVM IR, and an `llc` with the MSP430 target compiles it
+ATmega328P: avr-gcc. STM32: clang and ld.lld. MSP430: clang writes LLVM IR, and an `llc` with the MSP430 target compiles it
 (LLVM on Windows has none; there the `llc` of a WSL distribution is used). The paths in the debug
 information are relative to this directory, so the files are the same on every computer.
 """
@@ -58,7 +58,16 @@ def build_msp430() -> None:
         run("ld.lld", "-m", "msp430elf", "-T", "msp430.ld", str(obj), "-o", "msp430_oscillator.elf")
 
 
+def build_avr() -> None:
+    """The headers of avr-libc appear by name only."""
+    where = subprocess.run(["avr-gcc", "-mmcu=atmega328p", "-E", "-v", "-x", "c", "-"], input="", capture_output=True, text=True, check=True).stderr
+    listed = [line.strip() for line in where.split("search starts here:")[-1].splitlines() if line.startswith(" ")]
+    folders = dict.fromkeys(name for folder in listed for name in (folder, Path(folder).resolve().as_posix(), str(Path(folder).resolve())))
+    run("avr-gcc", "-mmcu=atmega328p", "-O0", "-std=gnu11", "-Wall", "-Wextra", "-g", "-gno-record-gcc-switches", f"-ffile-prefix-map={HERE}=.",
+        *(f"-ffile-prefix-map={folder}=avr-libc" for folder in folders), "avr_oscillator.c", "-o", "avr_oscillator.elf")
+
+
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ("stm32", "msp430"):
-        {"stm32": build_stm32, "msp430": build_msp430}[name]()
+    for name in sys.argv[1:] or ("stm32", "msp430", "avr"):
+        {"stm32": build_stm32, "msp430": build_msp430, "avr": build_avr}[name]()
         check_paths(HERE / f"{name}_oscillator.elf")

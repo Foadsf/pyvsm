@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from ..model import CircuitGraph, ComponentKind as K, save_project
+from ..model.catalog import chip_part
 from .container import open as open_container
 from .schematic import CdbReader, DsnReader, PlacedComponent, Wire
 
@@ -41,8 +42,9 @@ def _map_pdsprj_kind(ref: str, value: str, cdb_type: str = "") -> tuple[K, dict]
         return K.NE555, {}
     if "741" in token or "OPAMP" in token:
         return K.OPAMP, {}
-    if "ATMEGA328" in token:
-        return K.ATMEGA328P, {}
+    chip = chip_part(token)
+    if chip:
+        return chip
     if "PIC16F84" in token:
         return K.PIC16F84A, {}
     if "PIC18F452" in token:

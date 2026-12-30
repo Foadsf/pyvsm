@@ -29,6 +29,9 @@ _STRX, _ADDRX = {0x1A, 0x25, 0x26, 0x27, 0x28}, {0x1B, 0x29, 0x2A, 0x2B, 0x2C}
 _UNIT_REFERENCES = {0x11, 0x12, 0x13, 0x14, 0x15}
 
 
+EM_AVR = 83
+
+
 class DwarfError(ValueError):
     """The file is not an ELF file this reader understands."""
 
@@ -95,6 +98,7 @@ class ElfFile:
             raise DwarfError("the firmware is not an ELF file; only the ELF file of the compiler (-g) knows the source lines")
         self.machine, = struct.unpack_from("<H", data, 18)
         entry_point, table = struct.unpack_from("<I4xI", data, 24)
+        self.flags, = struct.unpack_from("<I", data, 36)
         self.entry_point = entry_point & ~1                     # the lowest bit marks Thumb code
         entry, count, names = struct.unpack_from("<HHH", data, 46)
         headers = [struct.unpack_from("<10I", data, table + i * entry) for i in range(count)]
@@ -117,6 +121,8 @@ class ElfFile:
 
     def in_image(self, address: int) -> bool:
         """False for functions the linker removed; their debug information starts at 0 or -1."""
+        if not address and self.machine == EM_AVR:              # the reset vector is there, never a function
+            return False
         return any(low <= address < high for low, high in self.loaded)
 
 
@@ -308,6 +314,9 @@ class Unit:
             kind = r.uint(1)
             if not kind:
                 return
+            if kind == 9 and locations:                     # two view numbers that GCC adds; the entry follows
+                r.uleb(), r.uleb()
+                continue
             low = high = None
             # Location lists have one more kind (5, the default location) before the forms with plain addresses.
             name = kind if not locations or kind < 5 else {5: "default", 6: 5, 7: 6, 8: 7}.get(kind)
@@ -669,6 +678,15 @@ class Machine:
     cfa: int | None = None
     frame_base: int | None = None
     address_size: int = 4
+    pointer_size: int = 0                   # if a stored pointer is shorter than an address
+    register_size: int = 0                  # bytes, if a register is shorter than an address
+    flash: int = 0                          # to add to an address below 0x800000: the AVR has a memory of its own for code
+
+    def address_in(self, n: int) -> int:
+        """An address held by register `n`; the AVR needs two registers for it, but its stack pointer is one."""
+        if self.register_size == 1 and n < 31:
+            return self.registers[n] | self.registers[n + 1] << 8
+        return self.registers[n]
 
 
 def evaluate(expression: bytes, unit: Unit | None, machine: Machine, stack: list[int] | None = None) -> list[tuple]:
@@ -685,14 +703,15 @@ def evaluate(expression: bytes, unit: Unit | None, machine: Machine, stack: list
     def register(n: int) -> int:
         if n >= len(machine.registers):
             raise Unavailable(f"register {n}")
-        return machine.registers[n]
+        return machine.address_in(n)
 
     while r.pos < len(expression):
         op = r.uint(1)
         if op == 0x03:
-            stack.append(r.uint(unit.address_size if unit else size))
+            address = r.uint(unit.address_size if unit else size)
+            stack.append(address + machine.flash if address < 0x800000 else address)
         elif op == 0x06:
-            stack.append(int.from_bytes(machine.read(stack.pop(), size), "little"))
+            stack.append(int.from_bytes(machine.read(stack.pop(), machine.pointer_size or size), "little"))
         elif 0x08 <= op <= 0x0F:
             width = 1 << (op - 8 >> 1)
             stack.append((r.sint if op & 1 else r.uint)(width) & mask)

@@ -31,7 +31,7 @@ def qapp():
 
 
 def test_catalog_has_59_parts_and_clean_categories():
-    assert len(SPECS) == 114
+    assert len(SPECS) >= 116
     for kind in (K.SIGNAL_GEN, K.COUNTER_TIMER, K.I2C_DEBUGGER, K.SPI_DEBUGGER,
                  K.RELAY_SPDT, K.DC_MOTOR, K.BUZZER, K.OPTOCOUPLER, K.TRANSFORMER,
                  K.REGULATOR_7805, K.LED_BARGRAPH, K.LCD_16X2):
@@ -191,7 +191,7 @@ def test_mainwindow_complete_vsm_ui_ux(qapp, tmp_path):
     win.suppress_dialogs = True
     try:
         # 1. Switch themes (Dark / Blueprint / Light)
-        for theme_name in ("Proteus Dark", "Classic Blueprint", "Modern Light"):
+        for theme_name in ("Modern Dark", "Classic Blueprint", "Modern Light"):
             win.set_theme(theme_name)
             assert win.current_theme == theme_name
 

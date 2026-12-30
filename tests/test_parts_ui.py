@@ -98,7 +98,7 @@ def test_matrix_and_character_set(app):
 def test_the_parts_list_is_grouped_and_searched_by_category(win):
     items = [win.palette.list.item(i) for i in range(win.palette.list.count())]
     headings = [item.text() for item in items if item in win.palette.headings]
-    assert "SENSORS" in headings and len(set(headings)) == len(headings) == 12
+    assert "SENSORS" in headings and len(set(headings)) == len(headings) == 13
     at = next(i for i, item in enumerate(items) if item.data(Qt.UserRole) == K.BME280)
     assert next(item.text() for item in reversed(items[:at]) if item in win.palette.headings) == "SENSORS"
     win.palette.search.setText("sensors")

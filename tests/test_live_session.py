@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 from avr_asm import assemble, intel_hex
 
+from pyvsm.engine import ngspice_lib
 from pyvsm.engine.base import SimulationError
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine, _only_the_time_step
 from pyvsm.live import LiveError, LiveSession
@@ -16,6 +21,7 @@ from pyvsm.model import CircuitGraph
 from pyvsm.model.demos import DEMOS, INSTRUMENT_DEMOS, pot_led, rc_switch, voltage_divider
 from pyvsm.model.pdf_mwes import PDF_MWES
 from pyvsm.model.types import ComponentKind as K
+from pyvsm.netlist import NetlistCompiler
 
 pytestmark = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
 
@@ -89,6 +95,41 @@ def test_topology_edit_restarts_from_the_present_state():
         s.advance(1e-6)
         assert s.time > at
         assert s.voltages()[s.ext.pin_to_node["C1.A"]] == pytest.approx(before, abs=0.02)
+
+
+def test_a_logic_part_can_be_added_to_a_running_circuit():
+    """Its model library is loaded only then, when ngspice already has a circuit. Once per process, so in a new one."""
+    code = """
+from pyvsm.engine.ngspice_lib import LibNgspiceEngine as Engine
+from pyvsm.live import LiveSession
+from pyvsm.model.types import ComponentKind as K
+from test_live_session import node, rc_loop
+circuit = rc_loop()
+with LiveSession(circuit) as s:
+    s.advance(1e-3)
+    known, before = len(Engine._models_to_load), node(s, "C1.A")
+    assert not Engine._code_models
+    for x in (40, 60, 80):
+        circuit.add_component(K.NAND2, (x, 6))
+        s.update(circuit)
+        s.advance(1e-5)
+        assert abs(node(s, "C1.A") - before) < 0.1
+    assert len(Engine._code_models) == known and not Engine._models_to_load
+    s.advance(5e-3)
+    assert abs(node(s, "C1.A") - 5) < 0.05
+print("good")
+"""
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, capture_output=True, text=True, timeout=100,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])})
+    assert "good" in done.stdout, done.stderr[-1500:]
+
+
+def test_which_decks_load_the_model_libraries():
+    need = ngspice_lib._MAY_NEED_MODELS.search
+    for deck in ("t\nA1 [a] [b] m", "t\n a1 a b m", "t\n.include x.lib", "t\nE1 1 0 POLY(2) 1 0 2 0 0 1", "t\nE1 1 0 TABLE {V(1)} = (0,0)"):
+        assert need(deck), deck
+    for circuit in (rc_switch(), pot_led(), voltage_divider()):
+        assert not need(NetlistCompiler().to_spice(circuit))
 
 
 def test_potentiometer_is_altered_in_place():
@@ -348,3 +389,22 @@ def test_a_breakpoint_on_a_pin_without_a_wire(tmp_path):
         s.set_breakpoints([], [("U1.PD7", "rising", 5, "")])
         s.advance(0.001)
         assert s.halt["reason"] == "net" and s.time - CPU_START == pytest.approx(54 / 16e6, abs=1e-7)
+
+
+def test_too_little_memory_is_said_in_plain_words():
+    circuit = CircuitGraph()
+    circuit.add_component(K.V_SOURCE, (0, 0), ref="V1")
+    circuit.add_component(K.GND, (0, 2))
+    with LiveSession(circuit) as s:
+        class Refuses:
+            def ngSpice_Command(self, _text):
+                LibNgspiceEngine._log.append("stderr Error: memory required (3718232 Bytes)")
+                LibNgspiceEngine._log.append("stderr is more than memory available (2883584 Bytes)!")
+                return 1
+
+        real, s._lib = s._lib, Refuses()
+        try:
+            with pytest.raises(LiveError, match="too little free memory"):
+                s._command("run", runs=True)
+        finally:
+            s._lib, s._running = real, True

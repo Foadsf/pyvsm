@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import shutil
+import socket
 import time
 
 import pytest
@@ -15,7 +16,7 @@ from pyvsm.model.demos import FIRMWARE_DEMOS
 from pyvsm.ui.main_window import MainWindow
 
 needs_ngspice = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
-STM32, MSP430 = FIRMWARE_DEMOS
+STM32, MSP430, AVR = FIRMWARE_DEMOS
 
 
 @pytest.fixture(scope="module")
@@ -84,7 +85,7 @@ def test_the_demo_shows_its_source_and_a_click_sets_a_breakpoint(win):
 
 
 @needs_ngspice
-@pytest.mark.parametrize("name", [STM32, MSP430])
+@pytest.mark.parametrize("name", [STM32, MSP430, AVR])
 def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     win.load_demo(name)
     win.circuit.set_param("C1", "value", "1u")
@@ -103,7 +104,7 @@ def test_a_run_pauses_at_the_condition_and_at_the_line_and_steps_on(win, name):
     assert "paused here" not in table(dock.breakpoints.table).values()
     wait(lambda: win.sim_state == "paused")
     assert panel.view.current == line and dock.tabs.currentWidget() is panel
-    assert panel.position.text().endswith("control < main < " + ("Reset_Handler" if name == STM32 else "start"))
+    assert panel.position.text().endswith("control < main" + {STM32: " < Reset_Handler", MSP430: " < start", AVR: ""}[name])
     shown = table(panel.variables)
     assert shown["direction"] == "DISCHARGING" and shown["periods"] == "0"
     panel.step_buttons["over"].click()
@@ -149,3 +150,79 @@ def test_missing_sources_and_firmware_without_debug_information(win, tmp_path):
     assert "ELF" in panel.position.text() and panel.view.toPlainText() == ""
     win.circuit.set_param("U1", "firmware", "")
     assert "no firmware file" in panel.position.text()
+
+
+class Debugger:
+    """As much of GDB as this test needs."""
+
+    def __init__(self, port: int) -> None:
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.socket.settimeout(0.01)
+        self.data = b""
+
+    def ask(self, packet: str) -> str:
+        self.send(packet)
+        return self.receive()
+
+    def send(self, packet: str) -> None:
+        self.socket.sendall(b"$" + packet.encode() + b"#%02x" % (sum(packet.encode()) & 255))
+
+    def receive(self) -> str:
+        def arrived():
+            try:
+                self.data += self.socket.recv(4096)
+            except TimeoutError:
+                pass
+            return b"#" in self.data and len(self.data) >= self.data.index(b"#") + 3
+        wait(arrived)
+        packet, self.data = self.data[self.data.index(b"$") + 1:self.data.index(b"#")], self.data[self.data.index(b"#") + 3:]
+        self.socket.sendall(b"+")
+        return packet.decode()
+
+
+@needs_ngspice
+def test_another_debugger_holds_and_releases_the_running_circuit(win):
+    win.load_demo(STM32)
+    ports = []
+    win.live.gdb_ports.connect(ports.append)
+    win.act_gdb.trigger()
+    assert win.act_gdb.isChecked()
+    win.play()
+    wait(lambda: ports and win.live.store.time > 0.01)
+    assert set(ports[0]) == {"U1"} and str(ports[0]["U1"]) in win.statusBar().currentMessage()
+
+    debugger = Debugger(ports[0]["U1"])
+    assert debugger.ask("?").startswith("T05")
+    wait(lambda: "HELD BY DEBUGGER" in win.sim_label.text())
+    held = win.live.store.time
+    QTest.qWait(300)
+    assert win.live.store.time == held and win.sim_state == "running"
+
+    before = debugger.ask("g")
+    assert debugger.ask("s").startswith("T05") and debugger.ask("g") != before
+    debugger.send("c")
+    wait(lambda: win.live.store.time > held + 0.02)         # it goes on, without a jump over the time that it stood still
+    assert "HELD" not in win.sim_label.text() and win.live.store.time < held + 5
+
+    win.pause()                                             # the debugger learns that the window has paused
+    assert debugger.receive().startswith("T02")
+    wait(lambda: "HELD" in win.sim_label.text())
+    held = win.live.store.time
+    win.step()                                              # not behind the back of the debugger
+    assert win.live.store.time == held and "holds U1" in win.statusBar().currentMessage()
+    debugger.send("c")
+    wait(lambda: win.live.store.time > held + 0.02 and win.sim_state == "running")
+
+    win.act_gdb.trigger()
+    wait(lambda: ports[-1] != ports[0] or debugger_gone(debugger))
+    now = win.live.store.time
+    wait(lambda: win.live.store.time > now + 0.02)
+
+
+def debugger_gone(debugger) -> bool:
+    try:
+        return debugger.socket.recv(100) == b""
+    except TimeoutError:
+        return False
+    except OSError:
+        return True

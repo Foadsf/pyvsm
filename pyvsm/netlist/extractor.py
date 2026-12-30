@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point
+from ..model import BUILT_IN_MCUS, DEVICE_KINDS, CircuitGraph, ComponentKind, Point
+from ..model import buses as bus_rules
 
 GROUND = "0"
 
@@ -24,6 +25,7 @@ class ExtractedNetlist:
     wire_to_node: dict[str, str] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
     has_ground: bool = False
+    suffix: str = ""        # of the child instance that is shown (`sheets.sheet_view`)
 
     @property
     def has_fatal_short(self) -> bool:
@@ -72,10 +74,13 @@ def _strictly_inside(p: Point, a: Point, b: Point) -> bool:
 
 
 def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
+    bus = bus_rules.analyse(circuit) if circuit.buses else None
     uf = _UnionFind()
     pin_points: dict[str, Point] = {}
     gnd_points: list[Point] = []
     for comp in circuit.components.values():
+        if bus and comp.ref in bus.label_parts:     # names a bus, not a net
+            continue
         for name, pt in comp.world_pins().items():
             pin_points[f"{comp.ref}.{name}"] = pt
             uf.add(pt)
@@ -97,7 +102,7 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
     # Named net labels and power rails connect electrically across the sheet by name.
     named_groups: dict[str, list[Point]] = {}
     for comp in circuit.components.values():
-        if comp.kind == ComponentKind.NET_LABEL:
+        if comp.kind == ComponentKind.NET_LABEL and not (bus and comp.ref in bus.label_parts):
             name = str(comp.params.get("label", "")).strip()
             pt = comp.pin_world("P")
             if name.upper() in ("GND", "0"):
@@ -111,9 +116,22 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
                 gnd_points.append(pt)
             elif name:
                 named_groups.setdefault(name, []).append(pt)
+    for index, (x, y, name) in enumerate(circuit.tags):      # names at a sheet port
+        if bus and index in bus.tag_points:
+            continue
+        uf.add((x, y))
+        for w in circuit.wires.values():
+            if _strictly_inside((x, y), w.start, w.end):
+                uf.union((x, y), w.start)
+        if name.upper() in ("GND", "0"):
+            gnd_points.append((x, y))
+        else:
+            named_groups.setdefault(name, []).append((x, y))
     if len(gnd_points) > 1:
         for g in gnd_points[1:]:
             uf.union(g, gnd_points[0])
+    if bus and bus.aliases:     # members that a bus joins under two names
+        named_groups = _joined(named_groups, bus.aliases)
     for pts in named_groups.values():
         for pt in pts[1:]:
             uf.union(pt, pts[0])
@@ -157,8 +175,51 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
         else:
             out.diagnostics.append(Diagnostic("warning", "ERC_UNCONNECTED_PROBE",
                 f"{probe.probe_id}: probe is not attached to a component pin or wire."))
+    if bus or circuit.tags:
+        _drop_bare_labels(circuit, out)
+    out.diagnostics += [Diagnostic(*p) for p in circuit.problems]
+    if bus:
+        out.diagnostics += [Diagnostic(*p) for p in _check_buses(circuit, bus, out)]
     _run_erc(circuit, out, roots_with_pins, names)
     return out
+
+
+def _joined(groups: dict[str, list[Point]], aliases) -> dict[str, list[Point]]:
+    same: dict[str, str] = {}
+
+    def root(name):
+        while same.setdefault(name, name) != name:
+            same[name] = same[same[name]]
+            name = same[name]
+        return name
+
+    for a, b in aliases:
+        same[root(a)] = root(b)
+    out: dict[str, list[Point]] = {}
+    for name, points in groups.items():
+        out.setdefault(root(name), []).extend(points)
+    return out
+
+
+def _drop_bare_labels(circuit: CircuitGraph, out: ExtractedNetlist) -> None:
+    """A terminal of a child sheet with nothing on it must not ask the solver for its net."""
+    labels = {f"{c.ref}.P" for c in circuit.components.values() if c.kind == ComponentKind.NET_LABEL}
+    solved = {node for pin, node in out.pin_to_node.items() if pin not in labels} | {GROUND}
+    for pin in labels:
+        if out.pin_to_node.get(pin, GROUND) not in solved:
+            del out.pin_to_node[pin]
+
+
+def _check_buses(circuit: CircuitGraph, bus, out: ExtractedNetlist) -> list:
+    node_labels: dict[str, list[str]] = {}
+    used: list[str] = []
+    named = [(c.pin_world("P"), str(c.params.get("label", "")).strip()) for c in circuit.components.values()
+             if c.kind == ComponentKind.NET_LABEL and c.ref not in bus.label_parts]
+    named += [((x, y), name) for index, (x, y, name) in enumerate(circuit.tags) if index not in bus.tag_points]
+    for point, name in named:
+        node_labels.setdefault(out.point_to_node.get(point), []).append(name)
+    used = [name for _point, name in named]
+    return bus_rules.check(circuit, bus, out.point_to_node, node_labels, used)
 
 
 def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
@@ -175,16 +236,15 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         ref, pin = key.split(".", 1)
         kind = circuit.components[ref].kind
         # Unused placeholder pins, virtual instrument channels, and power rails are normal.
-        if kind in (ComponentKind.GND, ComponentKind.POWER_RAIL, ComponentKind.NET_LABEL,
+        if kind == ComponentKind.SHEET_SYMBOL or kind in (ComponentKind.GND, ComponentKind.POWER_RAIL, ComponentKind.NET_LABEL,
                     ComponentKind.MCU_PLACEHOLDER, ComponentKind.OSCILLOSCOPE,
                     ComponentKind.LOGIC_ANALYSER, ComponentKind.VIRTUAL_TERMINAL,
                     ComponentKind.PATTERN_GEN, ComponentKind.COUNTER_TIMER,
                     ComponentKind.I2C_DEBUGGER, ComponentKind.SPI_DEBUGGER,
                     ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2,
                     ComponentKind.KEYPAD_4X4, ComponentKind.DIP_SWITCH_4,
-                    ComponentKind.SPICE_SUBCKT, ComponentKind.AT89C51, ComponentKind.PYBOARD,
-                    ComponentKind.STM32F407, ComponentKind.MSP430G2553,
-                    ComponentKind.CAN_TRANSCEIVER):
+                    ComponentKind.SPICE_SUBCKT, ComponentKind.CAN_TRANSCEIVER,
+                    ComponentKind.LOGIC_IC) or kind in BUILT_IN_MCUS:            # unused gates and outputs stay open
             continue
         # A peripheral part needs its supply; other pins may stay open.
         if kind in DEVICE_KINDS and pin not in ("VCC", "GND"):
@@ -192,7 +252,7 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):
             continue
-        if kind == ComponentKind.RELAY_SPDT and pin in ("NO", "NC"):
+        if kind in (ComponentKind.RELAY_SPDT, ComponentKind.RELAY) and pin.startswith(("NO", "NC", "COM")):
             continue
         if pins_per_node[node] == 1:
             diags.append(Diagnostic("warning", "ERC_FLOATING_PIN", f"{key} is not connected to anything.", [ref]))

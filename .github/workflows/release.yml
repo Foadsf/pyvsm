@@ -39,9 +39,12 @@ jobs:
           python-version: '3.12'
 
       - name: Install package and run pytest (native ngspice + libsimavr + gpsim)
+        env:
+          PYVSM_REQUIRE_NATIVE: '1'
         run: |
           python -m pip install --upgrade pip
           python -m pip install "PySide6-Essentials>=6.6" numpy pyqtgraph pygdbmi pytest
+          python scripts/build_native.py --werror
           python -m pip install --no-deps .
           QT_QPA_PLATFORM=offscreen pytest -q \
             --ignore=tests/test_waveform_models.py \
@@ -74,12 +77,16 @@ jobs:
             msys_env: UCRT64
             msys_pkg: mingw-w64-ucrt-x86_64-ngspice
             msys_subdir: ucrt64
+            msys_cc_pkg: mingw-w64-ucrt-x86_64-gcc
+            msys_cc: gcc.exe
           - target: windows-arm64
             os: windows-11-arm
             expected_arch: 'arm64'
             msys_env: CLANGARM64
             msys_pkg: mingw-w64-clang-aarch64-ngspice
             msys_subdir: clangarm64
+            msys_cc_pkg: mingw-w64-clang-aarch64-clang
+            msys_cc: clang.exe
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -126,13 +133,13 @@ jobs:
         with:
           msystem: ${{ matrix.msys_env }}
           update: false
-          install: ${{ matrix.msys_pkg }}
+          install: ${{ matrix.msys_pkg }} ${{ matrix.msys_cc_pkg }}
 
       - name: Build & verify self-contained monolithic binary (Unix)
         if: runner.os != 'Windows'
         run: |
           VER=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
-          python3 scripts/build_monolith.py --version "$VER" ${NGSPICE_SRC:+--ngspice-path "$NGSPICE_SRC"} --require-ngspice
+          python3 scripts/build_monolith.py --version "$VER" ${NGSPICE_SRC:+--ngspice-path "$NGSPICE_SRC"} --require-ngspice --require-native
           BIN=$(ls build/monolith/pyvsm-*-${{ matrix.target }})
           chmod +x "$BIN"
           file "$BIN"
@@ -149,7 +156,7 @@ jobs:
         run: |
           $ver = python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])"
           $msysBin = "${{ steps.msys2.outputs.msys2-location }}\${{ matrix.msys_subdir }}\bin"
-          python scripts/build_monolith.py --version $ver --ngspice-path "$msysBin\libngspice-0.dll" --require-ngspice
+          python scripts/build_monolith.py --version $ver --ngspice-path "$msysBin\libngspice-0.dll" --require-ngspice --cc "$msysBin\${{ matrix.msys_cc }}" --require-native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bin = Get-ChildItem "build/monolith/pyvsm-*-${{ matrix.target }}.exe" | Select-Object -First 1
           if (-not $bin) { throw "Monolithic binary not found for ${{ matrix.target }}" }

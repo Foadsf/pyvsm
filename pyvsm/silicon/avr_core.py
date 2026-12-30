@@ -1,9 +1,10 @@
-"""ATmega328P: the complete AVR instruction set with its cycle counts, and the peripherals of the chip.
+"""megaAVR chips (`avr_chips`): the complete AVR instruction set with its cycle counts, and the peripherals.
 
-CPU: every instruction of the ATmega328P, interrupts, sleep modes, self-programming.
-Peripherals: ports with external and pin-change interrupts, Timer/Counter 0, 1 and 2 with all
-waveform modes, input capture, USART0 with real bit timing on TXD, ADC with auto trigger, analog
-comparator, EEPROM, watchdog, reset pin, SPI and TWI as controllers (not as targets). Not modelled: asynchronous Timer2, synchronous USART modes, the clock prescaler CLKPR.
+CPU: every instruction, interrupts, sleep modes, self-programming.
+Peripherals: ports with external and pin-change interrupts, all timers with all
+waveform modes, input capture, USARTs with real bit timing on TXD, ADC with auto trigger, analog
+comparator, EEPROM, watchdog, reset pin, SPI and TWI as controllers (not as targets). Not modelled: asynchronous Timer2, synchronous USART modes, the clock prescaler CLKPR,
+differential ADC channels, the interface for external memory, JTAG.
 
 Two engines execute the program. The interpreter in this file is the plain reference. Code that
 runs often is translated to Python functions by `avr_translate`; both give the same state at the
@@ -19,11 +20,11 @@ from collections import deque
 from pathlib import Path
 import struct
 
-from .avr_decode import FLASH_WORDS, decode, is_two_words
+from .avr_chips import ATMEGA328P, CHIPS, Chip
+from .avr_decode import decode, is_two_words
 from .avr_timer import NEVER, Timer
 from .serial_units import I2CController, shift_spi
 
-RAM_END = 0x08FF
 C, H, ZNV, SP, T = range(5)                 # indexes of AvrCore.flags
 SYNC, DIRTY = 0, 1                          # indexes of AvrCore.state
 _SLOT_MASK = (0x01, 0x20, 0x1E)
@@ -31,31 +32,15 @@ _SLOT_MASK = (0x01, 0x20, 0x1E)
 DRIVE_HIGH, PULL_UP, FLOATING, DRIVE_LOW = 2, 1, 0, -2
 
 PINB, DDRB, PORTB = 0x23, 0x24, 0x25
-PINC, DDRC, PORTC, PIND, DDRD, PORTD = 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B
 TIFR0, TIFR1, TIFR2, PCIFR, EIFR, EIMSK, EECR, EEDR, EEARL, EEARH = 0x35, 0x36, 0x37, 0x3B, 0x3C, 0x3D, 0x3F, 0x40, 0x41, 0x42
 GTCCR, SPCR, SPSR, SPDR, ACSR, SMCR, MCUSR, MCUCR, SPMCSR = 0x43, 0x4C, 0x4D, 0x4E, 0x50, 0x53, 0x54, 0x55, 0x57
-SPL, SPH, SREG, WDTCSR, CLKPR, PCICR, EICRA, PCMSK0 = 0x5D, 0x5E, 0x5F, 0x60, 0x61, 0x68, 0x69, 0x6B
-ADCL, ADCH, ADCSRA, ADCSRB, ADMUX, ICR1L, ASSR = 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x86, 0xB6
-TWSR, TWDR, TWCR, UCSR0A, UCSR0B, UCSR0C, UBRR0L, UBRR0H, UDR0 = 0xB9, 0xBB, 0xBC, 0xC0, 0xC1, 0xC2, 0xC4, 0xC5, 0xC6
-_VECTORS = ("RESET", "INT0", "INT1", "PCINT0", "PCINT1", "PCINT2", "WDT", "TIMER2_COMPA", "TIMER2_COMPB", "TIMER2_OVF",
-            "TIMER1_CAPT", "TIMER1_COMPA", "TIMER1_COMPB", "TIMER1_OVF", "TIMER0_COMPA", "TIMER0_COMPB", "TIMER0_OVF",
-            "SPI", "USART_RX", "USART_UDRE", "USART_TX", "ADC", "EE_READY", "ANALOG_COMP", "TWI", "SPM_READY")
-_PORT_MASK = {PINB: 1, PINC: 2, PIND: 4}
-_PORT_BASE = {"B": PINB, "C": PINC, "D": PIND}
-PIN_NAMES = tuple(f"P{port}{bit}" for port in "BCD" for bit in range(7 if port == "C" else 8))
-_PIN_AT = {(base, bit): PIN_NAMES.index(f"P{port}{bit}") for port, base in _PORT_BASE.items() for bit in range(7 if port == "C" else 8)}
-_PLACE = {index: place for place, index in _PIN_AT.items()}
-PC6, PD0, PD1 = PIN_NAMES.index("PC6"), PIN_NAMES.index("PD0"), PIN_NAMES.index("PD1")
-MOSI, MISO, SCK = PIN_NAMES.index("PB3"), PIN_NAMES.index("PB4"), PIN_NAMES.index("PB5")
-SDA, SCL = PIN_NAMES.index("PC4"), PIN_NAMES.index("PC5")
-# Registers whose reading depends on the cycle or changes something, or that a program may poll.
-VOLATILE = frozenset((TIFR0, TIFR1, TIFR2, 0x46, 0x84, 0xB2, ADCL, ADCH, ICR1L, SPDR, UDR0))
-PIN_REGISTERS = frozenset((PINB, PINC, PIND))
-PORT_REGISTERS = frozenset(range(PINB, PORTD + 1))
+RAMPZ, EIND, SPL, SPH, SREG, WDTCSR, CLKPR, PCICR, EICRA, PCMSK0 = 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x61, 0x68, 0x69, 0x6B
+ADCL, ADCH, ADCSRA, ADCSRB, ADMUX, ASSR = 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0xB6
+TWSR, TWDR, TWCR = 0xB9, 0xBB, 0xBC
+UCSRA, UCSRB, UCSRC, UBRRL, UBRRH, UDR = 0, 1, 2, 4, 5, 6       # from the first register of a USART
+PIN_NAMES = ATMEGA328P.pin_names
 # Registers that only store what is written.
 PLAIN = frozenset((0x3E, 0x4A, 0x4B, EEDR, EEARL, EEARH, TWDR, 0xB8, 0xBA, 0xBD, 0x66, 0x7E, 0x7F))
-# Bits that can be written; reserved registers of the I/O space are absent and read as zero.
-_FLAG_REGISTERS = {TIFR0: 7, TIFR1: 0x27, TIFR2: 7, PCIFR: 7, EIFR: 3}
 
 
 class AVRError(RuntimeError):
@@ -66,15 +51,15 @@ class _SyncNeeded(Exception):
     """Internal: an input read must wait for the circuit."""
 
 
-def load_image(path: str | Path) -> tuple[bytearray, dict[int, int]]:
+def load_image(path: str | Path, chip: Chip = ATMEGA328P) -> tuple[bytearray, dict[int, int]]:
     """Flash contents (unused bytes are 0xFF) and EEPROM bytes of an Intel HEX or ELF file."""
     data = Path(path).read_bytes()
-    flash, eeprom, used = bytearray(b"\xFF" * 32768), {}, 0
+    flash, eeprom, used = bytearray(b"\xFF" * chip.flash), {}, 0
 
     def place(address: int, block: bytes) -> None:
         nonlocal used
-        if address + len(block) > 32768:
-            raise AVRError(f"{Path(path).name}: the program exceeds the 32768 bytes of flash")
+        if address + len(block) > chip.flash:
+            raise AVRError(f"{Path(path).name}: the program exceeds the {chip.flash} bytes of flash of the {chip.name}")
         flash[address:address + len(block)] = block
         used += len(block)
 
@@ -82,9 +67,9 @@ def load_image(path: str | Path) -> tuple[bytearray, dict[int, int]]:
         if len(data) < 52 or data[4:6] != b"\x01\x01" or struct.unpack_from("<H", data, 18)[0] != 83:
             raise AVRError(f"{Path(path).name}: not an AVR ELF file")
         architecture = struct.unpack_from("<I", data, 36)[0] & 0x7F
-        if architecture not in (5, 4, 25, 2):
+        if architecture not in chip.architectures:
             raise AVRError(f"{Path(path).name}: built for another AVR family (architecture {architecture}), "
-                           "use -mmcu=atmega328p")
+                           f"use -mmcu={chip.name.lower()}")
         offset, = struct.unpack_from("<I", data, 28)
         size, count = struct.unpack_from("<HH", data, 42)
         for i in range(count):
@@ -130,14 +115,24 @@ class AvrCore:
     translate = True        # False: interpreter only
     hot = 30                # visits of a jump target before it is translated
 
-    def __init__(self, clock_hz: float = 16e6) -> None:
+    def __init__(self, clock_hz: float = 16e6, chip: Chip | str = ATMEGA328P) -> None:
         self.clock_hz = clock_hz
-        self.mem = bytearray(0x900)                         # registers, I/O, SRAM
-        self.flash = bytearray(b"\xFF" * 32768)
-        self.eeprom = bytearray(b"\xFF" * 1024)
-        self.flags: list = [0, 0, 0, RAM_END, 0]            # C, H, Z N V S, stack pointer, T; see `flag_bits`
-        # An output changed since the last look at the inputs; events; ports with pins that a timer drives; TIFR0..2 are watched.
-        self.state = [0, 1, 0, 0, 0, 0]
+        self.chip = chip = CHIPS[chip] if isinstance(chip, str) else chip
+        self.ram_start, self.ram_end, self.word_mask = chip.ram_start, chip.ram_end, chip.words - 1
+        self.names, self._place, self._pin_at, self._port_bit = chip.pin_names, chip.place, chip.pin_at, chip.port_bit
+        self.pin_registers, self.flag_registers, self.volatile = chip.pin_registers, chip.flag_registers, chip.volatile
+        self._requests, self._numbers = chip.requests, chip.numbers
+        self._sck, self._mosi, self._miso = (self.names.index(pin) for pin in chip.spi)
+        self._scl, self._sda = (self.names.index(pin) for pin in chip.twi)
+        self._reset_pin = self.names.index(chip.reset) if chip.reset else -1
+        self._usarts = tuple(base for base, _, _ in chip.usarts)
+        self._rx_pins, self._tx_pins = ([self.names.index(u[k]) for u in chip.usarts] for k in (1, 2))
+        self.mem = bytearray(chip.ram_end + 1)              # registers, I/O, SRAM
+        self.flash = bytearray(b"\xFF" * chip.flash)
+        self.eeprom = bytearray(b"\xFF" * chip.eeprom)
+        self.flags: list = [0, 0, 0, chip.ram_end, 0]       # C, H, Z N V S, stack pointer, T; see `flag_bits`
+        # An output changed since the last look at the inputs; events; ports with pins that a timer drives; TIFR0..5 are watched.
+        self.state = [0, 1, 0] + [0] * len(chip.timers)
         self.lockstep = False
         # The digital nets of a live session (`pyvsm.live.wiring.Port`): devices on them answer at once.
         self.link = None
@@ -146,47 +141,82 @@ class AvrCore:
         self.cycles = self.now = 0
         self.pc = 0
         self.vcc = 5.0
-        self.adc_volts = [0.0] * 8
+        self.adc_volts = [0.0] * len(chip.adc)
         self.average_above: float | None = None             # Hz; faster PWM outputs report their duty cycle, no edges
         self.averaged: dict[int, float] = {}
-        self.uart_tx = bytearray()
-        self.uart_rx: deque[int] = deque()
+        self.sent = [bytearray() for _ in self._usarts]
+        self.arriving: list[deque[int]] = [deque() for _ in self._usarts]
         self.pin_events: list[tuple[int, int, int]] = []    # (cycle, pin, state)
-        self.pin_codes = [FLOATING] * len(PIN_NAMES)
-        self.external = {PINB: 0, PINC: 0, PIND: 0}
+        self.pin_codes = [FLOATING] * len(self.names)
+        self.external = dict.fromkeys(self.pin_registers, 0)
         self.notes: dict[str, str] = {}
         self.watchdog_resets = 0
         self.breakpoints: frozenset[int] = frozenset()
         self.stopped_at: int | None = None
+        self.stopped = False                                # the last run ended at a breakpoint or a watch
+        # For a debugger. `skip` None: a breakpoint does not stop the first instruction of a run. An address:
+        # only the instruction there is passed, once. `watch(address)` True stops before an instruction.
+        self.skip: int | None = None
+        self.watch = None
+        self.interrupt_depth = 0                            # relative: translated code does not count RETI
         self.reset_pin_low = False
         self.effects = 0                                    # counts everything that is not a repetition of itself
         self.interrupt_count = 0
-        self._decoded: list = [None] * FLASH_WORDS
+        self._decoded: list = [None] * chip.words
         self._handlers = {name[3:]: getattr(self, name) for name in dir(self) if name.startswith("op_")}
         self.timers: list[Timer] = []
         self._writers = self._make_writers()
-        self.timers = [Timer(self, 0, 0x44, 0x47, 0x6E, TIFR0, (PIN_NAMES.index("PD6"), PIN_NAMES.index("PD5"))),
-                       Timer(self, 1, 0x80, 0x88, 0x6F, TIFR1, (PIN_NAMES.index("PB1"), PIN_NAMES.index("PB2"))),
-                       Timer(self, 2, 0xB0, 0xB3, 0x70, TIFR2, (PIN_NAMES.index("PB3"), PIN_NAMES.index("PD3")))]
-        self._timer_of_pin = {pin: (t, k) for t in self.timers for k, pin in enumerate(t.pins)}
+        self._timer_of_pin: dict[int, list] = {}            # an output of the ATmega2560 has two timers
+        self.timers = [Timer(self, *place) for place in chip.timers]
+        for timer in self.timers:
+            for channel, pin in enumerate(timer.pins):
+                self._timer_of_pin.setdefault(pin, []).append((timer, channel))
+        self._timer_at = {timer.control + k: timer for timer in self.timers for k in range(14 if timer.wide else 5)}
+        self._listeners = self._make_listeners()
         self._drop_translations()
         self.reset(1)
 
+    def _make_listeners(self) -> dict[int, tuple]:
+        """What reacts to the levels of each port: pin change interrupts, external ones, timer clocks, captures."""
+        chip, out = self.chip, {base: ([], [], [], []) for base in self.pin_registers}
+        for group, pins in enumerate(chip.changes):
+            shifts: dict = {}
+            for bit, pin in enumerate(pins):
+                if pin:
+                    base, at = chip.ports[pin[1]][0], int(pin[2])
+                    shifts[base, bit - at] = shifts.get((base, bit - at), 0) | 1 << at
+            for (base, shift), mask in shifts.items():
+                out[base][0].append((group, mask, shift, 0x73 if group == 3 else PCMSK0 + group))
+        for n, pin in enumerate(chip.external):
+            out[chip.ports[pin[1]][0]][1].append((int(pin[2]), n, EICRA + n // 4, 2 * (n % 4)))
+        for kind, pins in ((2, chip.clocks), (3, chip.captures)):
+            for pin, number in pins.items():
+                out[chip.ports[pin[1]][0]][kind].append((int(pin[2]), self.timers[number]))
+        return out
+
+    @property
+    def uart_tx(self) -> bytearray:
+        return self.sent[0]
+
+    @property
+    def uart_rx(self) -> deque:
+        return self.arriving[0]
+
     # --------------------------------------------------------------- lifecycle
     def load_file(self, path: str | Path) -> None:
-        flash, eeprom = load_image(path)
+        flash, eeprom = load_image(path, self.chip)
         self.load_flash(flash)
         for address, value in eeprom.items():
-            self.eeprom[address & 0x3FF] = value
+            self.eeprom[address % len(self.eeprom)] = value
 
     def load_flash(self, image: bytes, origin: int = 0) -> None:
-        self.flash[:] = b"\xFF" * 32768
+        self.flash[:] = b"\xFF" * len(self.flash)
         self.flash[origin:origin + len(image)] = image
         self._program_changed()
         self.reset(1)
 
     def _program_changed(self) -> None:
-        self._decoded[:] = [None] * FLASH_WORDS
+        self._decoded[:] = [None] * len(self._decoded)
         self._drop_translations()
 
     def _drop_translations(self) -> None:
@@ -205,21 +235,23 @@ class AvrCore:
         self.now = self.cycles
         for timer in self.timers:
             timer.run(self.now)
-        m[0x20:0x100] = bytes(0xE0)
+        m[0x20:self.ram_start] = bytes(self.ram_start - 0x20)
         if cause == 1:                                      # any other reset keeps the registers and the SRAM
-            m[:] = bytes(0x900)
+            m[:] = bytes(len(m))
         m[MCUSR] = previous | cause
-        m[UCSR0A], m[UCSR0C], m[TWSR], m[TWDR], m[0xBA] = 0x20, 0x06, 0xF8, 0xFF, 0xFE
-        self.flags[:] = [0, 0, 0, RAM_END, 0]
+        m[TWSR], m[TWDR], m[0xBA] = 0xF8, 0xFF, 0xFE
+        for base in self._usarts:
+            m[base], m[base + UCSRC] = 0x20, 0x06
+        self.flags[:] = [0, 0, 0, self.ram_end, 0]
         self.iflag, self.defer, self.irq, self.stall = 0, False, 0, 0
         self.sleeping = 0                                   # 0 awake, 1 CPU stopped, 2 all clocks stopped
         self.pc = 0
         self.due = 0
-        self._tx_done = self._adc_done = self._ee_done = self._spi_done = self._twi_done = self._spm_done = NEVER
-        self._rx_at = NEVER
-        self._rx_from = self.now
-        self._tx_next: int | None = None
-        self._tx_level = 1
+        self._adc_done = self._ee_done = self._spi_done = self._twi_done = self._spm_done = NEVER
+        count = len(self._usarts)
+        self._tx_done, self._rx_at, self._rx_from = [NEVER] * count, [NEVER] * count, [self.now] * count
+        self._tx_next: list[int | None] = [None] * count
+        self._tx_level = [1] * count
         self._future: deque[tuple[int, int, int]] = deque()
         self._ee_open = self._wdt_open = self._spm_open = -1
         self._adc_first, self._adc_lock, self._adc_result, self._adc_flag = True, False, 0, 0
@@ -229,17 +261,17 @@ class AvrCore:
         self._spi_in = 0xFF
         self._twi_state, self._twi_free = 0xF8, 0              # status after the action; end of a stop condition
         self._twi_out: dict[int, int] = {}
-        self._twi = I2CController(self._emit_twi, self._sample, "PC5", "PC4", self._bus)
-        self._spm_buffer = bytearray(b"\xFF" * 128)
+        self._twi = I2CController(self._emit_twi, self._sample, *self.chip.twi, self._bus)
+        self._spm_buffer = bytearray(b"\xFF" * self.chip.page)
         self.wdt_from = self.now
         if cause == 8:
             m[WDTCSR] = 8                                   # stays on until the program turns it off
         for timer in self.timers:
             timer.reset()
         self.state[DIRTY] = 1
-        for pin in range(len(PIN_NAMES)):
+        for pin in range(len(self.names)):
             self.drive_changed(pin, self.now)
-        for base in (PINB, PINC, PIND):
+        for base in self.pin_registers:
             self._levels(base, first=True)
 
     # ------------------------------------------------------------------- flags
@@ -273,30 +305,33 @@ class AvrCore:
     def _drive(self, pin: int):
         """What the chip does to a pin at present: one of the states above, or the duty cycle of a fast PWM."""
         m = self.mem
-        if pin == PC6:
+        if pin == self._reset_pin:
             return PULL_UP                                  # the reset input has a pull-up resistor
-        base, bit = _PLACE[pin]
+        base, bit = self._place[pin]
         mask = 1 << bit
         if pin in self._twi_out and not self._twi_out[pin]:
             return DRIVE_LOW
-        if pin in self._twi_out or pin == MISO and m[SPCR] & 0x50 == 0x50:      # released, or an input
+        if pin in self._twi_out or pin == self._miso and m[SPCR] & 0x50 == 0x50:      # released, or an input
             return PULL_UP if m[base + 2] & mask and not m[MCUCR] & 0x10 else FLOATING
-        if pin == PD1 and self._tx_done != NEVER:
-            return self.pin_codes[pin]                      # a frame is on its way
-        if pin == PD1 and m[UCSR0B] & 8:
-            return DRIVE_HIGH if self._tx_level else DRIVE_LOW
-        if pin == PD0 and m[UCSR0B] & 0x10:
-            return PULL_UP if m[PORTD] & 1 and not m[MCUCR] & 0x10 else FLOATING
+        if pin in self._tx_pins:
+            n = self._tx_pins.index(pin)
+            if self._tx_done[n] != NEVER:
+                return self.pin_codes[pin]                  # a frame is on its way
+            if m[self._usarts[n] + UCSRB] & 8:
+                return DRIVE_HIGH if self._tx_level[n] else DRIVE_LOW
+        if pin in self._rx_pins and m[self._usarts[self._rx_pins.index(pin)] + UCSRB] & 0x10:
+            return PULL_UP if m[base + 2] & mask and not m[MCUCR] & 0x10 else FLOATING
         if m[base + 1] & mask:
             level = m[base + 2] & mask
             if pin in self._spi_out and m[SPCR] & 0x50 == 0x50:
                 level = self._spi_out[pin]
             elif pin in self._timer_of_pin:
-                timer, channel = self._timer_of_pin[pin]
-                if timer.active[channel]:
+                levels = [timer.level[channel] for timer, channel in self._timer_of_pin[pin] if timer.active[channel]]
+                if levels:
                     if pin in self.averaged:
                         return self.averaged[pin]
-                    level = timer.level[channel]
+                    # Two timers on one pin: the port bit chooses between AND and OR.
+                    level = levels[0] if len(levels) == 1 else any(levels) if level else all(levels)
             return DRIVE_HIGH if level else DRIVE_LOW
         return PULL_UP if m[base + 2] & mask and not m[MCUCR] & 0x10 else FLOATING
 
@@ -307,33 +342,33 @@ class AvrCore:
         self.pin_codes[pin] = code
         self.pin_events.append((cycle, pin, code))
         if pin in self.linked:
-            self.link.drive(PIN_NAMES[pin], code, cycle)
+            self.link.drive(self.names[pin], code, cycle)
         return True
 
     def waveform(self, pin: int, level: int, cycle: int) -> None:
         """A compare output of a timer switched."""
-        base, bit = _PLACE[pin]
+        base, bit = self._place[pin]
         if pin in self.averaged:
             self._levels(base)
-        elif self.mem[base + 1] >> bit & 1 and not (pin == MOSI and MOSI in self._spi_out):
-            code = DRIVE_HIGH if level else DRIVE_LOW
+        elif self.mem[base + 1] >> bit & 1 and not (pin == self._mosi and pin in self._spi_out):
+            code = (DRIVE_HIGH if level else DRIVE_LOW) if len(self._timer_of_pin[pin]) == 1 else self._drive(pin)
             if code != self.pin_codes[pin]:
                 self.pin_codes[pin] = code
                 self.pin_events.append((cycle, pin, code))
                 if pin in self.linked:
-                    self.link.drive(PIN_NAMES[pin], code, cycle)
+                    self.link.drive(self.names[pin], code, cycle)
                 if self.mem[PCICR] | self.mem[EIMSK]:
                     self._levels(base)
 
     def waveforms(self, pin: int, changes: list[tuple[int, int]]) -> None:
         """Many of them at once, as (cycle, level) with alternating levels."""
-        base, bit = _PLACE[pin]
+        base, bit = self._place[pin]
         if pin in self.averaged:
             self._levels(base)
             return
-        if not self.mem[base + 1] >> bit & 1 or pin == MOSI and MOSI in self._spi_out:
+        if not self.mem[base + 1] >> bit & 1 or pin == self._mosi and pin in self._spi_out:
             return
-        if self.mem[PCICR] | self.mem[EIMSK] or pin in self.linked:
+        if self.mem[PCICR] | self.mem[EIMSK] or pin in self.linked or len(self._timer_of_pin[pin]) > 1:
             for cycle, level in changes:
                 self.waveform(pin, level, cycle)
             return
@@ -355,26 +390,26 @@ class AvrCore:
         """Called by a timer: note the ports whose levels change without the program."""
         mask = 0
         for timer in self.timers:
-            for channel in (0, 1):
-                if timer.active[channel]:
-                    mask |= _PORT_MASK[_PLACE[timer.pins[channel]][0]]
+            for pin, active in zip(timer.pins, timer.active):
+                if active:
+                    mask |= self._port_bit[self._place[pin][0]]
         self.state[2] = mask
 
     def set_input(self, port: str, value: int) -> None:
         """Levels the circuit puts on a port; interrupts and counters react to the edges."""
-        base = _PORT_BASE[port]
+        base = self.chip.ports[port][0]
         if self.external[base] != value:
             self.external[base] = value
             self.now = self.cycles
             self._levels(base)
 
     def set_analog(self, volts: list[float], vcc: float) -> None:
-        """Voltages of ADC0..ADC5 (PC0..PC5); ADC6 and ADC7 do not exist in the 28-pin package."""
+        """Voltages of ADC0, ADC1, ...; those that the package does not have stay at 0 V."""
         self.adc_volts[:len(volts)] = volts
         self.vcc = vcc
 
     def set_comparator(self, high: bool) -> None:
-        """Whether AIN0 (PD6) is above AIN1 (PD7)."""
+        """Whether AIN0 is above AIN1."""
         m = self.mem
         old = m[ACSR]
         if old & 0x80 or bool(old & 0x20) == high:
@@ -385,7 +420,7 @@ class AvrCore:
             m[ACSR] |= 0x10
             self._trigger(1)
         if old & 4:
-            self._capture(high)
+            self._capture(self.timers[1], high)
         self.effects += 1
         self.state[DIRTY] = 1
 
@@ -402,9 +437,9 @@ class AvrCore:
         value = self.external[base] & ~ddr
         for bit in range(8):
             if ddr >> bit & 1:
-                pin = _PIN_AT.get((base, bit))
+                pin = self._pin_at.get((base, bit))
                 if pin in self.averaged:
-                    timer, channel = self._timer_of_pin[pin]
+                    timer, channel = self._timer_of_pin[pin][0]
                     value |= timer.level[channel] << bit
                 else:
                     value |= (pin is not None and self.pin_codes[pin] > 0) << bit
@@ -415,63 +450,68 @@ class AvrCore:
         self.effects += 1
         if first:
             return
-        group = {PINB: 0, PINC: 1, PIND: 2}[base]
-        if changed & m[PCMSK0 + group]:
-            m[PCIFR] |= 1 << group
-            self.state[DIRTY] = 1
-        if base == PIND:
-            for n in (0, 1):
-                if changed >> (2 + n) & 1:
-                    level, mode = value >> (2 + n) & 1, m[EICRA] >> 2 * n & 3
-                    self.state[DIRTY] = 1
-                    if mode == 1 or mode == (3 if level else 2):
-                        m[EIFR] |= 1 << n
-                        if n == 0:
-                            self._trigger(2)
-                if changed >> (4 + n) & 1:
-                    self.timers[n].external_edge(bool(value >> (4 + n) & 1))
-        elif base == PINB and changed & 1 and not m[ACSR] & 4:
-            self._capture(bool(value & 1))
+        groups, external, clocks, captures = self._listeners[base]
+        for group, mask, shift, register in groups:
+            bits = changed & mask
+            if bits and (bits << shift if shift >= 0 else bits >> -shift) & m[register]:
+                m[PCIFR] |= 1 << group
+                self.state[DIRTY] = 1
+        for bit, n, register, at in external:
+            if changed >> bit & 1:
+                level, mode = value >> bit & 1, m[register] >> at & 3
+                self.state[DIRTY] = 1
+                if mode == 1 or mode == (3 if level else 2):
+                    m[EIFR] |= 1 << n
+                    if n == 0:
+                        self._trigger(2)
+        for bit, timer in clocks:
+            if changed >> bit & 1:
+                timer.external_edge(bool(value >> bit & 1))
+        for bit, timer in captures:
+            if changed >> bit & 1 and not (timer.number == 1 and m[ACSR] & 4):
+                self._capture(timer, bool(value >> bit & 1))
 
-    def _capture(self, rising: bool) -> None:
-        m, timer = self.mem, self.timers[1]
-        if bool(m[0x81] & 0x40) == rising and not timer.icr_top:
+    def _capture(self, timer: Timer, rising: bool) -> None:
+        m = self.mem
+        if bool(m[timer.control + 1] & 0x40) == rising and not timer.icr_top:
             timer.run(self.now)
-            m[ICR1L], m[ICR1L + 1] = timer.counter & 0xFF, timer.counter >> 8
-            if not m[TIFR1] & 0x20:
+            m[timer.control + 6], m[timer.control + 7] = timer.counter & 0xFF, timer.counter >> 8
+            if not m[timer.flags] & 0x20 and timer.number == 1:
                 self._trigger(7)
-            m[TIFR1] |= 0x20
+            m[timer.flags] |= 0x20
             self.state[DIRTY] = 1
 
     # ---------------------------------------------------------- I/O registers
     def io_read(self, address: int) -> int:
-        """Read a VOLATILE register or a PINx register at cycle `now`."""
+        """Read a volatile register or a PINx register at cycle `now`."""
         m = self.mem
-        if address in PIN_REGISTERS:
+        if address in self.pin_registers:
             if self.state[SYNC]:
                 raise _SyncNeeded
-            if self.state[2] & _PORT_MASK[address]:
+            if self.state[2] & self._port_bit[address]:
                 for timer in self.timers:
                     if timer.switching:
                         timer.run(self.now)
                 self._levels(address)
             return m[address]
-        if address in (TIFR0, TIFR1, TIFR2):
+        if TIFR0 <= address < PCIFR:
             timer = self.timers[address - TIFR0]
-            if timer.watch != 0x27:
+            if timer.watch != 0x2F:
                 timer.run(self.now)
-                timer.watch = 0x27                          # from now on the flags count as events
+                timer.watch = 0x2F                          # from now on the flags count as events
                 self.state[3 + timer.number] = self.state[DIRTY] = 1
                 timer.schedule()
             return m[address]
-        if address in (0x46, 0x84, 0xB2):
-            value = self.timers[{0x46: 0, 0x84: 1, 0xB2: 2}[address]].read(self.now)
-            if address == 0x84:
-                m[0x85] = value >> 8
+        timer = self._timer_at.get(address)
+        if timer:
+            if timer.wide and address == timer.control + 6:
+                self.effects += 1
+                return m[address]
+            value = timer.read(self.now)
+            if timer.wide:
+                m[address + 1] = value >> 8
             return value & 0xFF
         self.effects += 1
-        if address == ICR1L:
-            return m[ICR1L]
         if address == ADCL:
             self._adc_lock = True
         elif address == ADCH:
@@ -479,11 +519,12 @@ class AvrCore:
         elif address == SPDR:
             m[SPSR] &= 0x3F
             self.state[DIRTY] = 1
-        elif address == UDR0:
-            if m[UCSR0A] & 0x80:
-                m[UCSR0A] &= 0x63
+        else:
+            base = address - UDR
+            if m[base] & 0x80:
+                m[base] &= 0x63
                 self.state[DIRTY] = 1
-                self._schedule_rx()
+                self._schedule_rx(self._usarts.index(base))
         return m[address]
 
     def io_write(self, address: int, value: int) -> None:
@@ -498,16 +539,23 @@ class AvrCore:
         writer(address, value)
 
     def _make_writers(self) -> dict:
-        w = {a: self._write_port for a in PORT_REGISTERS}
-        w.update({a: self._write_flags for a in _FLAG_REGISTERS})
-        w.update({a: self._write_control for a in (EIMSK, PCICR, EICRA, PCMSK0, PCMSK0 + 1, PCMSK0 + 2, 0x6E, 0x6F, 0x70, SMCR,
-                                                   MCUCR, 0x7E, 0x7F, UCSR0C, UBRR0L, UBRR0H, ADMUX, ADCSRB, CLKPR, ASSR, 0x64)})
-        w.update({a: self._write_timer for a in (0x44, 0x45, 0x46, 0x47, 0x48, *range(0x80, 0x8C), 0xB0, 0xB1, 0xB2, 0xB3, 0xB4)})
+        chip = self.chip
+        w = {a: self._write_port for a in chip.port_registers}
+        w.update({a: self._write_flags for a in chip.flag_registers})
+        w.update({a: self._write_control for a in (EIMSK, PCICR, EICRA, PCMSK0, PCMSK0 + 1, PCMSK0 + 2, SMCR, MCUCR, 0x7E, 0x7F, ADMUX,
+                                                   ADCSRB, CLKPR, ASSR, 0x64, *chip.extra)})
         w.update({SPL: self._write_special, SPH: self._write_special, SREG: self._write_special, EECR: self._write_eecr,
                   GTCCR: self._write_gtccr, SPCR: self._write_spi, SPSR: self._write_spi, SPDR: self._write_spi,
                   TWSR: self._write_twsr, ACSR: self._write_acsr, MCUSR: self._write_mcusr, SPMCSR: self._write_spmcsr, WDTCSR: self._write_wdt,
-                  ADCSRA: self._write_adcsra, TWCR: self._write_twi, UCSR0A: self._write_ucsra, UCSR0B: self._write_ucsrb,
-                  UDR0: self._write_udr})
+                  ADCSRA: self._write_adcsra, TWCR: self._write_twi})
+        for number, control, compare, mask, _, pins in chip.timers:
+            w[mask] = self._write_control
+            wide = compare - control == 8
+            w.update({a: self._write_timer for a in ((control, control + 1, control + 2, *range(control + 4, compare + 2 * len(pins)))
+                                                     if wide else range(control, control + 5))})
+        for base in self._usarts:
+            w.update({base: self._write_ucsra, base + UCSRB: self._write_ucsrb, base + UDR: self._write_udr})
+            w.update({base + k: self._write_control for k in (UCSRC, UBRRL, UBRRH)})
         return w
 
     def _changed(self) -> None:
@@ -519,16 +567,15 @@ class AvrCore:
             self.sreg = value
         else:
             sp = self.flags[SP]
-            self.flags[SP] = (sp & 0xFF00 | value) if address == SPL else (sp & 0xFF | (value & 0x0F) << 8)
+            self.flags[SP] = (sp & 0xFF00 | value) if address == SPL else (sp & 0xFF | (value & self.chip.stack_mask) << 8)
 
     def _write_port(self, address: int, value: int) -> None:
         m = self.mem
-        base = PINB + (address - PINB) // 3 * 3
+        base = self.chip.port_registers[address]
         if address == base:                                 # a one written to PINx toggles PORTx
             value ^= m[base + 2]
             address = base + 2
-        if base == PINC:
-            value &= 0x7F
+        value &= self.chip.port_masks[base]
         old = m[address]
         if old == value:
             return
@@ -540,7 +587,7 @@ class AvrCore:
         moved = False
         for bit in range(8):
             if (old ^ value) >> bit & 1:
-                pin = _PIN_AT[base, bit]
+                pin = self._pin_at[base, bit]
                 moved |= self.drive_changed(pin, self.now) and pin not in self.prompt
         if moved and self.lockstep:
             self.state[SYNC] = 1
@@ -548,24 +595,25 @@ class AvrCore:
 
     def _write_flags(self, address: int, value: int) -> None:
         """Interrupt flags are cleared by writing ones."""
-        if TIFR0 <= address <= TIFR2:
+        if TIFR0 <= address < PCIFR:
             timer = self.timers[address - TIFR0]
             timer.run(self.now)
         if self.mem[address] & value:
             self.mem[address] &= ~value
             self._changed()
-            if TIFR0 <= address <= TIFR2:
+            if TIFR0 <= address < PCIFR:
                 timer.schedule()
 
     def _write_control(self, address: int, value: int) -> None:
         m = self.mem
+        value &= self.chip.extra.get(address, 0xFF)
         if m[address] == value:
             return
         if address == CLKPR and value & 15:
             self.notes["CLKPR"] = "the clock prescaler CLKPR is not simulated; set the clock of the part instead"
         if address == ASSR and value & 0x20:
             self.notes["ASSR"] = "Timer2 with its own crystal (AS2) is not simulated; it runs from the CPU clock"
-        if address == UCSR0C and value & 0xC0:
+        if value & 0xC0 and address - UCSRC in self._usarts:
             self.notes["UMSEL"] = "the synchronous modes of the USART are not simulated"
         timers = [t for t in self.timers if t.mask == address]
         for timer in timers:
@@ -574,7 +622,7 @@ class AvrCore:
         for timer in timers:
             timer.schedule()
         if address == MCUCR:
-            for pin in range(len(PIN_NAMES)):
+            for pin in range(len(self.names)):
                 self.drive_changed(pin, self.now)
         if address == ADCSRB:
             self._watch_trigger()
@@ -582,20 +630,20 @@ class AvrCore:
 
     def _write_timer(self, address: int, value: int) -> None:
         m = self.mem
-        timer = self.timers[0 if address < 0x50 else 1 if address < 0x90 else 2]
+        timer = self._timer_at[address]
         offset = address - timer.control
-        if timer.wide and address >= 0x84:                  # 16-bit registers: the high byte waits in TEMP
+        if timer.wide and offset >= 4:                  # 16-bit registers: the high byte waits in TEMP
             if address & 1:
                 self._capture_temp = value
                 return
             word = self._capture_temp << 8 | value
-            if address != 0x84 and m[address] | m[address + 1] << 8 == word or address == ICR1L and not timer.icr_top:
+            if offset != 4 and m[address] | m[address + 1] << 8 == word or offset == 6 and not timer.icr_top:
                 return
             timer.run(self.now)
-            if address == 0x84:
+            if offset == 4:
                 timer.set_counter(word)
             m[address], m[address + 1] = value, word >> 8
-            if address != 0x84:
+            if offset != 4:
                 timer.configure()
             self._changed()
             return
@@ -604,7 +652,7 @@ class AvrCore:
             timer.set_counter(value)
             self._changed()
             return
-        force = value & 0xC0 if offset == (2 if timer.wide else 1) else 0
+        force = value & (0xE0 if len(timer.pins) == 3 else 0xC0) if offset == (2 if timer.wide else 1) else 0
         if timer.wide and offset == 2:
             value = 0
         elif not timer.wide and offset == 1:
@@ -617,7 +665,7 @@ class AvrCore:
         timer.configure()
         if clock:
             timer.select_clock()
-        for channel in (0, 1):
+        for channel in range(len(timer.pins)):
             if force & (0x80 >> channel):
                 timer.force(channel)
         self._changed()
@@ -638,81 +686,85 @@ class AvrCore:
         self._changed()
 
     # ------------------------------------------------------------------- USART
-    def _bit_cycles(self) -> int:
-        m = self.mem
-        return ((m[UBRR0H] & 15) << 8 | m[UBRR0L]) * (8 if m[UCSR0A] & 2 else 16) + (8 if m[UCSR0A] & 2 else 16)
+    def _bit_cycles(self, n: int = 0) -> int:
+        m, base = self.mem, self._usarts[n]
+        step = 8 if m[base] & 2 else 16
+        return ((m[base + UBRRH] & 15) << 8 | m[base + UBRRL]) * step + step
 
-    def _data_bits(self) -> int:
-        size = self.mem[UCSR0C] >> 1 & 3
-        return 9 if self.mem[UCSR0B] & 4 and size == 3 else 5 + size
+    def _data_bits(self, base: int) -> int:
+        size = self.mem[base + UCSRC] >> 1 & 3
+        return 9 if self.mem[base + UCSRB] & 4 and size == 3 else 5 + size
 
-    def _frame_bits(self) -> int:
-        control = self.mem[UCSR0C]
-        return 1 + self._data_bits() + (control >> 5 & 1) + 1 + (control >> 3 & 1)
+    def _frame_bits(self, base: int) -> int:
+        control = self.mem[base + UCSRC]
+        return 1 + self._data_bits(base) + (control >> 5 & 1) + 1 + (control >> 3 & 1)
 
     def _write_ucsra(self, address: int, value: int) -> None:
         m = self.mem
-        new = m[UCSR0A] & (0xBC if value & 0x40 else 0xFC) | value & 3
-        if new != m[UCSR0A]:
-            m[UCSR0A] = new
+        new = m[address] & (0xBC if value & 0x40 else 0xFC) | value & 3
+        if new != m[address]:
+            m[address] = new
             self._changed()
 
     def _write_ucsrb(self, address: int, value: int) -> None:
-        m = self.mem
-        value = value & ~2 | m[UCSR0B] & 2
-        if m[UCSR0B] == value:
+        m, base = self.mem, address - UCSRB
+        n = self._usarts.index(base)
+        value = value & ~2 | m[address] & 2
+        if m[address] == value:
             return
-        old, m[UCSR0B] = m[UCSR0B], value
+        old, m[address] = m[address], value
         if old & 0x10 and not value & 0x10:
-            m[UCSR0A] &= 0x63
-            self._rx_at = NEVER
-        self._schedule_rx()
-        self.drive_changed(PD0, self.now)
-        self.drive_changed(PD1, self.now)
+            m[base] &= 0x63
+            self._rx_at[n] = NEVER
+        self._schedule_rx(n)
+        self.drive_changed(self._rx_pins[n], self.now)
+        self.drive_changed(self._tx_pins[n], self.now)
         self._changed()
 
     def _write_udr(self, address: int, value: int) -> None:
-        m = self.mem
-        if not m[UCSR0B] & 8:
+        m, base = self.mem, address - UDR
+        n = self._usarts.index(base)
+        if not m[base + UCSRB] & 8:
             return
         self._changed()
-        value |= (m[UCSR0B] & 1) << 8
-        if self._tx_done == NEVER:
-            self._start_frame(value, self.now)
+        value |= (m[base + UCSRB] & 1) << 8
+        if self._tx_done[n] == NEVER:
+            self._start_frame(n, value, self.now)
         else:
-            self._tx_next = value
-            m[UCSR0A] &= ~0x20
+            self._tx_next[n] = value
+            m[base] &= ~0x20
 
-    def _start_frame(self, value: int, at: int) -> None:
-        m, bit = self.mem, self._bit_cycles()
-        data = [value >> k & 1 for k in range(self._data_bits())]
+    def _start_frame(self, n: int, value: int, at: int) -> None:
+        m, bit, base, pin = self.mem, self._bit_cycles(n), self._usarts[n], self._tx_pins[n]
+        data = [value >> k & 1 for k in range(self._data_bits(base))]
         levels = [0, *data]
-        if m[UCSR0C] & 0x20:
-            levels.append(sum(data) + (m[UCSR0C] >> 4 & 1) & 1)
+        if m[base + UCSRC] & 0x20:
+            levels.append(sum(data) + (m[base + UCSRC] >> 4 & 1) & 1)
         levels.append(1)
         for k, level in enumerate(levels):
-            if level != self._tx_level:
-                self._tx_level = level
-                self._future.append((at + k * bit, PD1, DRIVE_HIGH if level else DRIVE_LOW))
-                if PD1 in self.linked:
-                    self.link.drive("PD1", DRIVE_HIGH if level else DRIVE_LOW, at + k * bit)
-        self._tx_done = at + self._frame_bits() * bit
-        self.uart_tx.append(value & 0xFF)
+            if level != self._tx_level[n]:
+                self._tx_level[n] = level
+                self._future.append((at + k * bit, pin, DRIVE_HIGH if level else DRIVE_LOW))
+                if pin in self.linked:
+                    self.link.drive(self.names[pin], DRIVE_HIGH if level else DRIVE_LOW, at + k * bit)
+        self._tx_done[n] = at + self._frame_bits(base) * bit
+        self.sent[n].append(value & 0xFF)
 
-    def send_uart(self, data: bytes) -> int:
-        if not self.uart_rx:
-            self._rx_from = max(self._rx_from, self.cycles)
-        self.uart_rx.extend(data)
+    def send_uart(self, data: bytes, n: int = 0) -> int:
+        """Bytes from outside for the receiver of a USART. Bit 8 is the ninth data bit, bit 9 a wrong parity."""
+        if not self.arriving[n]:
+            self._rx_from[n] = max(self._rx_from[n], self.cycles)
+        self.arriving[n].extend(data)
         self.now = self.cycles
-        self._schedule_rx()
+        self._schedule_rx(n)
         self.state[DIRTY] = 1
         return len(data)
 
-    def _schedule_rx(self) -> None:
+    def _schedule_rx(self, n: int) -> None:
         """Bytes arrive back to back, but never faster than the program takes them."""
-        m = self.mem
-        if self.uart_rx and self._rx_at == NEVER and m[UCSR0B] & 0x10 and not m[UCSR0A] & 0x80:
-            self._rx_at = max(self._rx_from + self._frame_bits() * self._bit_cycles(), self.now)
+        m, base = self.mem, self._usarts[n]
+        if self.arriving[n] and self._rx_at[n] == NEVER and m[base + UCSRB] & 0x10 and not m[base] & 0x80:
+            self._rx_at[n] = max(self._rx_from[n] + self._frame_bits(base) * self._bit_cycles(n), self.now)
 
     # --------------------------------------------------------------------- ADC
     def _adc_clock(self) -> int:
@@ -743,9 +795,16 @@ class AvrCore:
     def _start_conversion(self, at: int, triggered: bool = False) -> None:
         m, clock = self.mem, self._adc_clock()
         m[ADCSRA] |= 0x40
-        channel = m[ADMUX] & 15
-        reference = 1.1 if m[ADMUX] >> 6 == 3 else self.vcc     # AREF is not a pin of the schematic part
-        volts = self.adc_volts[channel] if channel < 8 else 0.314 if channel == 8 else 1.1 if channel == 14 else 0.0
+        chip, channel = self.chip, m[ADMUX] & self.chip.mux_mask
+        reference = chip.references.get(m[ADMUX] >> 6, self.vcc)        # AREF is not a pin of the schematic part
+        if m[ADCSRB] & 8 and len(chip.adc) > 8:
+            channel += 32
+        if channel & ~32 < 8:
+            volts = self.adc_volts[channel & 7 | channel >> 2 & 8]
+        else:
+            volts = chip.channels.get(channel, 0.0)
+            if channel not in chip.channels and chip.mux_mask == 31:
+                self.notes["ADC"] = "the differential channels of the ADC are not simulated"
         self._adc_result = max(0, min(1023, int(volts * 1024 / reference))) if reference > 0 else 0
         begin = at if triggered else self._adc_origin + -(-(at - self._adc_origin) // clock) * clock
         length = 25 if self._adc_first else 13
@@ -785,7 +844,7 @@ class AvrCore:
     # ------------------------------------------------------ other peripherals
     def _write_eecr(self, address: int, value: int) -> None:
         m = self.mem
-        at = (m[EEARH] & 3) << 8 | m[EEARL]
+        at = (m[EEARH] << 8 | m[EEARL]) % len(self.eeprom)
         old = m[EECR]
         m[EECR] = old & 2 | value & 0x38 | (old & 4)
         if value & 1 and not old & 2:
@@ -856,7 +915,7 @@ class AvrCore:
                 m[SPSR] |= 0x40
                 return
             half = (2, 8, 32, 64)[m[SPCR] & 3] // (2 if m[SPSR] & 1 else 1)
-            self._spi_in, _ = shift_spi(self._emit_spi, self._sample, ("PB5", "PB3", "PB4"), value, self.now, half,
+            self._spi_in, _ = shift_spi(self._emit_spi, self._sample, self.chip.spi, value, self.now, half,
                                         polarity=m[SPCR] >> 3 & 1, phase=m[SPCR] >> 2 & 1, lsb_first=bool(m[SPCR] & 0x20), direct=self._spi_direct)
             m[SPSR] &= 0x3F
             self._spi_done = self.now + 16 * half
@@ -865,22 +924,23 @@ class AvrCore:
             m[address] = value
             self._changed()
             if address == SPCR:
-                self._spi_out = {SCK: value >> 3 & 1, MOSI: 1} if value & 0x50 == 0x50 else {}
-                for pin in (SCK, MOSI, MISO):
+                self._spi_out = {self._sck: value >> 3 & 1, self._mosi: 1} if value & 0x50 == 0x50 else {}
+                for pin in (self._sck, self._mosi, self._miso):
                     self.drive_changed(pin, self.now)
 
     def _emit_spi(self, name: str, level: int, cycle: int) -> None:
-        pin = SCK if name == "PB5" else MOSI
+        pin = self._sck if name == self.chip.spi[0] else self._mosi
         if self._spi_out.get(pin) != level:
             self._spi_out[pin] = level
-            if self.mem[DDRB] >> _PLACE[pin][1] & 1:
+            base, bit = self._place[pin]
+            if self.mem[base + 1] >> bit & 1:
                 code = DRIVE_HIGH if level else DRIVE_LOW
                 self._future.append((cycle, pin, code))
                 if self.link is not None:
                     self.link.drive(name, code, cycle)
 
     def _emit_twi(self, name: str, level: int, cycle: int) -> None:
-        pin = SCL if name == "PC5" else SDA
+        pin = self._scl if name == self.chip.twi[0] else self._sda
         if self._twi_out.get(pin) != level:
             self._twi_out[pin] = level
             code = self._drive(pin)
@@ -890,15 +950,15 @@ class AvrCore:
 
     def _bus(self):
         """Whole bytes instead of edges while nobody looks at the bus."""
-        return self.link.i2c("PC5", "PC4") if self.link is not None else None
+        return self.link.i2c(*self.chip.twi) if self.link is not None else None
 
     def _spi_direct(self, value, bits, polarity, phase, cycle):
-        return self.link.spi(("PB5", "PB3", "PB4"), value, bits, polarity, phase, cycle) if self.link is not None else None
+        return self.link.spi(self.chip.spi, value, bits, polarity, phase, cycle) if self.link is not None else None
 
     def _sample(self, name: str) -> bool:
         """Level of an input pin, with the answer of a device to the edge just sent."""
         level = self.link.level(name) if self.link is not None else None
-        base, bit = _PORT_BASE[name[1]], int(name[2])
+        base, bit = self.chip.ports[name[1]][0], int(name[2])
         return bool(self.external[base] >> bit & 1) if level is None else level
 
     def _write_twsr(self, address: int, value: int) -> None:
@@ -914,12 +974,12 @@ class AvrCore:
             twi.active, self._twi_done, m[TWSR] = False, NEVER, m[TWSR] & 3 | 0xF8
             if self._twi_out:
                 self._twi_out = {}
-                for pin in (SCL, SDA):
+                for pin in (self._scl, self._sda):
                     self.drive_changed(pin, self.now)
             return
         if not old & 4:
-            self._twi_out = {SCL: 1, SDA: 1}
-            for pin in (SCL, SDA):
+            self._twi_out = {self._scl: 1, self._sda: 1}
+            for pin in (self._scl, self._sda):
                 self.drive_changed(pin, self.now)
         if not value & 0x80 or self._twi_done != NEVER:
             return
@@ -982,26 +1042,29 @@ class AvrCore:
             self._adc_flag = flag
         if self._adc_done <= now:
             self._finish_conversion()
-        if self._tx_done <= now:
-            at, self._tx_done = self._tx_done, NEVER
-            m[UCSR0A] |= 0x20
-            self.effects += 1
-            if self._tx_next is not None:
-                value, self._tx_next = self._tx_next, None
-                self._start_frame(value, at)
-            else:
-                m[UCSR0A] |= 0x40
-        if self._rx_at <= now:
-            m[UDR0], self._rx_from, self._rx_at = self.uart_rx.popleft(), self._rx_at, NEVER
-            m[UCSR0A] |= 0x80
-            self.effects += 1
+        for n, base in enumerate(self._usarts):
+            if self._tx_done[n] <= now:
+                at, self._tx_done[n] = self._tx_done[n], NEVER
+                m[base] |= 0x20
+                self.effects += 1
+                if self._tx_next[n] is not None:
+                    value, self._tx_next[n] = self._tx_next[n], None
+                    self._start_frame(n, value, at)
+                else:
+                    m[base] |= 0x40
+            if self._rx_at[n] <= now:
+                value, self._rx_from[n], self._rx_at[n] = self.arriving[n].popleft(), self._rx_at[n], NEVER
+                m[base + UDR] = value & 0xFF
+                m[base] = m[base] & ~4 | 0x80 | (value >> 9 & 1) << 2
+                m[base + UCSRB] = m[base + UCSRB] & ~2 | (value >> 8 & 1) << 1
+                self.effects += 1
         if self._ee_done <= now:
             self._ee_done = NEVER
             m[EECR] &= ~6
             self.effects += 1
         if self._spi_done <= now:
             self._spi_done = NEVER
-            m[SPDR], self._spi_in = self._spi_in if self.link is not None else 0xFF if m[PINB] & 0x10 else 0, 0xFF
+            m[SPDR], self._spi_in = self._spi_in if self.link is not None else 0xFF if m[self._place[self._miso][0]] >> self._place[self._miso][1] & 1 else 0, 0xFF
             m[SPSR] |= 0x80
             self.effects += 1
         if self._twi_done <= now:
@@ -1013,8 +1076,8 @@ class AvrCore:
             self._spm_done = NEVER
             m[SPMCSR] &= ~0x1F
             self.effects += 1
-        due = min(self._adc_done, self._tx_done, self._rx_at, self._ee_done, self._spi_done, self._twi_done, self._spm_done,
-                  self.timers[0].due, self.timers[1].due, self.timers[2].due)
+        due = min(self._adc_done, self._ee_done, self._spi_done, self._twi_done, self._spm_done, *self._tx_done, *self._rx_at,
+                  *[timer.due for timer in self.timers])
         control = m[WDTCSR]
         if control & 0x48:
             end = self.wdt_from + self._wdt_period()
@@ -1038,72 +1101,58 @@ class AvrCore:
     def _pending(self) -> int:
         """Number of the interrupt with the highest priority that is enabled and requested."""
         m = self.mem
-        if m[EIMSK] & 3:
-            for n in (0, 1):
-                if m[EIMSK] >> n & 1 and (m[EIFR] >> n & 1 or not m[EICRA] >> 2 * n & 3 and not m[PIND] >> (2 + n) & 1):
-                    return 1 + n
-        flags = m[PCIFR] & m[PCICR]
-        if flags:
-            return 3 if flags & 1 else 4 if flags & 2 else 5
-        if m[WDTCSR] & 0xC0 == 0xC0:
-            return 6
-        flags = m[TIFR2] & m[0x70]
-        if flags:
-            return 7 if flags & 2 else 8 if flags & 4 else 9
-        flags = m[TIFR1] & m[0x6F]
-        if flags:
-            return 10 if flags & 0x20 else 11 if flags & 2 else 12 if flags & 4 else 13
-        flags = m[TIFR0] & m[0x6E]
-        if flags:
-            return 14 if flags & 2 else 15 if flags & 4 else 16
-        if m[SPSR] & m[SPCR] & 0x80:
-            return 17
-        flags = m[UCSR0A] & m[UCSR0B] & 0xE0
-        if flags:
-            return 18 if flags & 0x80 else 19 if flags & 0x20 else 20
-        if m[ADCSRA] & 0x18 == 0x18:
-            return 21
-        if m[EECR] & 0x0A == 0x08:
-            return 22
-        if m[ACSR] & 0x18 == 0x18:
-            return 23
-        if m[TWCR] & 0x81 == 0x81:
-            return 24
-        if m[SPMCSR] & 0x81 == 0x80:
-            return 25
+        if m[EIMSK]:
+            for n, pin in enumerate(self.chip.external):
+                if m[EIMSK] >> n & 1:
+                    if m[EIFR] >> n & 1:
+                        return 1 + n
+                    if not m[EICRA + n // 4] >> 2 * (n % 4) & 3 and not m[self.chip.ports[pin[1]][0]] >> int(pin[2]) & 1:
+                        return 1 + n
+        for number, flags, enable, mask, wanted, bits in self._requests:
+            if enable:
+                active = m[flags] & m[enable] & mask
+                if active:
+                    for bit, number in bits:
+                        if active & bit:
+                            return number
+            elif m[flags] & mask == wanted:
+                return number
         return 0
+
+    def _acknowledge(self, number: int) -> None:
+        """Clear the flag of an interrupt that begins, where the hardware does so."""
+        m = self.mem
+        if number <= len(self.chip.external):
+            m[EIFR] &= ~(1 << number - 1)
+            return
+        for first, flags, enable, _, _, bits in self._requests:
+            for bit, vector in bits:
+                if vector == number:
+                    if TIFR0 <= flags < PCIFR:
+                        m[flags] &= ~bit
+                        self.timers[flags - TIFR0].schedule()
+                    elif flags == SPSR:
+                        m[SPSR] &= 0x3F
+                    elif flags == PCIFR or bit == 0x40:     # of a USART only "transmission complete"
+                        m[flags] &= ~bit
+                    return
+            if first == number:
+                if flags == WDTCSR:
+                    m[WDTCSR] &= 0x3F if m[WDTCSR] & 8 else 0x7F    # with a reset enabled too, the next timeout resets
+                elif flags in (ADCSRA, ACSR):
+                    m[flags] &= ~0x10
+                return
 
     def _enter_interrupt(self) -> None:
         m, number = self.mem, self.irq
         if self.sleeping:
             self._wake()
-        if number <= 2:
-            m[EIFR] &= ~number
-        elif number <= 5:
-            m[PCIFR] &= ~(1 << number - 3)
-        elif number == 6:
-            m[WDTCSR] &= 0x3F if m[WDTCSR] & 8 else 0x7F        # with a reset enabled too, the next timeout resets
-        elif number <= 9:
-            m[TIFR2] &= ~{7: 2, 8: 4, 9: 1}[number]
-            self.timers[2].schedule()
-        elif number <= 13:
-            m[TIFR1] &= ~{10: 0x20, 11: 2, 12: 4, 13: 1}[number]
-            self.timers[1].schedule()
-        elif number <= 16:
-            m[TIFR0] &= ~{14: 2, 15: 4, 16: 1}[number]
-            self.timers[0].schedule()
-        elif number == 17:
-            m[SPSR] &= 0x3F
-        elif number == 20:
-            m[UCSR0A] &= ~0x40
-        elif number == 21:
-            m[ADCSRA] &= ~0x10
-        elif number == 23:
-            m[ACSR] &= ~0x10
+        self._acknowledge(number)
         self._push_word(self.pc)
         self.iflag = 0
-        self.pc = 2 * number + (0x3800 if m[MCUCR] & 2 else 0)
-        self.cycles += 4
+        self.interrupt_depth += 1
+        self.pc = self.chip.vector_words * number + (self.chip.boot if m[MCUCR] & 2 else 0)
+        self.cycles += 5 if self.chip.big else 4
         self.interrupt_count += 1
         self.effects += 1
         self.state[DIRTY] = 1
@@ -1139,8 +1188,8 @@ class AvrCore:
         It returns earlier when an input is read after an output changed (`lockstep`), and at a
         breakpoint, which is then in `stopped_at`.
         """
-        self.stopped_at = None
-        state, first = self.state, True
+        self.stopped_at, self.stopped = None, False
+        state, first = self.state, self.skip is None
         while True:
             if self.reset_pin_low:
                 self.cycles = max(self.cycles, target)
@@ -1158,21 +1207,38 @@ class AvrCore:
             if self.sleeping:
                 self.cycles = max(self.cycles, limit)
                 continue
-            if self.breakpoints and not first and self.pc * 2 in self.breakpoints:
+            passing = self.skip is not None and self.pc * 2 == self.skip
+            if self.skip is not None:
+                first = passing
+            if self.watch is not None:
+                if not passing and self.watch(self.pc * 2):
+                    self.stopped_at = self.pc * 2
+                    break
+            elif self.breakpoints and not first and self.pc * 2 in self.breakpoints:
                 self.stopped_at = self.pc * 2
                 break
+            before = self.cycles
             try:
                 if self.defer:
                     self.defer = False
                     self._interpret()
                     state[DIRTY] = 1
+                elif self.watch is not None:
+                    self._interpret()
                 else:
                     self._execute(limit, first)
             except _SyncNeeded:
                 break
+            finally:
+                if passing and self.cycles != before:
+                    self.skip = -1                          # the instruction has run
             first = False
             if self.stopped_at is not None:
                 break
+        if self.stopped_at is not None:
+            self.stopped = True
+            if self.skip is not None:
+                self.skip = self.stopped_at
         self.now = self.cycles
         for timer in self.timers:
             if timer.switching:
@@ -1282,9 +1348,9 @@ class AvrCore:
     def _decode(self, pc: int):
         flash = self.flash
         op = flash[2 * pc] | flash[2 * pc + 1] << 8
-        after = 2 * pc + 2 & 0x7FFF
-        name, a, b, c, words = decode(op, flash[after] | flash[after + 1] << 8, pc)
-        if name == "ILLEGAL":
+        after = 2 * pc + 2 & 2 * self.word_mask + 1
+        name, a, b, c, words = decode(op, flash[after] | flash[after + 1] << 8, pc, self.chip.words)
+        if name == "ILLEGAL" or name[:4] == "ELPM" and self.chip.flash <= 0x10000 or name in ("EIJMP", "EICALL") and not self.chip.big:
             entry = (self.op_ILLEGAL, (op, pc), -1)
         elif name in ("LD", "ST"):
             entry = (self._handlers[name], (a, *b, c), pc + 1)
@@ -1299,11 +1365,11 @@ class AvrCore:
 
     def _next(self, cycles: int = 1, words: int = 1) -> None:
         self.cycles += cycles
-        self.pc = self.pc + words & 0x3FFF
+        self.pc = self.pc + words & self.word_mask
 
     def _skip(self, condition) -> None:
         if condition:
-            at = 2 * (self.pc + 1 & 0x3FFF)
+            at = 2 * (self.pc + 1 & self.word_mask)
             words = 2 if is_two_words(self.flash[at] | self.flash[at + 1] << 8) else 1
             self._next(1 + words, 1 + words)
         else:
@@ -1311,12 +1377,12 @@ class AvrCore:
 
     def read_data(self, address: int, cycles: int = 1) -> int:
         """Data space read by an instruction of `cycles` cycles that begins now."""
-        if address >= 0x100:
-            if address > RAM_END:
+        if address >= self.ram_start:
+            if address > self.ram_end:
                 self.notes["SRAM"] = f"the program reads the data address 0x{address:04X} beyond the SRAM"
                 return 0
             return self.mem[address]
-        if address in VOLATILE or address in PIN_REGISTERS:
+        if address in self.volatile or address in self.pin_registers:
             self.now = self.cycles + cycles - 1
             return self.io_read(address)
         if SPL <= address <= SREG:
@@ -1324,8 +1390,8 @@ class AvrCore:
         return self.mem[address]
 
     def write_data(self, address: int, value: int, cycles: int = 1) -> None:
-        if address >= 0x100:
-            if address > RAM_END:
+        if address >= self.ram_start:
+            if address > self.ram_end:
                 self.notes["SRAM"] = f"the program writes the data address 0x{address:04X} beyond the SRAM"
                 return
             self.mem[address] = value
@@ -1337,19 +1403,22 @@ class AvrCore:
 
     def _push(self, value: int) -> None:
         sp = self.flags[SP]
-        if 0x100 <= sp <= RAM_END:
+        if self.ram_start <= sp <= self.ram_end:
             self.mem[sp] = value
-        elif sp < 0x100:
+        elif sp < self.ram_start:
             raise AVRError(f"stack overflow: the stack pointer is 0x{sp:04X} (PC 0x{2 * self.pc:04X})")
         self.flags[SP] = sp - 1 & 0xFFFF
 
     def _pop(self) -> int:
         sp = self.flags[SP] = self.flags[SP] + 1 & 0xFFFF
-        return self.mem[sp] if sp <= RAM_END else 0
+        return self.mem[sp] if sp <= self.ram_end else 0
 
     def _push_word(self, value: int) -> None:
+        """A return address."""
         self._push(value & 0xFF)
-        self._push(value >> 8)
+        self._push(value >> 8 & 0xFF)
+        if self.chip.big:
+            self._push(value >> 16)
 
     def _result(self, r: int, carry: int, half: int, overflow: int) -> None:
         n = r >> 7
@@ -1491,12 +1560,12 @@ class AvrCore:
 
     def op_SBI(self, address, bit):
         # Only this bit is written: other flags and toggles are not touched.
-        single = address in _FLAG_REGISTERS or address in PIN_REGISTERS
+        single = address in self.flag_registers or address in self.pin_registers
         self.write_data(address, 1 << bit if single else self.read_data(address, 2) | 1 << bit, 2)
         self._next(2)
 
     def op_CBI(self, address, bit):
-        if address not in _FLAG_REGISTERS and address not in PIN_REGISTERS:
+        if address not in self.flag_registers and address not in self.pin_registers:
             self.write_data(address, self.read_data(address, 2) & ~(1 << bit), 2)
         self._next(2)
 
@@ -1532,7 +1601,7 @@ class AvrCore:
     def op_LPM(self, d, step):
         m = self.mem
         z = m[30] | m[31] << 8
-        value = self.flash[z & 0x7FFF]
+        value = self.flash[z & len(self.flash) - 1]
         if step:
             m[30], m[31] = z + 1 & 0xFF, z + 1 >> 8 & 0xFF
         m[d] = value
@@ -1540,21 +1609,35 @@ class AvrCore:
 
     def op_LPM0(self, a, b): self.op_LPM(0, 0)
 
+    def op_ELPM(self, d, step):
+        m = self.mem
+        z = m[RAMPZ] << 16 | m[31] << 8 | m[30]
+        value = self.flash[z & len(self.flash) - 1]
+        if step:
+            z += 1
+            m[30], m[31] = z & 0xFF, z >> 8 & 0xFF
+            self.write_data(RAMPZ, z >> 16, 3)
+        m[d] = value
+        self._next(3)
+
+    def op_ELPM0(self, a, b): self.op_ELPM(0, 0)
+
     def op_SPM(self, a, b):
         m, control = self.mem, self.mem[SPMCSR]
-        z = m[30] | m[31] << 8
+        size = self.chip.page
+        z = m[RAMPZ] << 16 | m[31] << 8 | m[30]
         self.now = self.cycles + 1
-        if self.pc >= 0x3800 and control & 1 and self.now <= self._spm_open:        # boot section only
-            page, command = z & 0x7F80, control & 0x1F
+        if self.pc >= self.chip.boot and control & 1 and self.now <= self._spm_open:        # boot section only
+            page, command = z & len(self.flash) - size, control & 0x1F
             if command == 1:
-                self._spm_buffer[z & 0x7E:(z & 0x7E) + 2] = m[0:2]
+                self._spm_buffer[z & size - 2:(z & size - 2) + 2] = m[0:2]
                 m[SPMCSR] &= ~0x1F
             elif command in (3, 5):
                 if command == 3:
-                    self.flash[page:page + 128] = b"\xFF" * 128
+                    self.flash[page:page + size] = b"\xFF" * size
                 else:
-                    self.flash[page:page + 128] = bytes(x & y for x, y in zip(self.flash[page:page + 128], self._spm_buffer))
-                    self._spm_buffer[:] = b"\xFF" * 128
+                    self.flash[page:page + size] = bytes(x & y for x, y in zip(self.flash[page:page + size], self._spm_buffer))
+                    self._spm_buffer[:] = b"\xFF" * size
                 self._spm_done = self.now + round(4e-3 * self.clock_hz)
                 self._program_changed()
             else:
@@ -1571,12 +1654,12 @@ class AvrCore:
         self._next(2)
 
     def _jump(self, target, cycles):
-        self.pc = target & 0x3FFF
+        self.pc = target & self.word_mask
         self.cycles += cycles
 
     def _call(self, target, cycles, words=1):
-        self._push_word(self.pc + words & 0x3FFF)
-        self._jump(target, cycles)
+        self._push_word(self.pc + words & self.word_mask)
+        self._jump(target, cycles + self.chip.big)
 
     def op_RJMP(self, target, _): self._jump(target, 2)
     def op_JMP(self, target, _): self._jump(target, 3)
@@ -1584,12 +1667,17 @@ class AvrCore:
     def op_RCALL(self, target, _): self._call(target, 3)
     def op_CALL(self, target, _): self._call(target, 4, 2)
     def op_ICALL(self, a, b): self._call(self.mem[30] | self.mem[31] << 8, 3)
+    def op_EIJMP(self, a, b): self._jump(self.mem[EIND] << 16 | self.mem[31] << 8 | self.mem[30], 2)
+    def op_EICALL(self, a, b): self._call(self.mem[EIND] << 16 | self.mem[31] << 8 | self.mem[30], 3)
 
     def op_RET(self, a, b):
-        high = self._pop()
-        self._jump(high << 8 | self._pop(), 4)
+        target = 0
+        for _ in range(3 if self.chip.big else 2):
+            target = target << 8 | self._pop()
+        self._jump(target, 5 if self.chip.big else 4)
 
     def op_RETI(self, a, b):
+        self.interrupt_depth -= 1
         self.op_RET(0, 0)
         self.set_interrupt_flag(1)
 
@@ -1634,11 +1722,11 @@ class AvrCore:
         m = self.mem
         out = {"PC": 2 * self.pc, "SP": self.flags[SP], "SREG": self.sreg}
         out.update({f"R{i}": m[i] for i in range(32)})
-        for port, base in _PORT_BASE.items():
+        for port, (base, _) in self.chip.ports.items():
             out.update({f"PIN{port}": m[base], f"DDR{port}": m[base + 1], f"PORT{port}": m[base + 2]})
         self.now = self.cycles
-        for timer, name in zip(self.timers, ("TCNT0", "TCNT1", "TCNT2")):
+        for timer in self.timers:
             timer.run(self.cycles)
-            out[name] = timer.counter
+            out[f"TCNT{timer.number}"] = timer.counter
         out["CYCLES"] = self.cycles
         return out

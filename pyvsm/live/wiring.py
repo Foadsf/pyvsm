@@ -86,6 +86,10 @@ class Board:
         self._busy = False
         self.nodes: dict[str, str] = {}
         self.driven_by_wave = False                         # a device listens to something that is no unit and has a waveform
+        self.impure: list[Net] = []                         # those with a level that `observe` must look up every time
+        self.rails: list[str] = []                          # nodes of the supplies, and their voltages at the last look
+        self._seen: list[float] = []
+        self._same = 0
         self.can_free: dict[str, float] = {}                # CAN bus (its node): end of the present frame
 
     # ------------------------------------------------------------------- wiring
@@ -173,7 +177,11 @@ class Board:
             net.groups = []
             net.heard = {(unit.ref, pin): heard[unit.ref, pin] for unit, pin, listens in net.pins
                          if listens and unit.ref in old and (unit.ref, pin) in heard}
-        self.listening = any(not net.pure for net in self.nets)
+        self.impure = [net for net in self.nets if not net.pure]
+        self.listening = bool(self.impure)
+        self.rails = list(dict.fromkeys([node for net in self.nets for _, node in net.pulls]
+                                        + [nodes[f"{unit.ref}.{name}"] for unit in units.values() for name in unit.supply]))
+        self._seen = []
         for unit in units.values():
             unit.board = self
             if not unit.is_device:
@@ -190,7 +198,15 @@ class Board:
     # ------------------------------------------------------------------- levels
     def observe(self, volts: dict[str, float], currents: dict[str, float], time: float) -> None:
         """Take over the supplies, the analog inputs and the levels that others put on the nets."""
-        for net in self.nets:
+        # While the supplies stand still, a net of pins and resistors already has the level that its pins give it.
+        # Now and then it is worked out anew all the same, because `change` adds up rounding errors.
+        rails = [volts.get(node, 0.0) for node in self.rails]
+        self._same += 1
+        moved = self._same >= 100 or len(rails) != len(self._seen) or any(abs(a - b) > 1e-7 for a, b in zip(rails, self._seen))
+        if moved:
+            self._seen, self._same = rails, 0
+        nets = self.nets if moved else self.impure
+        for net in nets:
             net.pull_g = sum(g for g, _ in net.pulls)
             net.pull_i = sum(g * volts.get(node, 0.0) for g, node in net.pulls)
             if not net.pure and (net.idle is None or net.released()):
@@ -199,16 +215,19 @@ class Board:
         for unit in self.units.values():
             high, low = (volts.get(self.nodes[f"{unit.ref}.{name}"], 0.0) for name in unit.supply)
             if unit.is_device:
+                before = unit.powered
                 unit.supplied(high, low, time)
+                if unit.powered != before:
+                    nets = self.nets
                 if unit.powered:
                     unit.sense({pin: volts.get(self.nodes[f"{unit.ref}.{pin}"], 0.0) - low for pin in unit.analog_pins}, currents, time)
             else:
                 unit.vdd, unit.vss, unit.powered = high, low, True
-        for net in self.nets:
+        for net in nets:
             for _, level, members in net.groups:
                 net.heard.update(((unit.ref, pin), level) for unit, pin in members)
             net.prepare()
-        self._queue[:] = self.nets
+        self._queue[:] = nets if nets is self.nets else list(dict.fromkeys((*nets, *self._queue)))
         self._settle(time)
 
     def drive(self, unit, pin: str, state, time: float) -> None:
@@ -252,10 +271,20 @@ class Board:
         self._partners = {}
         out: set[str] = set()
         for net in self.nets:
-            net.unseen = net.pure and net.quiet and not net.nodes & nodes
+            net.unseen = net.pure and net.quiet and not net.nodes & nodes and not self._joins_controllers(net)
             if net.unseen:
                 out |= net.nodes
         return out
+
+    def _joins_controllers(self, net) -> bool:
+        """The receiver of one controller may listen to another one, which takes the waveform."""
+        refs = {unit.ref for unit, _, _ in net.pins if not unit.is_device}
+        return len(refs) > 1 and any(pin in unit.receivers for unit, pin, _ in net.pins if not unit.is_device)
+
+    def fed(self, ref: str, pin: str) -> bool:
+        """Whether a peripheral part sends to this receiver: it hands over whole bytes (`serial`)."""
+        net = self.net_of.get((ref, pin))
+        return net is not None and any(getattr(unit, "talks", "") == other for unit, other, _ in net.pins)
 
     def partners(self, unit, kind: type, *pins: str) -> list | None:
         """The devices of one kind behind these pins of a controller, if whole bytes can replace the edges.
@@ -313,6 +342,7 @@ class Board:
 
     def restore(self, state) -> None:
         plans, self.order, self.can_free, nets = state
+        self._seen = []
         self.plans = list(plans)
         for net, states, heard, net.idle, net.volts in nets:
             net.states, net.heard, net.groups = dict(states), dict(heard), []

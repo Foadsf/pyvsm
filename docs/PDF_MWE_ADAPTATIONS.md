@@ -1,6 +1,6 @@
 # Six editable PDF exercises
 
-The builders in `pyvsm/model/pdf_mwes.py` adapt six distinct exercises; **Demos** lists them under "PDF: ...". Physical PDF page numbers count from 1. The source mapping, with page citations, is in the companion [pyvsm-workbench](https://github.com/Foadsf/pyvsm-workbench) repository (developed locally as OpenVSM) at `docs/mwe-sources/SOURCE-MAPPING.md`. The PDFs themselves are third-party documents and are not included. These are educational circuit adaptations, not claims of Proteus device-model equivalence. Saved copies are in `pyvsm/examples/pdf_mwes/`.
+The builders in `pyvsm/model/pdf_mwes.py` adapt six distinct exercises; **Samples** lists them under "PDF: ...". Physical PDF page numbers count from 1. The source mapping, with page citations, is in the companion [pyvsm-workbench](https://github.com/Foadsf/pyvsm-workbench) repository (developed locally as OpenVSM) at `docs/mwe-sources/SOURCE-MAPPING.md`. The PDFs themselves are third-party documents and are not included. These are educational circuit adaptations, not claims of Proteus device-model equivalence. Saved copies are in `pyvsm/examples/pdf_mwes/`.
 
 ## 1. exp-6.pdf p9, Example 1: function generator and oscilloscope
 

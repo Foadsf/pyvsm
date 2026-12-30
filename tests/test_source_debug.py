@@ -13,16 +13,16 @@ from pyvsm.debug import DwarfError, Program
 from pyvsm.debug.sources import find_source
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.live import LiveClient, LiveSession
-from pyvsm.live.debugger import CoreDebugger, DebugError, NetCondition
-from pyvsm.model.demos import msp430_source_debugging, stm32_source_debugging
-from pyvsm.silicon import CortexMCore, MSP430Core
+from pyvsm.live.debugger import AvrView, CoreDebugger, DebugError, NetCondition
+from pyvsm.model.demos import avr_source_debugging, msp430_source_debugging, stm32_source_debugging
+from pyvsm.silicon import AvrCore, CortexMCore, MSP430Core
 
 needs_ngspice = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
 ROOT = Path(__file__).resolve().parents[1]
 SELFTEST = ROOT / "tests" / "fixtures" / "arm" / "selftest.elf"
 EXAMPLES = ROOT / "pyvsm" / "examples" / "source_debug"
-STM32, MSP430 = EXAMPLES / "stm32_oscillator.elf", EXAMPLES / "msp430_oscillator.elf"
-BOTH = pytest.mark.parametrize("path", [STM32, MSP430], ids=["stm32", "msp430"])
+STM32, MSP430, AVR = (EXAMPLES / f"{name}_oscillator.elf" for name in ("stm32", "msp430", "avr"))
+EACH = pytest.mark.parametrize("path", [STM32, MSP430, AVR], ids=["stm32", "msp430", "avr"])
 
 
 def line_of(path: Path, text: str) -> int:
@@ -39,14 +39,16 @@ def test_lines_agree_with_llvm():
     for path, expected in ((SELFTEST, {0x080001E4: ("SysTick_Handler", 38), 0x0800029E: ("Reset_Handler", 79), 0x08000434: ("report", 19),
                                        0x0800040C: ("put", 16), 0x08001C52: ("fib", 27), 0x08001D50: ("sort", 36)}),
                            (STM32, {0x08000040: ("SysTick_Handler", 23), 0x080001DE: ("control", 47), 0x08000120: ("drive", 36)}),
-                           (MSP430, {0xC012: ("timer_tick", 28), 0xC02A: ("main", 60), 0xC000: ("reset", 75)})):
+                           (MSP430, {0xC012: ("timer_tick", 28), 0xC02A: ("main", 60), 0xC000: ("reset", 75)}),
+                           (AVR, {0xA6: ("__vector_14", 18), 0xE2: ("read_adc", 22), 0x158: ("drive", 31), 0x1A0: ("remember", 36),
+                                  0x25C: ("control", 47), 0x2D8: ("main", 61)})):      # avr-addr2line
         program = Program(path)
         assert {pc: (program.location(pc).function, program.location(pc).line) for pc in expected} == expected
-        assert program.files == [path.stem + ".c"] and program.main_file() == path.stem + ".c"
+        assert [name for name in program.files if "libgcc" not in name] == [path.stem + ".c"] and program.main_file() == path.stem + ".c"
     assert Program(SELFTEST).location(0x20000000) is None
 
 
-@BOTH
+@EACH
 def test_a_breakpoint_goes_to_the_next_line_with_code_and_behind_the_prologue(path):
     program, file = Program(path), path.stem + ".c"
     header = line_of(path, "static void control(")
@@ -82,9 +84,9 @@ def test_firmware_without_debug_information_says_what_to_do(tmp_path):
 def test_damaged_debug_information_never_raises_anything_else(tmp_path):
     """Random damage to the debug sections. The simulation reads this file in its own process and must survive it."""
     rnd, survived = random.Random(5), 0
-    for path, stop in ((SELFTEST, 0x08001C52), (STM32, 0x080001DE), (MSP430, 0xC02A)):
+    for path, stop in ((SELFTEST, 0x08001C52), (STM32, 0x080001DE), (MSP430, 0xC02A), (AVR, 0x158)):
         original = path.read_bytes()
-        begin = original.index(b"clang version")                        # behind the code
+        begin = original.index(b"clang version") if path != AVR else 0x4A0        # behind the code
         memory = lambda address, size: bytes(size)
         for _ in range(40):
             data = bytearray(original)
@@ -96,7 +98,7 @@ def test_damaged_debug_information_never_raises_anything_else(tmp_path):
             except DwarfError:
                 continue
             survived += 1
-            registers = [stop if n == program.target.pc else 0x20000400 for n in range(16)]
+            registers = [stop if n == program.target.pc else 0x20000400 for n in range(37)]
             program.main_file(), program.stack(registers, memory), program.variables(registers, memory)
             for file in program.files:
                 for line in program.code_lines(file):
@@ -104,7 +106,7 @@ def test_damaged_debug_information_never_raises_anything_else(tmp_path):
     assert survived > 40
 
 
-@pytest.mark.parametrize("path", [SELFTEST, STM32, MSP430], ids=["selftest", "stm32", "msp430"])
+@pytest.mark.parametrize("path", [SELFTEST, STM32, MSP430, AVR], ids=["selftest", "stm32", "msp430", "avr"])
 def test_shipped_firmware_contains_no_paths_of_the_build_computer(path):
     text = path.read_bytes()
     found = re.findall(rb"[A-Za-z]:[\\/][ -~]{2,}|/(?:home|mnt|Users|usr|tmp)/[ -~]+", text)
@@ -128,14 +130,15 @@ def test_sources_are_found_next_to_the_firmware_but_never_on_the_network(tmp_pat
 
 # ------------------------------------------------------------------- steps, without a circuit
 def debugger(path: Path) -> CoreDebugger:
-    core = CortexMCore(strict_clock_gate=False) if path != MSP430 else MSP430Core()
+    core = {MSP430: MSP430Core, AVR: AvrCore}.get(path, lambda: CortexMCore(strict_clock_gate=False))()
     core.load_file(path)
-    return CoreDebugger(core, Program(path))
+    return CoreDebugger(AvrView(core) if path == AVR else core, Program(path))
 
 
 def go(debug: CoreDebugger, cycles: int = 3_000_000) -> dict:
-    debug.cpu.run_until(debug.cpu.cycles + cycles)
-    assert debug.cpu.stopped, "no breakpoint reached"
+    cpu = getattr(debug.cpu, "cpu", debug.cpu)                     # behind the view of an AVR
+    cpu.run_until(cpu.cycles + cycles)
+    assert cpu.stopped, "no breakpoint reached"
     debug.take_stop()
     return debug.state()
 
@@ -149,7 +152,7 @@ def values(state: dict) -> dict[str, str]:
     return {name: text for _scope, name, _type, text in state["variables"]}
 
 
-@BOTH
+@EACH
 def test_step_over_into_and_out(path):
     debug, file = debugger(path), path.stem + ".c"
     main = line_of(path, "int main(void)")
@@ -160,7 +163,7 @@ def test_step_over_into_and_out(path):
     while state["function"] == "main" and "drive(CHARGING);" not in source_line(path, state["line"]):
         state = step(debug, "over")
         seen.append(state["line"])
-    assert set(seen) == set(range(main + 1 + (path == MSP430), state["line"] + 1))    # clang moved a constant of the first line down
+    assert set(seen) == set(range(main + 1 + (path != STM32), state["line"] + 1))    # clang moved a constant of the first line down
     call = state["line"]
     inside = step(debug, "into")
     assert (inside["function"], inside["line"]) == ("drive", line_of(path, "direction = next;"))
@@ -224,6 +227,29 @@ def test_a_step_ignores_interrupts_and_step_out_leaves_a_handler():
     assert debug.cpu.interrupt_depth == 0 and after["function"] == "main" and int(values(after)["ticks"]) == before + 1
 
 
+def test_the_call_stack_of_an_avr_handler_goes_through_its_saved_registers():
+    """GCC leaves the status register out of its frame information, which moves the return address by one byte."""
+    debug = debugger(AVR)
+    debug.set_breakpoints([("avr_oscillator.c", line_of(AVR, "++ticks;"))])
+    state = go(debug)
+    assert [(name, line) for name, _f, line in state["stack"]] == [("__vector_14", line_of(AVR, "++ticks;")), ("main", line_of(AVR, "while (ticks == now)"))]
+    debug.set_breakpoints([])
+    registers = list(debug.cpu.regs)
+    above = debug.program.caller(registers, debug.read)[1]
+    after = step(debug, "out")
+    assert after["function"] == "main" and int(values(after)["ticks"]) == 1
+    now = list(debug.cpu.regs)
+    assert above[28:33] == now[28:33] and above[0:2] == now[0:2]        # frame pointer, stack pointer, r0 and r1 of main()
+
+
+def test_an_avr_has_its_own_memory_for_code():
+    debug = debugger(AVR)
+    flash = debug.cpu.cpu.flash
+    assert debug.read(0x1000000, 4) == bytes(flash[:4]) and debug.read(0x810000, 2) == b"\xFF\xFF"
+    debug.cpu.cpu.mem[0x100:0x102] = b"ab"
+    assert debug.read(0x800100, 2) == debug.read(0x100, 2) == b"ab" and debug.cpu.peek(0x8FF, 2) is None
+
+
 def test_step_over_a_long_call_looks_only_at_its_return(monkeypatch):
     """A step over a delay routine has to be about as fast as a run."""
     debug = debugger(SELFTEST)
@@ -280,20 +306,23 @@ def test_breakpoints_do_not_change_what_the_firmware_does():
     assert core.uart_tx.decode().split() == SELFTEST.with_suffix(".expected").read_text().split()
 
 
-@BOTH
+@EACH
 def test_variables_have_c_types_and_values(path):
     debug, file = debugger(path), path.stem + ".c"
-    debug.cpu.adc_inputs[0] = 2.2                                   # above the upper limit
+    if path == AVR:
+        debug.cpu.cpu.set_analog([2.2], 5.0)
+    else:
+        debug.cpu.adc_inputs[0] = 2.2                               # above the upper limit
     debug.set_breakpoints([(file, line_of(path, "++periods;"))])
     state = go(debug)
-    steps = 2730 * 3300 // 4095 if path == STM32 else 682
+    steps = {STM32: 2730 * 3300 // 4095, MSP430: 682, AVR: 450}[path]
     shown = {name: (scope, kind, text) for scope, name, kind, text in state["variables"]}
     argument = "millivolts" if path == STM32 else "steps"
     assert shown[argument] == ("local", "int", str(steps))
     assert shown["direction"] == ("global", "enum direction", "DISCHARGING")
     assert shown["history"] == ("global", "int16_t[4]", f"{{{steps}, 0, 0, 0}}")
     assert shown["periods"][2] == "0"
-    assert shown["limits"][2] == ("{low_mv = 1000, high_mv = 2000}" if path == STM32 else "{low = 310, high = 620}")
+    assert shown["limits"][2] == {STM32: "{low_mv = 1000, high_mv = 2000}", MSP430: "{low = 310, high = 620}", AVR: "{low = 205, high = 410}"}[path]
     assert values(step(debug, "over"))["periods"] == "1"
 
 
@@ -342,14 +371,15 @@ def oscillator(make=stm32_source_debugging, farad="1u"):
 
 
 @needs_ngspice
-@pytest.mark.parametrize("make", [stm32_source_debugging, msp430_source_debugging])
+@pytest.mark.parametrize("make", [stm32_source_debugging, msp430_source_debugging, avr_source_debugging])
 def test_a_session_pauses_at_the_line_and_at_the_voltage(make):
     with LiveSession(oscillator(make)) as session:
         core = session.cores["U1"]
         path = Path(core.firmware())
-        # R1 and the pin driver (100 ohm) charge C1 from 3.3 V.
-        reaches = lambda volts: 10.1e3 * 1e-6 * -math.log(1 - volts / 3.3)
-        session.set_breakpoints([], [("R1.B", "rising", 3.3, "DRIVE")])
+        # R1 and the pin driver (100 ohm) charge C1 from the supply.
+        supply = 5 if path.name == AVR.name else 3.3            # the installed package has its own copy
+        reaches = lambda volts: 10.1e3 * 1e-6 * -math.log(1 - volts / supply)
+        session.set_breakpoints([], [("R1.B", "rising", supply, "DRIVE")])
         session.advance(1.0)
         begin = session.time                                    # the firmware has started and drives the pin
         assert session.halt["reason"] == "net" and begin < 0.5e-3

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+from .catalog import chip_part
 from .circuit import CircuitGraph
 from .types import ComponentKind as K
 
@@ -99,8 +100,9 @@ def _map_kicad_kind(lib_id: str, ref: str, value: str) -> tuple[K, dict]:
         return K.REGULATOR_7805, {}
     if "RELAY" in lid:
         return K.RELAY_SPDT, {}
-    if "ATMEGA328" in lid:
-        return K.ATMEGA328P, {}
+    chip = chip_part(lid)
+    if chip:
+        return chip
     return K.RESISTOR, {"value": "1k"}
 
 

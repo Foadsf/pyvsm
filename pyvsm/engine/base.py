@@ -178,9 +178,11 @@ def noise_card(out_node: str, source: str, sweep_mode: str, points: int,
 def build_dc_sweep_result(vectors: list[tuple[str, str, list[float]]], log: str = "") -> DCSweepResult:
     if not vectors:
         raise SimulationError("ngspice DC sweep returned no vectors")
-    sweep_name, _stype, sweep_vals = vectors[0]
+    # The swept value is "v-sweep", "i-sweep" or similar; libngspice does not list it first.
+    axis = next((k for k, v in enumerate(vectors) if "-sweep" in v[0].lower()), 0)
+    sweep_name, _stype, sweep_vals = vectors[axis]
     res = DCSweepResult(sweep_name=sweep_name.strip().lower(), sweep_values=list(sweep_vals), raw_log=log)
-    for raw, vtype, samples in vectors[1:]:
+    for raw, vtype, samples in [*vectors[:axis], *vectors[axis + 1:]]:
         norm = normalize_vector(raw, vtype)
         if norm is None:
             continue

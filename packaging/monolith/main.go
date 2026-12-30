@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -116,12 +117,13 @@ func (t *tail) Write(p []byte) (int, error) {
 }
 
 func resolveCacheDir(hash string) (string, error) {
-	if custom := strings.TrimSpace(os.Getenv("PYVSM_CACHE_DIR")); custom != "" {
-		return custom, nil
-	}
 	shortHash := hash
 	if len(shortHash) > 16 {
 		shortHash = shortHash[:16]
+	}
+	// Always a folder of its own: a damaged one is removed, and that must never hit files of the user.
+	if custom := strings.TrimSpace(os.Getenv("PYVSM_CACHE_DIR")); custom != "" {
+		return filepath.Join(custom, shortHash), nil
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
@@ -131,7 +133,8 @@ func resolveCacheDir(hash string) (string, error) {
 	}
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
-		base = os.TempDir()
+		// Not the shared temporary folder: another user could have put a program there for this one to run.
+		return "", errors.New("no home folder is known to unpack into; set PYVSM_CACHE_DIR to a folder of your own")
 	}
 	if runtime.GOOS == "linux" {
 		return filepath.Join(base, "pyvsm", "bundle", shortHash), nil
@@ -203,8 +206,15 @@ func ensureExtracted(expectedHash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	readyFile := filepath.Join(cacheDir, ".ready")
-	if b, err := os.ReadFile(readyFile); err == nil && strings.TrimSpace(string(b)) == expectedHash {
+	ready := func() bool {
+		b, err := os.ReadFile(filepath.Join(cacheDir, ".ready"))
+		if err != nil || strings.TrimSpace(string(b)) != expectedHash {
+			return false
+		}
+		_, err = os.Stat(pythonBinary(cacheDir)) // a cleaning tool may have been here
+		return err == nil
+	}
+	if ready() {
 		return cacheDir, nil
 	}
 
@@ -240,7 +250,7 @@ func ensureExtracted(expectedHash string) (string, error) {
 	}
 
 	if err := os.Rename(tmpDir, cacheDir); err != nil {
-		if b, rErr := os.ReadFile(readyFile); rErr == nil && strings.TrimSpace(string(b)) == expectedHash {
+		if ready() { // another start was faster
 			return cacheDir, nil
 		}
 		_ = os.RemoveAll(cacheDir)
@@ -266,41 +276,107 @@ func extractTarGz(data []byte, dest string, percent *atomic.Int64) error {
 	}
 	destPrefix := absDest + string(os.PathSeparator)
 
-	tr := tar.NewReader(gz)
-	for {
+	// Virus scanners look at every new file, so most of the time is waiting: write several at once.
+	files := make(chan unpackedFile)
+	var writers sync.WaitGroup
+	var failed atomic.Pointer[error]
+	for i := 0; i < writersAtOnce; i++ {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for f := range files {
+				if err := f.write(); err != nil {
+					failed.CompareAndSwap(nil, &err)
+				}
+			}
+		}()
+	}
+	links, err := readTar(tar.NewReader(gz), files, absDest, destPrefix, func() bool {
+		percent.Store(source.percent())
+		return failed.Load() == nil
+	})
+	close(files)
+	writers.Wait()
+	if first := failed.Load(); first != nil {
+		return *first
+	}
+	if err != nil {
+		return err
+	}
+	// Last, so that no file is written through a link.
+	for _, l := range links {
+		_ = os.Remove(l.target)
+		if err := os.Symlink(l.to, l.target); err != nil {
+			return fmt.Errorf("symlink %s -> %s: %w", l.target, l.to, err)
+		}
+	}
+	return nil
+}
+
+const writersAtOnce = 8
+
+type link struct{ target, to string }
+
+type unpackedFile struct {
+	target string
+	mode   os.FileMode
+	data   []byte
+}
+
+func (f unpackedFile) write() error {
+	if err := os.WriteFile(f.target, f.data, f.mode); err != nil {
+		return fmt.Errorf("write %s: %w", f.target, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(f.target, f.mode)
+	}
+	return nil
+}
+
+// readTar makes the folders, hands the files to `files` and returns the links; it ends early when goOn says so.
+func readTar(tr *tar.Reader, files chan<- unpackedFile, absDest, destPrefix string, goOn func() bool) ([]link, error) {
+	var links []link
+	made := map[string]bool{}
+	folder := func(path string) error {
+		if made[path] {
+			return nil
+		}
+		made[path] = true
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", path, err)
+		}
+		return nil
+	}
+	for goOn() {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("tar read: %w", err)
+			return nil, fmt.Errorf("tar read: %w", err)
 		}
-		percent.Store(source.percent())
 		cleanRel := filepath.Clean(filepath.FromSlash(hdr.Name))
 		if cleanRel == "." || cleanRel == "" {
 			continue
 		}
 		target := filepath.Join(absDest, cleanRel)
 		if !strings.HasPrefix(target, destPrefix) {
-			return fmt.Errorf("unsafe tar entry path: %s", hdr.Name)
+			return nil, fmt.Errorf("unsafe tar entry path: %s", hdr.Name)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return fmt.Errorf("mkdir %s: %w", target, err)
+			if err := folder(target); err != nil {
+				return nil, err
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return fmt.Errorf("mkdir parent %s: %w", target, err)
+			if err := folder(filepath.Dir(target)); err != nil {
+				return nil, err
 			}
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
-				return fmt.Errorf("symlink %s -> %s: %w", target, hdr.Linkname, err)
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return fmt.Errorf("mkdir parent %s: %w", target, err)
+			links = append(links, link{target, hdr.Linkname})
+		case tar.TypeReg:
+			if err := folder(filepath.Dir(target)); err != nil {
+				return nil, err
 			}
 			mode := os.FileMode(hdr.Mode) & 0o777
 			if mode == 0 {
@@ -309,23 +385,14 @@ func extractTarGz(data []byte, dest string, percent *atomic.Int64) error {
 			if runtime.GOOS == "windows" {
 				mode |= 0o600
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-			if err != nil {
-				return fmt.Errorf("create %s: %w", target, err)
+			data := make([]byte, hdr.Size)
+			if _, err := io.ReadFull(tr, data); err != nil {
+				return nil, fmt.Errorf("tar read %s: %w", hdr.Name, err)
 			}
-			if _, err := io.Copy(out, tr); err != nil {
-				_ = out.Close()
-				return fmt.Errorf("write %s: %w", target, err)
-			}
-			if err := out.Close(); err != nil {
-				return fmt.Errorf("close %s: %w", target, err)
-			}
-			if runtime.GOOS != "windows" {
-				_ = os.Chmod(target, mode)
-			}
+			files <- unpackedFile{target, mode, data}
 		}
 	}
-	return nil
+	return links, nil
 }
 
 func findBundledNgspice(cacheDir string) (libPath string, libDir string, cmDir string) {

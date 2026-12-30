@@ -247,7 +247,7 @@ class SimulationCoordinator:
             values = [(va - vb) / resistance for va, vb in zip(self._node_series(a), self._node_series(b))]
         else:
             name = sense_name(comp.ref) if comp.kind == K.LED else element_name(comp.kind, comp.ref)
-            values = self.history_i.get(f"i({name.lower()})", [])
+            values = self.history_i.get(f"i({(name + self.extracted.suffix).lower()})", [])   # suffix: a child sheet
             if isinstance(values, np.ndarray):
                 return probe.direction * values
         return [probe.direction * value for value in values]

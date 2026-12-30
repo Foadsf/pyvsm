@@ -41,6 +41,7 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
 | ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
 | STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
+| ATmega328P source debugging sample, 16 MHz (timer interrupt every 0.1 ms, ADC, port) | about 0.3 |
 | MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
@@ -50,20 +51,21 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 
 | Part | Runs as | Notes |
 |---|---|---|
-| AT89C51 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART |
+| AT89C51, AT89C52, AT89S51, AT89S52 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART. The 52 types also have 256 bytes of RAM and timer 2 (reload, capture, up and down, counter, baud rate; not its clock output). One part has all ports and the reset pin, a smaller AT89C51 symbol has P1.0 to P1.5 and P3. External memory works as data only, without bus signals on P0 and P2. The watchdog, second data pointer and SPI programming of the S types are missing |
 | STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega328P | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
 
-### ATmega328P
+### The ATmega chips
 
 Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
 
 - Against libsimavr, instruction by instruction: program counter, registers, stack pointer, flags and clock cycle are equal over 237 349 instructions of eight random programs. `tests/fixtures/avr/simavr_reference.json` holds the results of simavr, so the test needs no simavr.
+- The ATmega1284P and the ATmega2560 in the same way, over 220 402 and 218 589 instructions of three more programs. They cover the larger memories, the 3-byte return addresses, `ELPM`, the added timers, ports and USARTs. The other chips are the same core with the memory sizes and vectors of their datasheets.
 - `python scripts/compare_simavr.py FIRMWARE` does the same with any firmware. The six example programs show no difference in registers, stack pointer or flags over 64 000 to 328 000 instructions each. For this the core imitates four simplifications of simavr (prescaler phase, ADC start and scale, the ADIF flag), and where a program reads a status flag or counter just when it changes, the reading of simavr is taken over; the script counts these. simavr does not report PWM and TXD levels as port changes, so those pins cannot be compared.
 - The decoder against `avr-objdump`, for all 65 536 opcodes.
 - Timers, PWM, USART, ADC, interrupts, EEPROM, sleep and watchdog against values computed from the datasheet. The core was not compared with a real chip.
@@ -71,6 +73,25 @@ Code that runs often is translated to Python functions, and idle loops and delay
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### Controllers that talk to each other
+
+Join TX of one controller to RX of another. The receiver reads the simulated voltage of its net at its own baud rate, so a wrong rate, a missing ground or a level that is too low gives wrong characters, as on the bench. Seven to nine data bits and parity work; a wrong parity sets the error flag of the receiver, and frames without a stop bit give a message. This works between all built-in cores, and any other part can send too.
+
+### The samples with firmware
+
+`python scripts/measure_live.py` measures the samples in processor time, solved as the window does it. Best of three runs on the same laptop, which was two thirds busy:
+
+| Sample | Simulated seconds per second of processor time |
+|---|---|
+| ATmega328P Weather Station (I2C) | 2.8 |
+| ATmega328P Signal Generator (SPI, with the waveform of the AD9833) | 1.2 |
+| ATmega328P LCD Thermometer | 1.35 |
+| STM32 Source Debugging, 10 000 interrupts per second | 0.7 |
+| MSP430 Source Debugging | 0.95 |
+| Signal generator, RC filter, oscilloscope and counter | 4.3 |
+
+The window needs processor time of its own, but in another process. With `--all-pins` also the nets that nobody looks at are solved, which costs a multiple on a busy bus.
 
 ### The other cores
 
@@ -82,7 +103,7 @@ Code of the STM32F407 and the MSP430 that runs often is translated to Python fun
 | STM32F407, floating point | 0.3 to 0.6 | 2 to 3.4 |
 | MSP430G2553 | 0.3 to 0.6 | 6 to 16 |
 
-So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
+With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), Cortex-M4 only) the STM32F407 calculates 11 to 21 times as fast as with translation on small test loops; the figures and their conditions are in that document. So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time without the compiled core, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
 
 The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
 

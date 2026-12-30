@@ -191,7 +191,7 @@ def mechatronics_bench() -> CircuitGraph:
     return _finish(c)
 
 
-def _oscillator(kind: K, prefix: str, firmware: str) -> CircuitGraph:
+def _oscillator(kind: K, pins: tuple[str, str, str], firmware: str) -> CircuitGraph:
     """A controller charges C1 through R1, measures its voltage and turns at 1 V and 2 V."""
     c = CircuitGraph()
     path = Path(__file__).resolve().parents[1] / "examples" / "source_debug" / firmware
@@ -203,9 +203,9 @@ def _oscillator(kind: K, prefix: str, firmware: str) -> CircuitGraph:
     c.add_component(K.LED, (8, 25), 180)
     c.add_component(K.GND, (12, 20))
     c.add_component(K.GND, (6, 28))
-    pins = c.components["U1"].world_pins()
-    supply, ground = (pins[name] for name in (("VDD", "VSS") if kind == K.STM32F407 else ("VCC", "GND")))
-    sense, drive, led = (pins[f"{prefix}{n}"] for n in (0, 1, 5))
+    at = c.components["U1"].world_pins()
+    supply, ground = (at[name] for name in (("VDD", "VSS") if kind == K.STM32F407 else ("VCC", "GND")))
+    sense, drive, led = (at[name] for name in pins)
     c.add_wire_path([(20, 5), supply])
     c.add_wire_path([ground, (8, ground[1]), (8, 20), (12, 20)])
     c.add_wire_path([drive, (16, 13)])
@@ -222,12 +222,81 @@ def _oscillator(kind: K, prefix: str, firmware: str) -> CircuitGraph:
 
 def stm32_source_debugging() -> CircuitGraph:
     """STM32F407 with C firmware and its source: line breakpoints, steps, variables and net conditions."""
-    return _oscillator(K.STM32F407, "PA", "stm32_oscillator.elf")
+    return _oscillator(K.STM32F407, ("PA0", "PA1", "PA5"), "stm32_oscillator.elf")
 
 
 def msp430_source_debugging() -> CircuitGraph:
     """The same circuit with an MSP430G2553."""
-    return _oscillator(K.MSP430G2553, "P1_", "msp430_oscillator.elf")
+    return _oscillator(K.MSP430G2553, ("P1_0", "P1_1", "P1_5"), "msp430_oscillator.elf")
+
+
+def avr_source_debugging() -> CircuitGraph:
+    """The same circuit with an ATmega328P at 5 V; its firmware comes from avr-gcc."""
+    c = CircuitGraph()
+    path = Path(__file__).resolve().parents[1] / "examples" / "source_debug" / "avr_oscillator.elf"
+    c.add_component(K.ATMEGA328P, (24, 18), params={"firmware": str(path)}, ref="U1")
+    c.add_component(K.POWER_RAIL, (20, 4), params={"rail": "VCC", "voltage": "5", "drive_dc": True})
+    c.add_component(K.RESISTOR, (13, 12), params={"value": "10k"})
+    c.add_component(K.CAPACITOR, (10, 16), 90, {"value": "10u"})
+    c.add_component(K.RESISTOR, (17, 20), params={"value": "330"})
+    c.add_component(K.LED, (12, 22), 90)
+    for at in ((17, 9), (10, 20), (12, 25)):
+        c.add_component(K.GND, at)
+    c.add_wire_path([(20, 4), (20, 6)])
+    c.add_wire_path([(20, 8), (17, 8), (17, 9)])
+    c.add_wire_path([(20, 12), (15, 12)])
+    c.add_wire_path([(11, 12), (10, 12), (10, 14)])
+    c.add_wire_path([(10, 18), (10, 20)])
+    c.add_wire_path([(20, 20), (19, 20)])
+    c.add_wire_path([(15, 20), (12, 20)])
+    c.add_wire_path([(12, 24), (12, 25)])
+    c.add_wire_path([(20, 26), (18, 26), (18, 28), (6, 28), (6, 12), (10, 12)])
+    c.add_probe((8, 12), "VC")
+    c.add_probe((15, 12), "DRIVE")
+    c.add_note("VSM Debugger > Source: click a line number to pause there, or add a condition on VC", (4, 1))
+    return _finish(c)
+
+
+def _dac4(taken) -> CircuitGraph:
+    """Four bus members through resistors that halve from bit to bit: OUT is the number on the bus divided by 3."""
+    c = CircuitGraph()
+    c.child, c.reserved_refs = True, set(taken)
+    c.add_bus_path([(0, -2), (0, 14)])
+    c.add_component(K.NET_LABEL, (0, -2), params={"label": "D[0..3]"})
+    for bit, value in enumerate(("160k", "80k", "40k", "20k")):
+        y = 1 + 4 * bit
+        c.add_component(K.RESISTOR, (10, y), params={"value": value})
+        c.add_wire_path([(8, y), (1, y), (0, y - 1)])
+        c.add_component(K.NET_LABEL, (3, y), params={"label": f"D{bit}"})
+        c.add_wire_path([(12, y), (16, y)])
+    c.add_wire_path([(16, 1), (16, 13)])
+    c.add_wire_path([(16, 5), (22, 5)])
+    c.add_component(K.NET_LABEL, (22, 5), params={"label": "OUT"})
+    c.add_note("Child sheet of DACA and DACB. Ctrl+PgUp goes back.", (0, 16))
+    return _finish(c)
+
+
+def bus_and_subsheets() -> list:
+    """Two 4-bit converters from one child circuit, each fed by its own bus. Returns the sheets of the project."""
+    c = CircuitGraph()
+    for bank, (letter, number, top) in enumerate((("A", 5, 0), ("B", 12, 22))):
+        ref = f"DAC{letter}"
+        for bit in range(4):
+            y = top + 1 + 4 * bit
+            c.add_component(K.LOGIC_STATE, (0, y), params={"high": bool(number >> bit & 1)})
+            c.add_wire_path([(2, y), (11, y), (12, y + 1)])
+            c.add_component(K.NET_LABEL, (5, y), params={"label": f"{letter}{bit}"})
+        c.add_bus_path([(12, top), (12, top + 16)])
+        c.add_bus_path([(12, top + 8), (20, top + 8)])
+        c.add_component(K.NET_LABEL, (12, top), params={"label": f"{letter}[0..3]"})
+        c.add_component(K.SHEET_SYMBOL, (20, top + 4), ref=ref, params={
+            "circuit": "DAC4", "ports": "D[0..3]:in:L:4;OUT:out:R:4", "width": "14", "height": "8"})
+        c.add_wire_path([(34, top + 8), (42, top + 8)])
+        c.add_probe((40, top + 8), f"V{letter}")
+        load = c.add_component(K.RESISTOR, (42, top + 10), 90, {"value": "10Meg"})
+        c.add_component(K.GND, c.components[load].pin_world("B"))
+    c.add_note("Click the logic states during a run (keys 1 to 8). Double-click a sheet symbol to look inside.", (0, -5))
+    return [("ROOT SHEET 1", _finish(c).to_dict()), ("DAC4", _dac4(c.components).to_dict())]
 
 
 DEMOS: dict[str, Callable[[], CircuitGraph]] = {
@@ -246,8 +315,12 @@ INSTRUMENT_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
 FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
     "STM32 Source Debugging (RC oscillator)": stm32_source_debugging,
     "MSP430 Source Debugging (RC oscillator)": msp430_source_debugging,
+    "ATmega328P Source Debugging (RC oscillator)": avr_source_debugging,
 }
 
-__all__ = ["DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+# Samples of more than one sheet: name -> sheets.
+SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets}
+
+__all__ = ["SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
            "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
-           "msp430_source_debugging", "Point"]
+           "msp430_source_debugging", "avr_source_debugging", "Point"]

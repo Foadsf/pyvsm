@@ -71,6 +71,9 @@ class ComponentKind(str, Enum):
     PYBOARD = "PYBOARD"
     STM32F407 = "STM32F407"
     MSP430G2553 = "MSP430G2553"
+    ATMEGA1284P = "ATMEGA1284P"
+    AT89S52 = "AT89S52"
+    ATMEGA2560 = "ATMEGA2560"
     OLED_128X64 = "OLED_128X64"
     CAN_TRANSCEIVER = "CAN_TRANSCEIVER"
     AND2 = "AND2"
@@ -125,6 +128,33 @@ class ComponentKind(str, Enum):
     RFID = "RFID"
     DMX512 = "DMX512"
     MCP2515 = "MCP2515"
+    SHEET_SYMBOL = "SHEET_SYMBOL"      # a child sheet (`hierarchy.py`)
+    LOGIC_IC = "LOGIC_IC"                   # a 74 or 4000 series package, chosen by the parameter "device"
+    # Analog parts chosen by part number (`part_numbers.py`, `netlist/analog_library.py`)
+    NJFET = "NJFET"
+    PJFET = "PJFET"
+    IGBT = "IGBT"
+    SCR = "SCR"
+    TRIAC = "TRIAC"
+    DIAC = "DIAC"
+    BRIDGE = "BRIDGE"
+    REGULATOR = "REGULATOR"
+    SHUNT_REF = "SHUNT_REF"
+    COMPARATOR = "COMPARATOR"
+    INAMP = "INAMP"
+    MULTIPLIER = "MULTIPLIER"
+    TIMER555 = "TIMER555"
+    RELAY = "RELAY"
+    LAMP = "LAMP"
+    FUSE = "FUSE"
+    VARISTOR = "VARISTOR"
+    NTC = "NTC"
+    PTC = "PTC"
+    CRYSTAL = "CRYSTAL"
+    TLINE = "TLINE"
+    SEVEN_SEG_CA = "SEVEN_SEG_CA"
+    DRIVER_ARRAY = "DRIVER_ARRAY"
+    LM35 = "LM35"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
@@ -138,6 +168,9 @@ LOGIC_ANALYSER_CHANNELS = tuple(f"D{i}" for i in range(8))
 
 MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
                        ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
+# Controllers that only the live simulation runs; to a SPICE deck they are pins after a reset.
+BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
+                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.AT89S52))
 
 
 def rotate_point(p: Point, rotation_deg: int) -> Point:
@@ -168,12 +201,21 @@ class ComponentInstance:
     params: dict[str, Any] = field(default_factory=dict)
     mirror_x: bool = False
     mirror_y: bool = False
+    device: str = ""          # key of a drawn device (`user_devices.py`); its symbol and pins replace those of the kind
 
     @property
     def pins(self) -> tuple[Pin, ...]:
+        if self.device:
+            from .user_devices import pins_of
+
+            return pins_of(self.device)
         from .catalog import SPECS  # lazy: catalog imports this module
 
-        return SPECS[self.kind].pins
+        if self.kind is ComponentKind.SHEET_SYMBOL:         # its pins are its ports
+            from .hierarchy import port_pins
+            return port_pins(self.params)
+        spec = SPECS[self.kind]
+        return spec.pins if spec.shape is None else spec.shape(self.params)
 
     def pin_world(self, pin_name: str) -> Point:
         for pin in self.pins:
@@ -199,6 +241,8 @@ class ComponentInstance:
             out["mirror_x"] = True
         if self.mirror_y:
             out["mirror_y"] = True
+        if self.device:
+            out["device"] = self.device
         return out
 
     @staticmethod
@@ -212,6 +256,7 @@ class ComponentInstance:
             params=upgrade_params(ComponentKind(d["kind"]), dict(d.get("params", {}))),
             mirror_x=bool(d.get("mirror_x", False)),
             mirror_y=bool(d.get("mirror_y", False)),
+            device=str(d.get("device", "")),
         )
 
 

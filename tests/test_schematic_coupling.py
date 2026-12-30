@@ -1,5 +1,4 @@
 """Firmware and changed electrical nets must affect a real wired LED."""
-from pathlib import Path
 import math
 import pytest
 

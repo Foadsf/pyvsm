@@ -29,13 +29,17 @@ from ..netlist import NetlistCompiler
 from .cores import CORES, LiveCore, PinState, alterations, make_core, unit_volts
 from .debugger import CoreDebugger, DebugError, NetCondition
 from .devices import Device, make_device
+from .uart import SerialLine
 from .wiring import Board
 
 # Stored doubles after which the analysis restarts from its own state, to bound the memory (32 MB).
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
 MAX_DOUBLES = 4_000_000
 HARD_MAX_DOUBLES = 40_000_000
-STATEFUL = {K.CD4518, K.DFF, K.SN7448}
+STATEFUL = {K.CD4518, K.DFF, K.SN7448, K.LOGIC_IC}
+# Analog parts with a time behaviour of their own.
+WITH_MEMORY = {K.TIMER555, K.RELAY, K.LAMP, K.FUSE, K.SCR, K.TRIAC, K.DIAC, K.SHUNT_REF, K.COMPARATOR, K.REGULATOR,
+               K.INAMP, K.MULTIPLIER, K.CRYSTAL, K.TLINE, K.IGBT}
 _ERRORS = ("timestep too small", "fatal error", "error on line", "singular matrix", "no such vector", "aborted",
            "unknown subckt", "can't find model", "unable to find definition")
 
@@ -147,6 +151,9 @@ class LiveSession:
         self.board = Board()                    # the digital nets between controllers and devices
         self.time = 0.0
         self.rebuilds = 0
+        self._starts = 0                        # of the analysis: the vectors of ngspice begin anew
+        self._serial: dict[tuple[str, str], SerialLine] = {}
+        self._listened = 0, 0                   # start of the analysis and number of samples at the last look
         self.log: list[str] = []
         self._coupling, self._step_limit = coupling_s, max_step or math.inf
         self._volts: dict[str, float] = {}
@@ -160,11 +167,13 @@ class LiveSession:
         self._edges: deque[tuple[float, str, dict[str, PinState]]] = deque()
         self._settle = math.inf                 # end of the short step that shows an edge
         self._jump = False                      # the next step may go to the next edge at once
+        self._calm = -math.inf                  # local time before which `_before_step` has nothing to do
         self._long_steps = True
         self._until = 0.0
         self._edge_error = ""
         self.only_connected = only_connected
         self._hidden: dict[str, set[str]] = {}  # the pins left out for `only_connected`
+        self._levels: tuple | None = None       # see `_hidden_volts`
         self._watched: set[str] = set()         # nets that had a breakpoint: their pins stay in the analysis
         self.halt: dict | None = None           # why the last `advance` ended early: a breakpoint or a step
         self._lines: list[tuple[str, str, int]] = []
@@ -253,20 +262,35 @@ class LiveSession:
 
     def _hidden_volts(self) -> dict[str, float]:
         """Levels of the pins that are not solved: nothing loads them."""
-        out, nodes, units = {}, self.ext.pin_to_node, self.units
+        key = self._hidden, self.board.nets, self.ext
+        if self._levels is None or any(a is not b for a, b in zip(self._levels[0], key)):
+            self._levels = key, *self._find_levels()
+        _, shared, alone = self._levels
+        out = {node: net.volts for node, net in shared}
+        for vdd_node, vss_node, states, pins in alone:
+            vdd, vss = self._volts.get(vdd_node, 0.0), self._volts.get(vss_node, 0.0)
+            for pin, node in pins:
+                state = states[pin]
+                up, down = 1 / state.high, 1 / state.low + 1e-7         # with the 10 Mohm of an input
+                out[node] = vss + up / (up + down) * (vdd - vss)
+        return out
+
+    def _find_levels(self) -> tuple[list, list]:
+        """Where `_hidden_volts` finds the levels: nets that know their own, and pins that are alone."""
+        nodes, units = self.ext.pin_to_node, self.units
+        shared, alone = {}, []
         for ref, pins in self._hidden.items():
             if ref not in units or not pins:
                 continue
-            vdd, vss = (self._volts.get(nodes[f"{ref}.{name}"], 0.0) for name in units[ref].supply)
-            states = self._pin_states[ref]
+            single = []
             for pin in pins:
                 net = self.board.net_of.get((ref, pin))
-                if net is not None and len(net.pins) > 1 or net is not None and net.pulls:
-                    out.update(dict.fromkeys(net.nodes, net.volts))
-                    continue
-                up, down = 1 / states[pin].high, 1 / states[pin].low + 1e-7         # with the 10 Mohm of an input
-                out[nodes[f"{ref}.{pin}"]] = vss + up / (up + down) * (vdd - vss)
-        return out
+                if net is not None and (len(net.pins) > 1 or net.pulls):
+                    shared.update(dict.fromkeys(net.nodes, net))
+                else:
+                    single.append((pin, nodes[f"{ref}.{pin}"]))
+            alone.append((*(nodes[f"{ref}.{name}"] for name in units[ref].supply), self._pin_states[ref], single))
+        return list(shared.items()), alone
 
     def _compile(self, circuit: CircuitGraph):
         if not circuit.components:
@@ -281,6 +305,8 @@ class LiveSession:
         log = LibNgspiceEngine._log
         log.clear()
         code = self._lib.ngSpice_Command(text.encode())
+        if not (log or code or runs):
+            return ""
         output = "\n".join(line.removeprefix("stderr ").removeprefix("stdout ") for line in log)
         # An analysis may warn on its way (a floating part makes the matrix singular until ngspice adds a
         # leakage); it is good when it reached the time it was asked for.
@@ -289,6 +315,8 @@ class LiveSession:
             self._running = False
             self.failed = True
             self.log.append(output)
+            if "is more than memory available" in output:
+                raise LiveError("The computer has too little free memory for the simulation. Close other programs, then press Run again.")
             raise LiveError(f"ngspice stopped at t = {self.time:.6g} s: " + (output.strip()[-600:] or text))
         return output
 
@@ -299,7 +327,7 @@ class LiveSession:
         self._hidden = self._find_hidden(self.ext)
         periods = self._periods()
         reactive = any(c.kind in (K.CAPACITOR, K.INDUCTOR, K.TRANSFORMER, K.DC_MOTOR, K.STEPPER_MOTOR, K.NE555, K.LM741)
-                       for c in self.circuit.components.values())
+                       or c.kind in WITH_MEMORY for c in self.circuit.components.values())
         self.max_step = max(1e-9, min([self._step_limit, 1e-3 if reactive or self.cores or self.devices else 5e-3, *(p / 40 for p in periods)]))
         self.interval = self._coupling or (20e-6 if len(self.cores) > 1
                                            else min((core.interval for core in self.cores.values()), default=1e-3))
@@ -336,6 +364,9 @@ class LiveSession:
             if self._running:
                 self._command("delete all")
             self._lib.ngSpice_Command(b"destroy all")
+            if self._running:
+                self._lib.ngSpice_Command(b"remcirc")       # the circuit before a change of the wiring
+            LibNgspiceEngine._use_models(self._lib, "\n".join(lines))
             LibNgspiceEngine._log.clear()
             deck_array = (ctypes.c_char_p * (len(lines) + 1))(*[ln.encode() for ln in lines], None)
             code = self._lib.ngSpice_Circ(deck_array)
@@ -350,6 +381,7 @@ class LiveSession:
         self._first = True
         self._running = True
         self._vectors: dict[str, tuple[str, str]] = {}
+        self._starts += 1
         self._read_from, self._length = int(self._origin > 0), 0     # a restart repeats the last instant
         self._wanted = {*nodes, *extra}
 
@@ -418,19 +450,48 @@ class LiveSession:
         if ref not in self._debuggers:
             core = self.cores.get(ref)
             if core is None or not core.source_level:
-                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4 and MSP430 cores"
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4, AVR and MSP430 cores"
             else:
                 try:
                     path = core.firmware()
                     if path is None:
                         raise DwarfError("no firmware file is set")
-                    self._debuggers[ref] = CoreDebugger(core.cpu, Program(path))
+                    self._debuggers[ref] = CoreDebugger(core.debugged(), Program(path))
                 except (DwarfError, OSError) as exc:
                     self._debuggers[ref] = f"{ref}: {exc}"
         found = self._debuggers[ref]
         if isinstance(found, str):
             raise DebugError(found)
         return found
+
+    def attach_debugger(self, ref: str, debugger) -> None:
+        """Let another debugger (a GDB client) stop this controller. It takes the place of the source debugger."""
+        previous = self._debuggers.get(ref)
+        if isinstance(previous, CoreDebugger):
+            previous.cancel_step()
+            previous.breakpoints = frozenset()
+            previous._arm()
+        self._debuggers[ref] = debugger
+
+    def detach_debugger(self, ref: str, debugger) -> None:
+        if self._debuggers.get(ref) is debugger:
+            del self._debuggers[ref]
+            self._set_lines()                       # the line breakpoints of the source debugger come back
+
+    def sync_pins(self, ref: str, after_reset: bool = False) -> None:
+        """Show the circuit what a debugger changed at the pins of a halted controller."""
+        core = self.cores[ref]
+        if after_reset:                             # edges planned ahead will not happen
+            self._late = [item for item in self._late if item[1] != ref]
+        state = core.pins()
+        delta = {pin: s for pin, s in state.items() if self._pin_states[ref].get(pin) != s}
+        if not delta:
+            return
+        core._last = dict(state)
+        if getattr(core, "_origin", None) is not None:
+            for pin in core.port.linked & delta.keys():
+                core.port.drive(pin, delta[pin], core.cpu.cycles)
+        self._set_pins(ref, delta)
 
     def start_source_step(self, ref: str, kind: str) -> None:
         try:
@@ -569,7 +630,8 @@ class LiveSession:
         if LiveSession._synchronise is None:
             def callback(time_s, step, _old, _redo, _ident, location, _user):
                 session = LiveSession._current
-                if location or session is None:         # 1, 2: a step was accepted or rejected
+                # 1, 2: a step was accepted or rejected. A step that ends before anything is due stays as it is.
+                if location or session is None or time_s + step[0] < session._calm:
                     return 0
                 try:
                     session._before_step(time_s, step)
@@ -608,6 +670,7 @@ class LiveSession:
         if step[0] > gap or self._jump and self._may_jump and self._long_steps:
             step[0] = min(gap, self.max_step)
         self._jump = False
+        self._calm = target - self._origin - 1e-12
 
     # ----------------------------------------------------------------- advance
     def _run_analog(self, until: float) -> bool:
@@ -697,6 +760,7 @@ class LiveSession:
                 if condition.node and condition.is_high is not None:
                     self._command(condition.stop_command())
         self._until, self._jump = until, not self._first and not self._conditions
+        self._calm = -math.inf
         # Only now: the callback stays installed for every later analysis in this process.
         LiveSession._current = self if self.cores or self.devices else None
         try:
@@ -771,6 +835,7 @@ class LiveSession:
         if self._digital:
             raise LiveError("the stored waveforms used up their memory. Logic parts cannot be restarted without losing "
                             "their state; press Stop and Run to go on from the beginning")
+        self._listen()
         self._pending.append(self._collect())
         self._start({n: v for n, v in self._volts.items() if n in self._wanted})
 
@@ -844,9 +909,42 @@ class LiveSession:
             if on_the_way and stopped:
                 reason = self._debuggers[stopped].take_stop()
                 self.halt = {"reason": reason, "ref": stopped, "net": "", "text": f"{stopped}: {reason}"}
+            self._listen()
             if any(device.rewire for device in self.devices.values()):
                 self._rewire()
         return self.time
+
+    def _listen(self) -> None:
+        """Hardware receivers get the bytes that the waveform of their line carries: from another controller, through
+        an optocoupler, a transceiver ... The bytes of a peripheral part arrive without this, see `Board.serial`."""
+        for ref, core in self.cores.items():
+            for pin in core.receivers:
+                baud = core.receiver_baud(pin)
+                node = self.ext.pin_to_node[f"{ref}.{pin}"]
+                raw = self._vectors.get(node, ("", ""))[0]
+                if not baud or not raw or self.board.fed(ref, pin) or pin in self._hidden.get(ref, ()):
+                    self._serial.pop((ref, pin), None)
+                    continue
+                line = self._serial.get((ref, pin))
+                if line is None or line.node != node:
+                    line = self._serial[ref, pin] = SerialLine(node, *self._listened)     # switched on in this piece of time
+                begin = line.read if line.start == self._starts else 0
+                if self._length > begin:
+                    t, v = (np.array(np.ctypeslib.as_array(self._info(name).v_realdata, (self._length,))[begin:])
+                            for name in (self._vectors["time"][0], raw))
+                    high, low = (self._volts.get(self.ext.pin_to_node[f"{ref}.{name}"], 0.0) for name in core.supply)
+                    decoder = line.decoder
+                    decoder.bit, decoder.bits, decoder.threshold = 1 / baud, core.receiver_bits(pin), (high + low) / 2
+                    failed = decoder.framing_errors
+                    frames = decoder.frames(self._origin + t, v)
+                    for value in frames:
+                        core.arrived(pin, value)
+                    if decoder.framing_errors > max(failed, 2):     # one or two may come from switching on
+                        core.baud_note = f"{pin}: {decoder.framing_errors} serial frames without a stop bit; compare baud rate and format of both ends"
+                    elif frames:
+                        core.baud_note = ""
+                line.start, line.read = self._starts, self._length
+        self._listened = self._starts, self._length
 
     def _run_devices(self, until: float) -> list:
         """Let the devices do what they planned up to `until`; returns all changes of their pins."""

@@ -393,6 +393,36 @@ def test_8051_moves_every_bit_by_software(tmp_path, fast):
         assert volts(s, port, "P3") > 4 and volts(s, port, "P0") < 0.1
 
 
+@live
+@pytest.mark.parametrize("fast", [False, True])
+def test_all_ports_of_an_at89s52_and_its_reset_pin(fast, tmp_path):
+    # Timer 2 toggles P2.7 every 200 cycles in its interrupt; P0 = 0xFE is open drain, only P0.1 has a pull-up.
+    rom = bytearray(0x60)
+    rom[0:2] = bytes([0x80, 0x3E])
+    rom[0x2B:0x30] = bytes([0xC2, 0xCF, 0xB2, 0xA7, 0x32])
+    main = [0x75, 0x80, 0xFE, 0x75, 0xCA, 0x38, 0x75, 0xCB, 0xFF, 0x75, 0xCD, 0xFF, 0x75, 0xA8, 0xA0, 0xD2, 0xCA, 0x80, 0xFE]
+    rom[0x40:0x40 + len(main)] = bytes(main)
+    path = tmp_path / "a.hex"
+    path.write_text(intel_hex(bytes(rom)))
+    b = Bench()
+    b.supply(5)
+    pins = {**POWER, "P2_7": "OUT", "P0_0": "LOW", "P0_1": "PULLED", "P0_2": "OPEN"}
+    run, held = (b.part(K.AT89S52, {**pins, **more}, firmware=str(path)) for more in
+                 ({}, {"RST": "VCC", "P2_7": "OUT2", "P0_0": "LOW2", "P0_1": "PULLED2", "P0_2": "OPEN2"}))
+    for net in ("LOW", "PULLED", "LOW2"):
+        b.resistor(net, "VCC", "10k")
+    b.resistor("OPEN", "GND", "10k")
+    with b.session(only_connected=fast) as s:
+        s.advance(5e-3)
+        assert volts(s, run, "P0_0") < 0.2 and volts(s, run, "P0_1") > 4.8 and volts(s, run, "P0_2") < 0.2
+        assert s.cores[run].cpu.cycles >= 4990 and s.cores[run].cpu.sfr[0xA0 - 0x80] in (0x7F, 0xFF)
+        assert s.cores[held].cpu.pc == 0 and volts(s, held, "P2_7") > 4.5 and volts(s, held, "P0_0") > 4.5
+        seen = set()
+        for _ in range(8):
+            s.advance(1.1e-4)
+            seen.add(volts(s, run, "P2_7") > 2.5)
+        assert seen == {True, False}
+
 # ------------------------------------------------------------- the electrical side of a digital part
 def scanner(**parts) -> tuple[Bench, str]:
     b = Bench()
@@ -609,3 +639,25 @@ def test_a_missing_image_file_is_named():
     b.part(K.W25Q32, POWER, image="nowhere.bin")
     with pytest.raises(Exception, match="nowhere.bin"):
         b.session()
+
+
+def test_small_24cxx_take_their_block_from_the_device_address():
+    """24C08 data sheet: 1024 bytes in pages of 16, one address byte, A8 and A9 in the device address."""
+    from pyvsm.catalog import EEPROM24C256
+    from pyvsm.model.parts import EEPROM_SIZES
+
+    model = EEPROM24C256(*EEPROM_SIZES["24C08"])
+    model.block = 2
+    model.i2c_write(bytes([0x0E, 1, 2, 3]))                 # from 0x20E: the third byte wraps to the start of the page
+    assert model.mem[0x20E:0x210] == b"\x01\x02" and model.mem[0x200] == 3
+    model.i2c_write(bytes([0x0E]))
+    assert model.i2c_read(2) == b"\x01\x02"
+
+
+def test_24cxx_answers_the_addresses_of_its_blocks():
+    from pyvsm.live.devices import make_device
+    from pyvsm.model import ComponentKind, create_component
+
+    for chip, answers in (("24C02", [0x50]), ("24C04", [0x50, 0x51]), ("24C16", list(range(0x50, 0x58))), ("24C256", [0x50])):
+        device = make_device(create_component(ComponentKind.EEPROM_24C256, "U1", (0, 0), params={"chip": chip}))
+        assert [a for a in range(0x40, 0x60) if device.addressed(a)] == answers, chip

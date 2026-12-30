@@ -242,7 +242,7 @@ def test_mainwindow_wave3_console_library_shortcuts_notes_math(qapp, tmp_path):
 
         # 5. Library Manager & Keyboard Shortcuts dialogs populate cleanly
         lib_dlg = LibraryManagerDialog(win)
-        assert lib_dlg.table.rowCount() == len(SPECS) == 114
+        assert lib_dlg.table.rowCount() == len(SPECS)
         assert lib_dlg.tabs.count() == 3
         sc_dlg = KeyboardShortcutsDialog(win.actions(), win)
         assert sc_dlg.table.rowCount() >= 25

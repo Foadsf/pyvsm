@@ -10,6 +10,49 @@ import os
 from . import __version__
 
 
+def _pairs(items, parser) -> dict:
+    out = {}
+    for item in items or []:
+        name, sign, value = item.partition("=")
+        if not sign:
+            parser.error(f"write {item!r} as NAME=VALUE")
+        out[name] = {"true": True, "false": False}.get(value.lower(), value)
+    return out
+
+
+def _reference(args, parser) -> int:
+    import json
+    from .engine.base import SimulationError
+    from .model import reference
+    try:
+        if args.check_reference:
+            report = reference.check_reference(args.project)
+            print(json.dumps(report, indent=2) if args.json else reference.report_text(report))
+            return 0 if report["passed"] else 1
+        settings = _pairs(args.setting, parser)
+        if args.duration is not None:
+            settings["duration_s"] = args.duration
+        if args.max_step is not None:
+            settings["max_step_s"] = args.max_step
+        analysis = None
+        if args.analysis or settings:
+            old = (reference.stored(args.project) or {}).get("analysis", {})
+            kind = args.analysis or old.get("type")
+            analysis = {**(old if old.get("type") == kind else {}), **settings}
+            if kind:
+                analysis["type"] = kind
+        saved = reference.save_reference(args.project, analysis, args.signal, _pairs(args.tolerance, parser), args.register)
+        summary = {"analysis": saved["analysis"], "signals": [s["name"] for s in saved["signals"]],
+                   "digital": sorted(saved.get("digital", {})), "tolerance": saved["tolerance"]}
+        print(json.dumps(summary, indent=2) if args.json else
+              f"Reference saved in {args.project}: {saved['analysis']['type']} analysis, "
+              f"{', '.join(summary['signals']) or 'no waveforms'}")
+        return 0
+    except (SimulationError, ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        print(f"Reference failed: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv == ["--live-worker"]:              # started by the window, talks a binary protocol
@@ -25,7 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", help="write capture JSON to this path")
     parser.add_argument("--create-mcu-examples", metavar="DIRECTORY", help="build editable three-target GPIO examples")
     parser.add_argument("--hil-server", action="store_true", help="run continuous interactive HIL co-simulation server (libsimavr + ngspice)")
-    parser.add_argument("--host", default="127.0.0.1", help="HIL server bind host (default 127.0.0.1)")
+    parser.add_argument("--gdb", action="append", metavar="REF:PORT",
+                        help="run the circuit without a window and offer a GDB port for a controller, e.g. U1:3333 (repeatable; port 0: any free)")
+    parser.add_argument("--gdb-nowait", action="store_true", help="with --gdb: run at once instead of waiting for a debugger")
+    parser.add_argument("--host", default="127.0.0.1", help="HIL or GDB server bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=19102, help="HIL TCP JSON-line port (default 19102)")
     parser.add_argument("--http-port", type=int, default=19103, help="HIL HTTP telemetry port (0 to disable, default 19103)")
     parser.add_argument("--uart-port", type=int, help="offer the UART of the board as a raw TCP port (0: any free port)")
@@ -37,7 +83,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--describe", action="store_true", help="print the board and the signals of a plant as JSON")
     parser.add_argument("--inspect-pdsprj", metavar="FILE", help="inspect a .pdsprj project container and emit a JSON report")
     parser.add_argument("--convert-pdsprj", metavar="FILE", help="convert a .pdsprj project into a PyVSM JSON schematic")
+    parser.add_argument("--mcp", action="store_true", help="serve the Model Context Protocol on standard input and output")
+    parser.add_argument("--workspace", default=".", help="folder that the MCP server may read and write (default: current folder)")
+    parser.add_argument("--allow-scripts", action="store_true",
+                        help="let the MCP server run circuits that carry program code (Python script parts, SPICE commands)")
+    parser.add_argument("--save-reference", action="store_true", help="record reference results in the project")
+    parser.add_argument("--check-reference", action="store_true", help="compare with the reference results; exit code 1 on deviation")
+    parser.add_argument("--analysis", choices=("tran", "live", "op", "ac", "dc"), help="analysis to record (default: by circuit)")
+    parser.add_argument("--signal", action="append", help="signal to record: probe, net label, R1.A or I(R1); repeatable")
+    parser.add_argument("--setting", action="append", metavar="NAME=VALUE",
+                        help="analysis setting such as source=V1, start=0, f_stop=1Meg, uic=true; repeatable")
+    parser.add_argument("--tolerance", action="append", metavar="NAME=VALUE",
+                        help="rel, abs_v, abs_a, time_s, abs_db or abs_deg; repeatable")
+    parser.add_argument("--register", action="append", metavar="REF.NAME", help="controller register to record (live); repeatable")
+    parser.add_argument("--json", action="store_true", help="print the reference report as JSON")
     args = parser.parse_args(argv)
+    if args.mcp:
+        from .mcp import serve
+        return serve(args.workspace, allow_scripts=args.allow_scripts)
+    if args.save_reference or args.check_reference:
+        if not args.project:
+            parser.error("--save-reference and --check-reference require a project JSON")
+        if args.save_reference and args.check_reference:
+            parser.error("choose one of --save-reference and --check-reference")
+        return _reference(args, parser)
     if args.inspect_pdsprj:
         from .pdsprj.cli.main import main as pdsprj_main
         cli_args = ["inspect", "--project", args.inspect_pdsprj]
@@ -55,6 +124,18 @@ def main(argv: list[str] | None = None) -> int:
         except (PyvsmError, ValueError, OSError) as exc:
             print(f"Cannot convert .pdsprj: {exc}", file=sys.stderr)
             return 1
+    if args.gdb:
+        from .debug.gdb_server import serve_project
+        from .engine.base import SimulationError
+        if not args.project:
+            parser.error("--gdb requires a project JSON")
+        try:
+            serve_project(args.project, args.gdb, host=args.host, speed=args.speed, wait=not args.gdb_nowait,
+                          firmware=args.firmware, exit_with_stdin=args.exit_with_stdin)
+        except (SimulationError, RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+            print(f"GDB server failed: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.hil_server:
         from .engine.base import SimulationError
         from .mcu.hil_server import serve_hil
@@ -98,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
         import json
         from .engine import available_engines
         engines = available_engines()
-        print(json.dumps({"ngspice": [e.name for e in engines], "edit_only": not engines}, indent=2))
+        from .silicon import native
+        print(json.dumps({"ngspice": [e.name for e in engines], "edit_only": not engines,
+                          "processor_cores": native.description()}, indent=2))
         return 0 if engines else 1
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -119,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("PyVSM")
     window = MainWindow()
+    window.restore_preferences()            # before a project is opened, which belongs into the list of recent ones
     if args.project:
         try:
             window.open_project(args.project)
@@ -126,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Cannot open project: {exc}", file=sys.stderr)
             return 2
     window.show()
+    if not args.project:
+        QTimer.singleShot(0, window.show_home)
     if window.engine is not None:
         QTimer.singleShot(500, window.live.keep_warm)
     return app.exec()

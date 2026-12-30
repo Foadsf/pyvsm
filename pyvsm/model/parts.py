@@ -44,6 +44,10 @@ def _number(name: str, default: str, label: str, positive: bool = False) -> tupl
     return (name, default, "number", label, (), positive)
 
 
+# 24Cxx: bytes, bytes of a page, address bytes
+EEPROM_SIZES = {"24C01": (128, 8, 1), "24C02": (256, 8, 1), "24C04": (512, 16, 1), "24C08": (1024, 16, 1), "24C16": (2048, 16, 1),
+                "24C32": (4096, 32, 2), "24C64": (8192, 32, 2), "24C128": (16384, 64, 2), "24C256": (32768, 64, 2),
+                "24C512": (65536, 128, 2)}
 _TEMP = _number("temp_c", "25", "Temperature (C)")
 _HUMIDITY = _number("humidity", "50", "Relative humidity (%)")
 _PRESSURE = _number("pressure_hpa", "1013.25", "Pressure (hPa)", True)
@@ -95,7 +99,8 @@ PARTS: dict[K, Part] = {
     K.DS1307: Part("DS1307", "DS1307 real-time clock (I2C)", _I2C, "SQW", (_START,), (4.5, 5.5), 4e3, category=_BUS),
     K.DS3231: Part("DS3231", "DS3231 real-time clock with thermometer (I2C)", _I2C, "SQW", (_START, _TEMP), (2.3, 5.5), 20e3, category=_BUS),
     K.PCF8563: Part("PCF8563", "PCF8563 real-time clock (I2C)", _I2C, "", (_START,), (1.8, 5.5), 100e3, category=_BUS),
-    K.EEPROM_24C256: Part("24C256", "24C256 32 KB EEPROM (I2C)", _I2C, "WP", (_address(0x50, 0x50, 0x57), _IMAGE), (1.8, 5.5), category=_BUS),
+    K.EEPROM_24C256: Part("24C256", "24Cxx EEPROM (I2C)", _I2C, "WP",
+                          (("chip", "24C256", "choice", "Chip", tuple(EEPROM_SIZES)), _address(0x50, 0x50, 0x57), _IMAGE), (1.8, 5.5), category=_BUS),
     K.W25Q32: Part("W25Q32", "W25Q32 4 MB flash memory (SPI)", "VCC GND CS CLK DI DO", "", (_IMAGE,), (2.7, 3.6), 3300, category=_BUS),
     K.SD_CARD: Part("SD CARD", "SD card (SPI mode)", "VCC GND CS CLK DI DO", "",
                     (("image", "", "file", "Card image (optional; only read). Without one: empty FAT16, 32 MB"),), (2.7, 3.6), 3300, category=_BUS),

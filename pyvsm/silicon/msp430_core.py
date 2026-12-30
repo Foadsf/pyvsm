@@ -27,7 +27,7 @@ IE1, IE2, IFG1, IFG2 = 0x00, 0x01, 0x02, 0x03
 P1IN, P1OUT, P1DIR, P1IFG, P1IES, P1IE, P1SEL, P1REN = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27
 P2IN, P2OUT, P2DIR, P2IFG, P2IES, P2IE, P2SEL, P2REN = 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F
 P1SEL2, P2SEL2 = 0x41, 0x42
-UCA0CTL1, UCA0BR0, UCA0BR1, UCA0RXBUF, UCA0TXBUF = 0x61, 0x62, 0x63, 0x66, 0x67
+UCA0CTL0, UCA0STAT, UCA0CTL1, UCA0BR0, UCA0BR1, UCA0RXBUF, UCA0TXBUF = 0x60, 0x65, 0x61, 0x62, 0x63, 0x66, 0x67
 WDTCTL, ADC10CTL0, ADC10CTL1, ADC10MEM = 0x120, 0x1B0, 0x1B2, 0x1B4
 _TIMER_BASE = (0x160, 0x180)
 _VECTORS = {"ta1_0": 0xFFFA, "ta1_1": 0xFFF8, "wdt": 0xFFF4, "ta0_0": 0xFFF2, "ta0_1": 0xFFF0, "rx": 0xFFEE,
@@ -292,11 +292,23 @@ class MSP430Core(Translator):
         else:
             self._tx_next = value
 
+    def uart_format(self) -> tuple[int, int | None, int]:
+        """(data bits, sum of all bits modulo 2 or None without parity, stop bits) from UCA0CTL0."""
+        control = self.mem[UCA0CTL0]
+        return 7 if control & 0x10 else 8, (0 if control & 0x40 else 1) if control & 0x80 else None, 2 if control & 8 else 1
+
+    def _frame_bits(self) -> int:
+        data, parity, stop = self.uart_format()
+        return 1 + data + (parity is not None) + stop
+
     def _start_frame(self, value: int, at: int) -> None:
         bit = self._bit_cycles()
-        for i, level in enumerate((0, *(value >> k & 1 for k in range(8)), 1)):
+        data, parity, _ = self.uart_format()
+        value &= (1 << data) - 1
+        ends = (1,) if parity is None else (value.bit_count() + parity & 1, 1)
+        for i, level in enumerate((0, *(value >> k & 1 for k in range(data)), *ends)):
             self._edges.append((at + round(i * bit), level))
-        self._tx_done = at + round(10 * bit)
+        self._tx_done = at + round(self._frame_bits() * bit)
         self.mem[IFG2] |= 2                                 # the shift register took the byte
         self.uart_tx.append(value)
 
@@ -308,7 +320,7 @@ class MSP430Core(Translator):
 
     def _schedule_rx(self) -> None:
         if self.uart_rx and self._rx_due == _NEVER and not self.mem[UCA0CTL1] & 1 and self.mem[UCA0BR0] | self.mem[UCA0BR1]:
-            self._rx_due = self.cycles + round(10 * self._bit_cycles())
+            self._rx_due = self.cycles + round(self._frame_bits() * self._bit_cycles())
 
     def _run_uart(self) -> None:
         while self._edges and self._edges[0][0] <= self.cycles:
@@ -325,8 +337,12 @@ class MSP430Core(Translator):
         if self._rx_due <= self.cycles and not self.mem[IFG2] & 1:
             self._rx_due = _NEVER
             if self.uart_rx:
-                self.mem[UCA0RXBUF] = self.uart_rx.popleft()
-                self.mem[IFG2] |= 1
+                value = self.uart_rx.popleft()
+                wrong = value >> 9                          # bit 9: with a wrong parity
+                self.mem[UCA0STAT] = self.mem[UCA0STAT] & ~0x14 | (0x14 if wrong else 0)
+                if not wrong or self.mem[UCA0CTL1] & 0x20:  # UCRXEIE: also receive faulty characters
+                    self.mem[UCA0RXBUF] = value & 0xFF
+                    self.mem[IFG2] |= 1
                 self._dirty = True
 
     def _timer_clock(self, n: int) -> float:
@@ -390,12 +406,17 @@ class MSP430Core(Translator):
                             self._output_event(n, k, "equ0")
 
     def _output_event(self, n: int, i: int, event: str) -> None:
-        mode = self._word(_TIMER_BASE[n] + 2 + 2 * i) >> 5 & 7
+        mode = self.words[(_TIMER_BASE[n] >> 1) + 1 + i] >> 5 & 7
+        if not mode:
+            return
         out = self.timer_out[n]
         if event == "equ":
-            out[i] = {1: 1, 2: out[i] ^ 1, 3: 1, 4: out[i] ^ 1, 5: 0, 6: out[i] ^ 1, 7: 0}.get(mode, out[i])
-        else:
-            out[i] = {2: 0, 3: 0, 6: 1, 7: 1}.get(mode, out[i])
+            if mode in (2, 4, 6):
+                out[i] ^= 1
+            else:
+                out[i] = int(mode in (1, 3))
+        elif mode in (2, 3, 6, 7):
+            out[i] = mode >> 2
 
     def _outputs(self, n: int) -> None:
         for i in range(3):
@@ -427,16 +448,14 @@ class MSP430Core(Translator):
         for unit in self.usci.values():
             if unit.end <= now:
                 unit.run(now)
-        due = [self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER]
-        if not self.mem[IFG2] & 1:
-            due.append(self._rx_due)
-        due += [unit.end for unit in self.usci.values()]
+        due = min(self._tx_done, self._adc_done, self._edges[0][0] if self._edges else _NEVER,
+                  _NEVER if self.mem[IFG2] & 1 else self._rx_due, *[unit.end for unit in self.usci.values()])
         if self.link is not None:
-            due.append(self.link.poll(self.cycles))
+            due = min(due, self.link.poll(self.cycles))
         for n in running:
             rate = self._timer_clock(n)
             if rate:
-                due.append(self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
+                due = min(due, self.cycles + max(1, -int(-(self._next_count(n) - self._timer_rest[n]) // rate)))
         control = self.mem[WDTCTL]
         if not control & 0x80:
             interval = (32768, 8192, 512, 64)[control & 3] * (self.clock_hz / 32768 if control & 4 else 1)
@@ -449,9 +468,9 @@ class MSP430Core(Translator):
                     self._watchdog_reset("expired")
                     return
                 end = self.cycles + int(interval)
-            due.append(end)
+            due = min(due, end)
         self._dirty = False
-        self._due = max(min(due), self.cycles + 1)
+        self._due = max(due, self.cycles + 1)
 
     def set_port_input(self, port: str, value: int) -> None:
         """Levels the circuit puts on P1 or P2; edges selected by PxIES set PxIFG."""

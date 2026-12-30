@@ -1,4 +1,4 @@
-"""Instruction decoder of the AVR core in the ATmega328P (AVRe+, 16-bit program counter).
+"""Instruction decoder of the AVR core in the megaAVR chips (AVRe+).
 
 `decode` returns (name, a, b, c, words). Register operands are numbers 0..31, I/O operands are
 data-space addresses (0x20 added), code addresses are word addresses.
@@ -13,7 +13,7 @@ _TWO_REGISTERS = {0x0400: "CPC", 0x0800: "SBC", 0x0C00: "ADD", 0x1000: "CPSE", 0
 _IMMEDIATE = {3: "CPI", 4: "SBCI", 5: "SUBI", 6: "ORI", 7: "ANDI", 14: "LDI"}
 _ONE_REGISTER = {0: "COM", 1: "NEG", 2: "SWAP", 3: "INC", 5: "ASR", 6: "LSR", 7: "ROR", 10: "DEC"}
 _MISC = {0x9508: "RET", 0x9518: "RETI", 0x9588: "SLEEP", 0x9598: "BREAK", 0x95A8: "WDR", 0x9409: "IJMP", 0x9509: "ICALL",
-         0x95E8: "SPM", 0x95C8: "LPM0"}
+         0x95E8: "SPM", 0x95C8: "LPM0", 0x95D8: "ELPM0", 0x9419: "EIJMP", 0x9519: "EICALL"}
 # low nibble of LD/ST: pointer register, step (+1 after, -1 before the access)
 _POINTER = {1: (30, 1), 2: (30, -1), 9: (28, 1), 10: (28, -1), 12: (26, 0), 13: (26, 1), 14: (26, -1)}
 
@@ -26,7 +26,7 @@ def is_two_words(op: int) -> bool:
     return op & 0xFE0F in (0x9000, 0x9200) or op & 0xFE0C == 0x940C
 
 
-def decode(op: int, following: int, pc: int) -> tuple:
+def decode(op: int, following: int, pc: int, flash_words: int = FLASH_WORDS) -> tuple:
     d, r = op >> 4 & 31, op >> 5 & 16 | op & 15
     top = op >> 12
     if op == 0:
@@ -50,13 +50,13 @@ def decode(op: int, following: int, pc: int) -> tuple:
     if op & 0xF800 == 0xB800:
         return "OUT", d, 0x20 + (op >> 5 & 0x30 | op & 15), 0, 1
     if top == 12 or top == 13:
-        return "RJMP" if top == 12 else "RCALL", (pc + 1 + _signed(op & 0xFFF, 12)) % FLASH_WORDS, 0, 0, 1
+        return "RJMP" if top == 12 else "RCALL", (pc + 1 + _signed(op & 0xFFF, 12)) % flash_words, 0, 0, 1
     if top == 15:
         if op & 0x0800:
             if op & 8:
                 return ILLEGAL
             return ("BLD", "BST", "SBRC", "SBRS")[op >> 9 & 3], d, op & 7, 0, 1
-        return "BRBC" if op & 0x400 else "BRBS", op & 7, (pc + 1 + _signed(op >> 3 & 127, 7)) % FLASH_WORDS, 0, 1
+        return "BRBC" if op & 0x400 else "BRBS", op & 7, (pc + 1 + _signed(op >> 3 & 127, 7)) % flash_words, 0, 1
     if top != 9:
         return ILLEGAL
     if op & 0xFE0F in (0x9000, 0x9200):
@@ -69,6 +69,8 @@ def decode(op: int, following: int, pc: int) -> tuple:
             return "ST" if op & 0x200 else "LD", d, _POINTER[low], 0, 1
         if low in (4, 5) and not op & 0x200:
             return "LPM", d, low - 4, 0, 1
+        if low in (6, 7) and not op & 0x200:
+            return "ELPM", d, low - 6, 0, 1
         return ILLEGAL
     if op in _MISC:
         return _MISC[op], 0, 0, 0, 1
@@ -76,7 +78,7 @@ def decode(op: int, following: int, pc: int) -> tuple:
         return "BCLR" if op & 0x80 else "BSET", op >> 4 & 7, 0, 0, 1
     if op & 0xFE0C == 0x940C:
         target = (op >> 3 & 0x3E | op & 1) << 16 | following
-        return "CALL" if op & 2 else "JMP", target % FLASH_WORDS, 0, 0, 2
+        return "CALL" if op & 2 else "JMP", target % flash_words, 0, 0, 2
     if op & 0xFE00 == 0x9400 and op & 15 in _ONE_REGISTER:
         return _ONE_REGISTER[op & 15], d, 0, 0, 1
     if op & 0xFE00 == 0x9600:
