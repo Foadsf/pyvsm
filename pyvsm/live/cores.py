@@ -387,14 +387,17 @@ class CortexLive(_CycleCore):
         self.attach()
 
     def set_inputs(self, volts, vdd):
+        from ..silicon.stm32_chips import ADC_CHANNELS
         self.cpu.vref = vdd or 3.3
-        for name, letter in (("GPIOA", "A"), ("GPIOB", "B")):
+        for letter in "AB":                                 # the ports of the symbol: PC0 to PC5, channels 10 to 15, are missing
             value = 0
             for bit in range(8):
-                v = volts.get(f"P{letter}{bit}", 0.0)
+                pin = f"P{letter}{bit}"
+                v = volts.get(pin, 0.0)
                 value |= (v > vdd / 2) << bit
-                self.cpu.adc_inputs[bit if letter == "A" else 8 + bit] = v
-            self.cpu.gpio[name].ext_in = value
+                if pin in ADC_CHANNELS:
+                    self.cpu.adc_inputs[ADC_CHANNELS[pin]] = v
+            self.cpu.set_port_input(f"GPIO{letter}", value)
 
     def pins(self):
         out = {}
@@ -414,8 +417,9 @@ class CortexLive(_CycleCore):
 
     def input_moved(self, pin, volts):
         if pin not in ("TX", "RX"):
-            port, bit = self.cpu.gpio[f"GPIO{pin[1]}"], int(pin[2:])
-            port.ext_in = port.ext_in & ~(1 << bit) | (volts - self.vss > (self.vdd - self.vss) / 2) << bit
+            name, bit = f"GPIO{pin[1]}", int(pin[2:])
+            old = self.cpu.gpio[name].ext_in
+            self.cpu.set_port_input(name, old & ~(1 << bit) | (volts - self.vss > (self.vdd - self.vss) / 2) << bit)
 
     def receiver_baud(self, pin):
         usart = self.cpu.usarts[self._tx_unit]
@@ -479,11 +483,6 @@ class Stm32Live(CortexLive):
 
     def pins(self):
         return {pin: self.pin_state(pin) for pin in self.io_pins}
-
-    def input_moved(self, pin, volts):
-        name, bit = f"GPIO{pin[1]}", int(pin[2:])
-        old = self.cpu.gpio[name].ext_in
-        self.cpu.set_port_input(name, old & ~(1 << bit) | (volts - self.vss > (self.vdd - self.vss) / 2) << bit)
 
     def _usart(self, pin):
         """Name of the USART that listens to a pin, or None."""
