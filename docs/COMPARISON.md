@@ -6,9 +6,9 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 
 | | PyVSM | Proteus VSM |
 |---|---|---|
-| Controllers | 20 chips of five families: 11 ATmega, 4 of the 8051 family, 3 PIC, STM32F407, MSP430G2553 ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
-| Parts and models | 143 kinds of part, with 540 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
-| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for 13 of the 20 controllers (ATmega, Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the ATmega tried with the 328P) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
+| Controllers | 37 chips of five families: 11 ATmega, 9 STM32, 8 MSP430G2x, 6 of the 8051 family, 3 PIC ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
+| Parts and models | 147 kinds of part, with 557 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
+| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for 28 of the 37 controllers (ATmega, Cortex-M3 and M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the ATmega tried with the 328P) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
 | Peripheral models (displays, SD cards, Ethernet, ...) | [42 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, displays, memories, clocks, CAN, GPS; no Ethernet, no USB | large commercial libraries |
 | Analog engine | ngspice | ProSPICE, commercial |
 | Regression tests of a circuit | [reference results](REFERENCE_RESULTS.md) stored with the project and compared after a change, also from the command line | no figure |

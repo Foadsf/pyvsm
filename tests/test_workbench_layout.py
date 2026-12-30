@@ -358,7 +358,7 @@ def test_every_sample_has_a_picture_and_opens(win, app):
     assert len(names) == len(set(names)) == sum(len(group) for group in win.samples().values())
     assert all(win.sample_circuit(name) is not None for name in names)
     home.search.setText("stm32")
-    assert [n for i, n in enumerate(names) if not home.gallery.item(i).isHidden()] == ["STM32 Source Debugging (RC oscillator)"]
+    assert [n for i, n in enumerate(names) if not home.gallery.item(i).isHidden()] == ["STM32 Source Debugging (RC oscillator)", "STM32F103 Blue Pill (LED, ADC, UART)"]
     home._leave(win.samples()["Basics"]["Op-Amp Amplifier"])
     home._open()
     assert win.project_name == "Op-Amp Amplifier"

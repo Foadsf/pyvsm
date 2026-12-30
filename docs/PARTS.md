@@ -1,6 +1,6 @@
 # Parts library
 
-Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 143 kinds of part and 540 part numbers (287 logic packages, 11 AVR and 4 8051 chips, 10 EEPROM sizes, the rest analog).
+Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 147 kinds of part and 557 part numbers (287 logic packages, 11 AVR, 8 STM32, 7 MSP430 and 6 8051 chips, 10 EEPROM sizes, the rest analog).
 
 ## 74 and 4000 series logic
 

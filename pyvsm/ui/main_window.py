@@ -1654,7 +1654,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
         for comp in self.project_circuit().components.values():
             if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P,
-                             ComponentKind.ATMEGA2560) and comp.params.get("core") != "simavr":
+                             ComponentKind.ATMEGA2560, ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2) and comp.params.get("core") != "simavr":
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out

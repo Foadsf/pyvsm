@@ -1,6 +1,6 @@
 # Compiled processor core
 
-The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M4 (STM32F407) instead. The MSP430, AVR and MCS-51 cores have no compiled version.
+The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M3 and M4 (the STM32 parts) instead. The MSP430, AVR and MCS-51 cores have no compiled version.
 
 ## How it works
 

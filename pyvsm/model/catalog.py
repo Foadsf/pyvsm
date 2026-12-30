@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable
 
-from . import logic_parts
+from . import logic_parts, mcu_variants
 from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
@@ -62,6 +62,7 @@ CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
          K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
          K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
+CHIPS |= mcu_variants.CHIPS
 
 
 def _chip(kind: K) -> ParamSpec:
@@ -75,6 +76,8 @@ def chip_name(comp) -> str:
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
+    if other := mcu_variants.part_of_name(text):
+        return other
     found = re.search(r"ATMEGA(\d+)|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
     if found and found[2]:
         return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[2]}"}
@@ -386,6 +389,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    ParamSpec("clock_hz", "1e6", "number", "MCLK (Hz); about 1 MHz after reset", positive=True),
                    ParamSpec("p1_out", "0", "number", "Initial P1OUT (0..255)")),
                   category="Microcontrollers"),
+    *mcu_variants.specs(ComponentSpec, ParamSpec),
     ComponentSpec(K.OLED_128X64, "OLED", "SSD1306 128x64 I2C Graphical OLED Display",
                   (Pin("SCL", (-6, -3)), Pin("SDA", (-6, -1)), Pin("VCC", (-6, 1)), Pin("GND", (-6, 3))),
                   (ParamSpec("address", "0x3C", "choice", "I2C address", ("0x3C", "0x3D")),

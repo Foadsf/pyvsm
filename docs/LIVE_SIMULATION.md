@@ -52,8 +52,12 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | Part | Runs as | Notes |
 |---|---|---|
 | AT89C51, AT89C52, AT89S51, AT89S52 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART. The 52 types also have 256 bytes of RAM and timer 2 (reload, capture, up and down, counter, baud rate; not its clock output). One part has all ports and the reset pin, a smaller AT89C51 symbol has P1.0 to P1.5 and P3. External memory works as data only, without bus signals on P0 and P2. The watchdog, second data pointer and SPI programming of the S types are missing |
+| AT89C2051, AT89C4051 | built in | the same CPU, timers and UART on ports 1 and 3, 2 or 4 KB of program, and the comparator on P1.0 and P1.1 (no pull-ups there) read as P3.6. No external data memory |
 | STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
+| STM32F103C8, CB, RB | built in | Cortex-M3: floating-point and DSP instructions fault. NVIC, SysTick, GPIO on the port pins, AFIO with remapping, EXTI, USART1-3, TIM1-4, ADC1 and ADC2, SPI1/2 and I2C1/2 as the only controller of a bus. See [STM32 port pins](#stm32-port-pins) |
+| STM32F401CC, F401RE, F405RG, F411CE, F411RE | built in | the Cortex-M4F of the STM32F407 with the memories and port pins of each chip; GPIO, EXTI, USART1, 2, 6 (F405 also 3), TIM1-5, ADC1, SPI1 and I2C1. See [STM32 port pins](#stm32-port-pins) |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
+| MSP430G2211, G2231, G2452, G2253, G2353, G2453, G2513 | built in | the same CPU with the memories, pins (14 or 20 pin package), timers, USCI and ADC10 that each chip has; the UART is on P1.1 and P1.2. The USI (G2231, G2452) and the comparator are not simulated |
 | PyBoard | built in | a Python script, called every simulated millisecond |
 | ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
@@ -73,6 +77,16 @@ Code that runs often is translated to Python functions, and idle loops and delay
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### STM32 port pins
+
+The STM32F103 and the F401, F405 and F411 parts have the pins of their packages: PA0-15, PB0-15 and PC13-15 for the 48 pin F103 (PB11 is missing on the 48 and 64 pin F401 and F411), with PC0-15 and PD2 in addition on the 64 pin chips. A USART, timer, SPI or I2C appears on a pin when the firmware gives the pin to it, as on the chip: alternate function numbers on the F4, output configuration and AFIO_MAPR on the F103. The pins of the debug port are held after a reset until the firmware frees them (SWJ_CFG on the F103, MODER on the F4). The older part *STM32F407VG* with PA0-7, PB0-7, TX and RX is unchanged.
+
+The part parameter *Clock* is the CPU clock that the firmware sets up; if the RCC registers say otherwise (F103: assuming the usual 8 MHz crystal) the part says so. Timer clocks and baud rates follow the APB prescalers.
+
+What the firmware uses and the simulation does not have is reported: a unit of the chip that is missing (for example DMA, RTC, watchdogs, CAN, USB, TIM9-11, SPI2 and I2C2 of the F4, or flash programming), a unit the chip does not have, and within the simulated units DMA requests, input capture, slave and encoder modes of the timers, complementary outputs of TIM1, and ADC triggers other than software. Injected ADC channels are not simulated. The peripherals of these chips were written after the reference manuals and were not compared with a real chip or another simulator.
+
+Sample: **Samples > STM32F103 Blue Pill (LED, ADC, UART)** blinks the LED on PC13, measures a potentiometer on PA0 and sends the value to a terminal; its source is `pyvsm/examples/source_debug/bluepill.c`.
 
 ### Controllers that talk to each other
 
@@ -107,7 +121,7 @@ With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), Cortex-M4 only) the ST
 
 The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
 
-The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
+The Cortex-M core gives the same output as QEMU for the test programs in `tests/fixtures/arm`; 36 randomly generated integer programs at three optimization levels were compared during development. The STM32F103 runs a test program like that with registers of the F1 and gives the output of QEMU's `stm32vldiscovery` machine, and of 667 single 32-bit instructions it faults on those that QEMU refuses on a Cortex-M3; QEMU also runs some DSP instructions there, which the ARM architecture gives to the Cortex-M4 only, and PyVSM faults on them. The F405 and F411 run the Cortex-M4 test programs with the output of QEMU's `netduinoplus2` (an STM32F405). For floating point and DSP, 189 instruction forms were compared on 96 sets of operands each, among them infinities, NaNs, denormal numbers and ties, and also with an interrupt that uses the same registers.
 
 The instructions of the MSP430 and 8051 cores were compared with the processor models that [binspec](https://github.com/Foadsf/binspec) takes from Ghidra: `python scripts/compare_binspec.py msp430 --binspec PROGRAM --replay binspec/tests/replay.py`. All instructions agree in every addressing mode that was tried, alone and in sequences. The few differences were examined one by one and are errors of the reference: `@Rn+` with the same register in the destination, a comparison that overflows, and adding #255 with carry. Ghidra does not model the AC and P flags and the overflow of an addition on the 8051; those, clock cycles and peripherals are tested against computed results only. None of the cores was compared with a real chip.
 

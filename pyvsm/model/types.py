@@ -71,6 +71,10 @@ class ComponentKind(str, Enum):
     PYBOARD = "PYBOARD"
     STM32F407 = "STM32F407"
     MSP430G2553 = "MSP430G2553"
+    STM32F103 = "STM32F103"                 # the parameter "chip" says which one, as for the next three
+    STM32F4 = "STM32F4"
+    MSP430G2 = "MSP430G2"
+    AT89C2051 = "AT89C2051"
     ATMEGA1284P = "ATMEGA1284P"
     AT89S52 = "AT89S52"
     ATMEGA2560 = "ATMEGA2560"
@@ -170,7 +174,8 @@ MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
                        ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
 # Controllers that only the live simulation runs; to a SPICE deck they are pins after a reset.
 BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
-                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.AT89S52))
+                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.AT89S52,
+                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051))
 
 
 def rotate_point(p: Point, rotation_deg: int) -> Point:
