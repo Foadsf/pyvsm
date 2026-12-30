@@ -214,6 +214,9 @@ class ComponentInstance:
         if self.kind is ComponentKind.SHEET_SYMBOL:         # its pins are its ports
             from .hierarchy import port_pins
             return port_pins(self.params)
+        if ":" in self.ref:                                 # one unit of a package
+            from .packages import split, unit_pins
+            return unit_pins(self.kind, self.params, split(self.ref)[1])
         spec = SPECS[self.kind]
         return spec.pins if spec.shape is None else spec.shape(self.params)
 
