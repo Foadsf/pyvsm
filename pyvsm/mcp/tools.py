@@ -196,7 +196,7 @@ class Tools:
         return result
 
     def _nets(self, circuit: CircuitGraph) -> dict[str, list[str]]:
-        ext = extract_netlist(circuit)
+        ext = extract_netlist(circuit, everything=True)
         names = {ext.pin_to_node[pin]: label for label, pin in runs.net_labels(circuit).items()}
         out: dict[str, list[str]] = {}
         for pin, node in ext.pin_to_node.items():
@@ -233,7 +233,7 @@ class Tools:
 
     def _part(self, circuit: CircuitGraph, ref: str) -> dict:
         comp = circuit.components[ref]
-        ext = extract_netlist(circuit)
+        ext = extract_netlist(circuit, everything=True)
         ids = {ext.pin_to_node[pins[0]]: name for name, pins in self._nets(circuit).items()}
         unit = {}
         if ":" in ref:

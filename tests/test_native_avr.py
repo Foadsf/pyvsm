@@ -15,7 +15,7 @@ from avr_random import random_program, small_program
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from pyvsm.silicon import native
 from pyvsm.silicon.avr_chips import ATMEGA328P, CHIPS
-from pyvsm.silicon.avr_core import AvrCore, AVRError
+from pyvsm.silicon.avr_core import DIRTY, AvrCore, AVRError
 from pyvsm.silicon.native import avr as accelerated
 
 if not native.library():
@@ -217,6 +217,14 @@ def test_the_core_waits_when_an_input_is_read_after_an_output_changed():
         found.append((first, whole_state(core)))
     assert found[0] == found[1]
     assert found[1][0]["pc"] == 2 and found[1][1]["cycles"] == 100
+
+
+def test_waiting_events_are_seen_after_one_instruction():
+    cores = pair(assemble("l:", ("NOP",), ("NOP",), ("RJMP", "l")))
+    for core in cores:
+        core.state[DIRTY] = 1
+        core._execute(1000)
+    assert cores[0].cycles == cores[1].cycles == 1
 
 
 def test_waiting_loops_are_skipped():

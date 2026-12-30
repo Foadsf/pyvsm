@@ -16,7 +16,7 @@ _GROUND_NEAR = 6        # a ground symbol within this distance is used again
 def nets(circuit: CircuitGraph) -> set[frozenset[str]]:
     """Connectivity as a set of groups of pins."""
     groups: dict[str, set[str]] = {}
-    for pin, node in extract_netlist(circuit).pin_to_node.items():
+    for pin, node in extract_netlist(circuit, everything=True).pin_to_node.items():
         groups.setdefault(node, set()).add(pin)
     return {frozenset(group) for group in groups.values()}
 
@@ -272,7 +272,7 @@ def _cluster(circuit: CircuitGraph, pin: str) -> tuple[set[str], set[str]]:
 def disconnect(circuit: CircuitGraph, pin: str) -> None:
     """Take one pin off its net; the other pins of the net stay joined."""
     point_of(circuit, pin)
-    ext = extract_netlist(circuit)
+    ext = extract_netlist(circuit, everything=True)
     node = ext.pin_to_node[pin]
     if not any(n == node and p != pin for p, n in ext.pin_to_node.items()):
         return

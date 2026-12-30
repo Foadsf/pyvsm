@@ -101,8 +101,10 @@ class _PointIndex:
         return []
 
 
-def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
-    circuit = circuit.for_simulation()
+def extract_netlist(circuit: CircuitGraph, everything: bool = False) -> ExtractedNetlist:
+    """The nets that the simulation sees; with `everything` also the pins of parts that it leaves out, for editing."""
+    if not everything:
+        circuit = circuit.for_simulation()
     bus = bus_rules.analyse(circuit) if circuit.buses else None
     uf = _UnionFind()
     pin_points: dict[str, Point] = {}

@@ -1530,6 +1530,8 @@ class AvrCore:
         It runs what it can and asks for each access to a peripheral; the CPU state stays over there meanwhile, only the
         cycle counter is brought up to date. The interpreter does the rest."""
         state, go = self.state, context.go
+        if state[DIRTY]:                                    # events are waiting: one instruction, as the interpreter does
+            limit = min(limit, self.cycles + 1)
         context.store(self, limit, first)
         while True:
             why = go()

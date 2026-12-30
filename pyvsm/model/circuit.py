@@ -718,7 +718,7 @@ class CircuitGraph:
 
         def joined() -> set[frozenset[str]]:
             nets: dict[str, set[str]] = {}
-            for pin, node in extract_netlist(self).pin_to_node.items():
+            for pin, node in extract_netlist(self, everything=True).pin_to_node.items():
                 nets.setdefault(node, set()).add(pin)
             return {frozenset(group) for group in nets.values() if len(group) > 1}
         before = joined()

@@ -745,7 +745,9 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         for pid, marker in self._current_markers.items():
             probe = self.circuit.current_probes[pid]
             comp = self.circuit.components[probe.component_ref]
-            if comp.kind == K.RESISTOR:
+            if f"{comp.ref}.{comp.pins[0].name}" not in ext.pin_to_node:      # left out of the simulation
+                value = math.nan
+            elif comp.kind == K.RESISTOR:
                 a, b = (ext.pin_to_node[f"{comp.ref}.{pin}"] for pin in ("A", "B"))
                 value = (volts.get(a, math.nan) - volts.get(b, math.nan)) / parse_spice_value(self._values(comp)["value"])
             else:

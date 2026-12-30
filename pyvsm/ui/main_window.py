@@ -277,7 +277,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         self._set_hint("Ready. F12 runs; select a device to place; click a pin to wire.")
 
     def _has_real_mcu(self) -> bool:
-        return any(component.kind in MCU_KINDS for component in self.circuit.components.values())
+        return any(component.kind in MCU_KINDS for component in self.circuit.for_simulation().components.values())
 
     def _run_is_live(self) -> bool:
         """Run (F12) is a continuous simulation, except without libngspice or with a batch-only part."""
@@ -1577,7 +1577,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
 
     # -------------------------------------------------------- continuous simulation
     def _on_live_frames(self, frames: list[dict]) -> None:
-        terminals = [c.ref for c in self.project_circuit().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        terminals = [c.ref for c in self.project_circuit().for_simulation().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
         for frame in frames:
             for ref, data in frame["serial"].items():
                 if terminals and ref == terminals[0]:
@@ -1801,7 +1801,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         if not self.live.active:
             self._set_hint("Start the simulation (F12) before sending text.")
             return
-        ref = next((c.ref for c in self.project_circuit().components.values()
+        ref = next((c.ref for c in self.project_circuit().for_simulation().components.values()
                     if c.kind == ComponentKind.VIRTUAL_TERMINAL), None)
         self.live.client.send_uart(ref, data)
 
@@ -1920,7 +1920,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
 
     def _update_scope(self, live: bool = False) -> None:
         """Feed the first OSCILLOSCOPE part's A-D nets from the published capture."""
-        scopes = [c for c in self.circuit.components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
+        scopes = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.OSCILLOSCOPE]
         co = self.coordinator
         if not scopes or co is None or co.extracted is None:
             return
@@ -1943,7 +1943,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
 
     def _update_logic_analyser(self, live: bool = False) -> None:
         """Feed the first LOGIC_ANALYSER part's D0-D7 nets from the published capture."""
-        las = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
+        las = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.LOGIC_ANALYSER]
         co = self.coordinator
         if not las or co is None or co.extracted is None:
             return
@@ -1967,7 +1967,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
                                             nets, threshold_v=thr)
 
     def _update_terminal_from_capture(self) -> None:
-        terms = [c for c in self.circuit.components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
+        terms = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]
         lcds = [c for c in self.circuit.components.values() if c.kind == ComponentKind.LCD_16X2]
         co = self.coordinator
         if co is None or co.extracted is None or len(co.history_t) < 4:
@@ -1999,7 +1999,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         if co is None or co.extracted is None or len(co.history_t) < 2:
             return
         ext = co.extracted
-        counters = [c for c in self.circuit.components.values() if c.kind == ComponentKind.COUNTER_TIMER]
+        counters = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.COUNTER_TIMER]
         if counters:
             comp = counters[0]
             node = ext.pin_to_node.get(f"{comp.ref}.IN")
@@ -2028,7 +2028,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
 
         from .protocol_dock import format_i2c_event, format_spi_frame
         all_rows: list[tuple[str, float, str, str]] = []
-        for comp in self.circuit.components.values():
+        for comp in self.circuit.for_simulation().components.values():
             if comp.kind == ComponentKind.I2C_DEBUGGER:
                 scl = ext.pin_to_node.get(f"{comp.ref}.SCL")
                 sda = ext.pin_to_node.get(f"{comp.ref}.SDA")
@@ -2077,7 +2077,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
             node = co.extracted.point_to_node.get(probe.grid_pos)
             if node in volts:
                 watch_vals[probe.label] = format_si(volts[node], "V")
-        everything = self.project_circuit().components
+        everything = self.project_circuit().for_simulation().components
         mcus = [everything[ref]] if ref in everything else [c for c in everything.values() if c.kind in MCU_KINDS]
         pin_rows: list[tuple[str, str, str, str]] = []
         if mcus:

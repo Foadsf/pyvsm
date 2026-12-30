@@ -1,14 +1,22 @@
 """Parts that stay on the sheet while the simulation or the parts list leaves them out."""
 from __future__ import annotations
 
+import json
+import shutil
+from pathlib import Path
+
 import pytest
 from PySide6.QtWidgets import QApplication, QMenu
 
+from pyvsm.engine import SimulationError, sweeps
 from pyvsm.engine import analysis as runs
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
+from pyvsm.link.simulation import LinkSimulation
 from pyvsm.live.session import LiveSession
+from pyvsm.mcp import editing
 from pyvsm.mcp.safety import Workspace
 from pyvsm.mcp.tools import Tools
+from pyvsm.mcu.common import MCUError
 from pyvsm.model import CircuitGraph, load_project, save_project
 from pyvsm.model.demos import voltage_divider
 from pyvsm.model.engineering_tools import diff_circuits, generate_bom
@@ -130,3 +138,97 @@ def test_the_tools_for_agents(tmp_path):
     tools.component_add("RESISTOR", ref="R1")
     assert tools.component_set("R1", simulated=False)["simulated"] is False
     assert "simulated" not in tools.component_set("R1", simulated=True)
+
+
+def with_a_first_source() -> CircuitGraph:
+    """The loaded divider behind another source, V0, which comes first in the list and drives nothing."""
+    c = CircuitGraph()
+    c.add_component(K.V_SOURCE, (0, 10), ref="V0")
+    c.add_component(K.V_SOURCE, (10, 10), ref="V1")
+    c.add_component(K.RESISTOR, (20, 6), ref="R1")
+    for k, ref in enumerate(("R2", "R3")):
+        c.add_component(K.RESISTOR, (30 + 10 * k, 10), 90, ref=ref)
+    editing.connect(c, ["V1.+", "R1.A"])
+    editing.connect(c, ["R1.B", "R2.A"])
+    editing.connect(c, ["R2.A", "R3.A"])
+    for pin in ("V0.-", "V1.-", "R2.B", "R3.B"):
+        editing.ground(c, pin)
+    c.add_probe(editing.point_of(c, "R1.B"), "out")
+    c.set_use(["V0", "R3"], simulated=False)
+    return c
+
+
+@solver
+def test_sweeps_take_their_source_and_parts_from_what_is_simulated():
+    c, engine = with_a_first_source(), LibNgspiceEngine()
+    transfer = sweeps.run_transfer_function(engine, c)
+    named = sweeps.run_transfer_function(engine, c, input_source="V1")
+    assert transfer.input_source == "V1" and transfer.dc_gain == pytest.approx(named.dc_gain) and transfer.dc_gain > 0.1
+    with pytest.raises(SimulationError, match="V0"):
+        sweeps.run_transfer_function(engine, c, input_source="V0")
+    with pytest.raises(SimulationError, match="R3"):
+        sweeps.run_parametric_sweep(engine, c, "R3", "value", ["1k", "2k"])
+    assert sweeps.run_monte_carlo(engine, c, runs=2).curves
+    assert sweeps.run_temperature_sweep(engine, c, [25.0], analysis="dc").curves
+
+
+def test_a_changed_shape_respects_the_wires_of_a_part_that_is_left_out():
+    c = CircuitGraph()
+    c.add_component(K.LOGIC_IC, (10, 10), ref="U1", params={"device": "74HC00"})
+    c.add_component(K.RESISTOR, (60, 40), ref="R1")
+    c.add_wire_path([editing.point_of(c, f"U1.{c.components['U1'].pins[-1].name}"), editing.point_of(c, "R1.A")])
+    for simulated in (True, False):
+        c.set_use(["U1"], simulated=simulated)
+        with pytest.raises(ValueError):
+            c.set_params("U1", {"device": "74HC138"})
+
+
+def test_agents_can_wire_a_part_that_is_left_out():
+    c = loaded()
+    c.set_use(["R3"], simulated=False)
+    editing.disconnect(c, "R3.A")
+    assert extract_netlist(c, everything=True).pin_to_node["R3.A"] != extract_netlist(c).pin_to_node["R2.A"]
+    editing.connect(c, ["R3.A", "R1.A"])
+    assert extract_netlist(c, everything=True).pin_to_node["R3.A"] == extract_netlist(c).pin_to_node["R1.A"]
+
+
+@solver
+def test_probes_and_instruments_that_are_left_out_stay_quiet():
+    app = QApplication.instance() or QApplication([])
+    c = loaded()
+    c.add_current_probe("R3", "load")
+    for k, kind in enumerate((K.OSCILLOSCOPE, K.LOGIC_ANALYSER, K.VIRTUAL_TERMINAL, K.COUNTER_TIMER)):
+        c.add_component(kind, (60, 20 * k), ref=f"X{k}")
+    c.set_use(["R3", "X0", "X1", "X2", "X3"], simulated=False)
+    window = MainWindow(circuit=c)
+    window.suppress_dialogs = True
+    window.show()
+    app.processEvents()
+    try:
+        window.coordinator.solve_dc(c)
+        window.scene.apply_results(extract_netlist(c), {}, {})
+        window._update_scope()
+        window._update_logic_analyser()
+    finally:
+        window.stop()
+        window._saved_snapshot = window._project_state()
+        window.close()
+        app.processEvents()
+
+
+@solver
+def test_the_plant_of_a_board_link_leaves_it_out(tmp_path):
+    source = Path(sweeps.__file__).parents[1] / "mcu" / "examples" / "ATMEGA328P" / "uno_io"
+    plant = shutil.copytree(source, tmp_path / "p") / "uno_io.json"
+    data = json.loads(plant.read_text(encoding="utf-8"))
+    parts = data["components"] if "components" in data else data["sheets"][0]["circuit"]["components"]
+    parts.append({"ref": "C99", "kind": "CAPACITOR", "grid_pos": [200, 200], "simulated": False, "params": {"value": "1u"}})
+    plant.write_text(json.dumps(data), encoding="utf-8")
+    try:
+        link = LinkSimulation(plant, engine=LibNgspiceEngine())
+    except MCUError as exc:
+        pytest.skip(f"simavr is not installed: {exc}")
+    try:
+        assert "C99" not in link.circuit.components
+    finally:
+        link.close()
