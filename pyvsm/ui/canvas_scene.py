@@ -17,6 +17,7 @@ from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si,
 from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
 from ..model.part_numbers import RELAYS
+from ..model.routing import Obstacles, body
 from .buses import BUS, SHEET, SchematicTools, entry_route
 from .device_symbols import symbol_rect
 from .drawing import DEFAULT_STYLE, DrawingItem, refresh_drawings
@@ -35,6 +36,8 @@ class _Connections:
         self._rows: dict[int, list[tuple[int, int]]] = {}       # y -> x ranges of horizontal wires
         self._columns: dict[int, list[tuple[int, int]]] = {}    # x -> y ranges of vertical wires
         self.pins: set[Point] = set()
+        self._parts = tuple(circuit.components.values())
+        self._obstacles: Obstacles | None = None
         for comp in circuit.components.values():
             for p in comp.world_pins().values():
                 self.pins.add(p)
@@ -47,6 +50,12 @@ class _Connections:
                 self._rows.setdefault(a[1], []).append((min(a[0], b[0]), max(a[0], b[0])))
             elif a[0] == b[0]:
                 self._columns.setdefault(a[0], []).append((min(a[1], b[1]), max(a[1], b[1])))
+
+    def route(self, a: Point, b: Point) -> list[Point]:
+        """The corners of a new wire, see `model.routing`."""
+        if self._obstacles is None:                             # not needed until somebody draws a wire
+            self._obstacles = Obstacles(self.ends, self._rows, self._columns, filter(None, map(body, self._parts)))
+        return self._obstacles.route(a, b)
 
     def on_wire(self, p: Point) -> bool:
         """Between the two ends of a wire."""
@@ -732,12 +741,10 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         self._ghost.setZValue(10)
 
     def _route(self, a: Point, b: Point) -> list[Point]:
-        """Orthogonal L-route: horizontal first, then vertical. A wire enters a bus at 45 degrees."""
+        """Across and then down where that is free, else around what is there. A wire enters a bus at 45 degrees."""
         if self._wire_start is not None and self.on_bus(b):
             return entry_route(a, b, self._bus_lines, self.circuit.buses)
-        if a[0] == b[0] or a[1] == b[1]:
-            return [a, b]
-        return [a, (b[0], a[1]), b]
+        return (self._index or _Connections(self.circuit)).route(a, b) if a != b else [a, b]
 
     def _show_snap(self, pt: Point | None) -> None:
         if self._snap_marker is None:

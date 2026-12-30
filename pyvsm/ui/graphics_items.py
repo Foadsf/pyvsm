@@ -143,6 +143,8 @@ def drawn_rect(comp: ComponentInstance) -> QRectF:
 class ComponentItem(QGraphicsObject):
     """One schematic part. Drawn in unrotated local coordinates; Qt rotation matches model rotation."""
 
+    _outline = QRectF()             # until the part is measured
+
     def __init__(self, comp: ComponentInstance, scene_ref) -> None:
         super().__init__()
         self.comp = comp
@@ -260,6 +262,7 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-56, -22, 110, 44)  # the generator flag lies left of its terminal
         if comp.device:
             self._rect = drawn_rect(comp)
+        self._outline = self._measure()
         self._drag_pot = False
 
     def adopt(self, comp: ComponentInstance) -> None:
@@ -268,6 +271,8 @@ class ComponentItem(QGraphicsObject):
         if comp.kind == K.SERVO_MOTOR and angle != self._given_angle:       # else a run may have turned it
             self._given_angle, self.servo_angle = angle, float(angle)
         self.comp = comp
+        self.prepareGeometryChange()
+        self._outline = self._measure()
         if self.pos() != to_px(comp.grid_pos):
             self.setPos(to_px(comp.grid_pos))
         self.update()
@@ -280,6 +285,11 @@ class ComponentItem(QGraphicsObject):
 
     # ------------------------------------------------------------- geometry
     def boundingRect(self) -> QRectF:
+        # Not worked out from the part each time: the model turns and renames parts before the scene hears of it, and
+        # an outline that changes behind the back of the scene's index leaves it with pointers to deleted items.
+        return self._outline
+
+    def _measure(self) -> QRectF:
         # Include the upright reference/value text, so moving a part never leaves stale label pixels.
         area = self._rect
         if self.comp.kind == K.SHEET_SYMBOL:        # name above, circuit below, as long as they are

@@ -14,6 +14,7 @@ import numpy as np
 
 from .io import load_complete_circuit
 from .measure import compact, envelope
+from .sheets import read_project
 
 KEY = "reference"
 VERSION = 1
@@ -202,13 +203,13 @@ def report_text(report: dict) -> str:
 # ------------------------------------------------------------------ project files
 def stored(path: str | Path) -> dict | None:
     """The reference of a project file, or None."""
-    return json.loads(Path(path).read_text(encoding="utf-8")).get(KEY)
+    return read_project(path).get(KEY)
 
 
 def store(path: str | Path, reference: dict) -> None:
     """Write a reference into a project file; everything else stays as it is."""
     path = Path(path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_project(path)
     data[KEY] = reference
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")

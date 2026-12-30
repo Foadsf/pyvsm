@@ -94,6 +94,7 @@ class PaletteDock(QDockWidget):
         self.mode = "device"
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search devices...")
+        self.search.setAccessibleName("Search devices")
         self.search.setClearButtonEnabled(True)
         self.search.setToolTip("Filter by device name or category; Enter selects the first match")
         self.search.textChanged.connect(self._filter)

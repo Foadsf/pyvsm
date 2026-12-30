@@ -79,6 +79,7 @@ class BomExplorerDialog(QDialog):
         self.search = QLineEdit()
         self.search.setObjectName("bomSearch")
         self.search.setPlaceholderText("Filter by reference, part type, value, or net...")
+        self.search.setAccessibleName("Filter parts")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
 
@@ -248,6 +249,7 @@ class PickDeviceDialog(QDialog):
         self.search = QLineEdit()
         self.search.setObjectName("pickSearch")
         self.search.setPlaceholderText("Part number or words (74HC138, rail to rail, mosfet 60 V, zener)...")
+        self.search.setAccessibleName("Search devices")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
 
@@ -606,6 +608,7 @@ class LibraryManagerDialog(QDialog):
         self.search = QLineEdit()
         self.search.setObjectName("libSearch")
         self.search.setPlaceholderText("Filter across schematic parts, SPICE models (1N4733A, IRLZ44N, 12AX7...), and ICs...")
+        self.search.setAccessibleName("Filter model library")
         self.search.textChanged.connect(self._filter)
 
         self.tabs = QTabWidget()

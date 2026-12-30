@@ -62,7 +62,7 @@ class TransientRunner:
         if cancelled():
             raise SimulationError("transient capture cancelled; partial data discarded")
         SimulationCoordinator._validate_result(result, ext)
-        if abs(result.time_s[-1] - duration) > max(1e-12, duration * 1e-8):
+        if abs(result.time_s[-1] - duration) > max(1e-12, duration * 1e-8, 0.01 * step):        # see LibNgspiceEngine
             raise SimulationError("native transient ended before the requested stop time")
         if len(result.time_s) > 1000000:
             raise SimulationError("native transient returned more than 1000000 samples")

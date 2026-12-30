@@ -26,6 +26,8 @@ def create_examples(directory):
 
 
 def simulate(project, duration, step, output=None):
+    if output and not Path(output).resolve().parent.is_dir():       # before a long capture, not after it
+        raise ValueError(f"the folder of {output} does not exist")
     circuit = load_complete_circuit(project)
     from ..live.capture import capture_runner
     runner = capture_runner(circuit)

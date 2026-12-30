@@ -15,6 +15,7 @@ from typing import Any, Iterable
 from . import hierarchy
 from .circuit import CircuitGraph
 
+SCHEMA = 1                      # of a project file
 SHEET_PITCH = 1_000_000         # grid units between two sheets in the common plane
 
 Sheet = tuple[str, dict[str, Any]]
@@ -155,10 +156,31 @@ def _firmware(circuit: dict[str, Any], convert) -> dict[str, Any]:
     return {**circuit, "components": components}
 
 
+def read_project(path: str | Path) -> dict:
+    """The contents of a project file. ValueError, with the name of the file, if it is something else."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:                               # no JSON, or not even text
+        raise ValueError(f"{path.name} is not a PyVSM project, or it is damaged: {exc}") from exc
+    if not isinstance(data, dict) or "schema" not in data:
+        raise ValueError(f"{path.name} is not a PyVSM project")
+    if data["schema"] != SCHEMA:
+        raise ValueError(f"{path.name} has the project schema {data['schema']!r}; this version of PyVSM reads {SCHEMA}")
+    return data
+
+
 def load_sheets(path: str | Path) -> list[Sheet]:
     """All sheets of a project file, checked, with absolute firmware paths."""
     path = Path(path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_project(path)
+    try:
+        return _sheets_of(data, path.resolve().parent)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{path.name} is damaged: {type(exc).__name__} {exc}") from exc
+
+
+def _sheets_of(data: dict, directory: Path) -> list[Sheet]:
     entries = data.get("sheets") or [{"name": "ROOT SHEET 1", "circuit": data}]
     if not isinstance(entries, list) or any(not isinstance(e, dict) or "name" not in e or
                                             not isinstance(e.get("circuit"), dict) for e in entries):
@@ -166,9 +188,9 @@ def load_sheets(path: str | Path) -> list[Sheet]:
     sheets = []
     for entry in entries:
         checked = CircuitGraph()
-        checked.load_dict(absolute_firmware(entry["circuit"], path.resolve().parent))
+        checked.load_dict(absolute_firmware(entry["circuit"], directory))
         sheets.append((str(entry["name"]), checked.to_dict()))
     return sheets
 
 
-__all__ = ["Sheet", "absolute_firmware", "flatten", "load_sheets", "relative_firmware", "sheet_view", "unique_refs"]
+__all__ = ["Sheet", "absolute_firmware", "flatten", "load_sheets", "read_project", "relative_firmware", "sheet_view", "unique_refs"]

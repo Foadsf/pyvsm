@@ -23,6 +23,7 @@ class SheetSymbolDialog(QDialog):
             box.setValue(value)
         self.ports = QPlainTextEdit(ports)
         self.ports.setPlaceholderText("IN in\nOUT out\nD[0..7] bidir right 4")
+        self.ports.setAccessibleName("Ports")
         form = QFormLayout()
         form.addRow("Sheet name", self.name)
         form.addRow("Circuit name", self.circuit)
@@ -331,7 +332,7 @@ class HierarchyMixin:
         return True
 
     def edit_part(self, ref: str) -> None:
-        from .dialogs import edit_component
+        from .palette_dock import edit_component
         if self.circuit.components[ref].kind == K.SHEET_SYMBOL:
             self.edit_sheet_symbol(ref)
         else:

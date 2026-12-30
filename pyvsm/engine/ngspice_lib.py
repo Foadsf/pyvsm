@@ -240,8 +240,11 @@ class LibNgspiceEngine(SimulationEngine):
         time = lib.ngGet_Vec_Info(plot + b".time") if cards else None
         if not time or not time.contents.v_realdata:
             return 0
-        end = float(cards[-1][2]) * (1 - 1e-9)          # the card is written by `tran_card`
-        return next((k + 1 for k in range(time.contents.v_length) if time.contents.v_realdata[k] >= end), 0)
+        step, stop = float(cards[-1][1]), float(cards[-1][2])       # the card is written by `tran_card`
+        values, count = time.contents.v_realdata, time.contents.v_length
+        reached = next((k + 1 for k in range(count) if values[k] >= stop * (1 - 1e-9)), 0)
+        # Diodes have stopped it 0.003 steps before the end.
+        return reached or (count if count and values[count - 1] >= stop - 0.01 * step else 0)
 
     def _run(self, deck: str) -> SimulationResult:
         # Guard against degenerate all-ground decks that have no non-ground nodes (libngspice null matrix crash).

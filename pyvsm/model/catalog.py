@@ -10,7 +10,7 @@ from . import logic_parts
 from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
-from .units import parse_spice_value
+from .units import parse_spice_value, plain_value
 
 
 @dataclass(frozen=True)
@@ -619,6 +619,8 @@ def validate_param(spec: ParamSpec, text: Any) -> Any:
         if found is None:
             raise ValueError(f"{spec.label}: choose one of {', '.join(spec.choices)}")
         return found
+    if spec.kind in ("value", "number"):
+        text = plain_value(text)
     if spec.kind == "value":
         if parse_spice_value(text) <= 0:
             raise ValueError(f"{spec.label}: must be > 0")

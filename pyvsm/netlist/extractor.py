@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 
 from ..model import BUILT_IN_MCUS, DEVICE_KINDS, CircuitGraph, ComponentKind, Point
 from ..model import buses as bus_rules
+from ..model.catalog import SPECS
+from ..model.units import reads_as_milli
 
 GROUND = "0"
 
@@ -229,6 +231,14 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         return
     if not out.has_ground:
         diags.append(Diagnostic("error", "ERC_NO_GROUND", "No GND symbol: SPICE needs a reference node."))
+    for ref, comp in circuit.components.items():
+        if comp.kind in SPECS:
+            for spec in SPECS[comp.kind].params:
+                text = comp.params.get(spec.name)
+                if spec.kind in ("value", "number") and reads_as_milli(text):
+                    number = text.strip()[:-1].strip()
+                    diags.append(Diagnostic("warning", "ERC_MILLI", f"{ref}: {text} means {number} milli, as in SPICE. "
+                                            f"Write {number}Meg for a million, or {number}m to end this message.", [ref]))
     pins_per_node: dict[str, int] = {}
     for node in out.pin_to_node.values():
         pins_per_node[node] = pins_per_node.get(node, 0) + 1

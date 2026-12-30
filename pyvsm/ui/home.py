@@ -45,14 +45,14 @@ class HomeDialog(QDialog):
         sub.setObjectName("Hint")
         self.recent = QListWidget()
         for path in window._recent_files:
-            item = QListWidgetItem(Path(path).name)
+            item = QListWidgetItem(window.short_path(path))
             item.setToolTip(path)
             item.setData(Qt.UserRole, path)
             if not Path(path).is_file():
                 item.setFlags(Qt.NoItemFlags)
                 item.setToolTip(f"{path}\nnot found")
             self.recent.addItem(item)
-        self.recent.itemActivated.connect(lambda it: self._leave(lambda: window.open_project(it.data(Qt.UserRole))))
+        self.recent.itemActivated.connect(lambda it: self._leave(lambda: window.open_or_tell(it.data(Qt.UserRole))))
         left = QVBoxLayout()
         left.addWidget(title)
         left.addWidget(sub)
@@ -68,6 +68,7 @@ class HomeDialog(QDialog):
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search samples: LED, sensor, filter, STM32 ...")
+        self.search.setAccessibleName("Search samples")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         self.gallery = QListWidget()

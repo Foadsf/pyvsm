@@ -58,6 +58,7 @@ class VirtualTerminalDock(QDockWidget):
         self.input_edit = QLineEdit()
         self.input_edit.setObjectName("terminalInput")
         self.input_edit.setPlaceholderText("Type serial TX text and press Enter...")
+        self.input_edit.setAccessibleName("Serial text to send")
         self.input_edit.returnPressed.connect(self._send_tx)
         self.send_btn = QPushButton("Send")
         self.send_btn.setObjectName("terminalSend")

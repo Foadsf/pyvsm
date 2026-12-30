@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 import argparse
+import io
+import sys
 from pathlib import Path
 import os
 
@@ -55,10 +56,14 @@ def _reference(args, parser) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    for stream in (sys.stdout, sys.stderr):
+        # Into a file or a pipe Windows writes its old code page, which has no Ω and ends the program.
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
     if argv == ["--live-worker"]:              # started by the window, talks a binary protocol
         from .live.worker import main as live_worker
         return live_worker()
-    parser = argparse.ArgumentParser(description="PyVSM circuit simulation MVP")
+    parser = argparse.ArgumentParser(prog="pyvsm", description="PyVSM circuit simulation MVP")
     parser.add_argument("project", nargs="?", help="JSON schematic to open")
     parser.add_argument("--version", action="version", version=f"PyVSM {__version__}")
     parser.add_argument("--check-backends", action="store_true", help="report ngspice availability")
@@ -186,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
+    from .ui.errors import ErrorReport
     from .ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -202,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
             app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("PyVSM")
     window = MainWindow()
+    ErrorReport(window).install()
     window.restore_preferences()            # before a project is opened, which belongs into the list of recent ones
     if args.project:
         try:
