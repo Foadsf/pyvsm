@@ -52,16 +52,21 @@ def _mcu_params(clock: str) -> tuple[ParamSpec, ...]:
 
 
 def _port_pins(supply: tuple[str, ...], ports: tuple[tuple[str, int], ...], pitch: int = 2) -> tuple[Pin, ...]:
-    names = [*supply, *(f"{port}{i}" for port, count in ports for i in range(count))]
+    """`ports`: (name, number of its pins) or (name, their numbers)."""
+    names = [*supply, *(f"{port}{i}" for port, bits in ports for i in (range(bits) if isinstance(bits, int) else bits))]
     rows = (len(names) + 1) // 2
     return tuple(Pin(name, (-4 if index < rows else 4, pitch * (index % rows) - pitch * (rows - 1) // 2))
                  for index, name in enumerate(names))
 
 
 # The chips of each part. Those of one part have the same pins; most differ in their memories only.
-CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
-         K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
+CHIPS = {K.ATMEGA328P: ("ATmega8", "ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
+         K.ATMEGA1284P: ("ATmega16", "ATmega32", "ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
          K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
+         K.ATTINY85: ("ATtiny13", "ATtiny25", "ATtiny45", "ATtiny85"),
+         K.ATTINY84: ("ATtiny24", "ATtiny44", "ATtiny84"),
+         K.ATTINY2313: ("ATtiny4313", "ATtiny2313"),
+         K.ATMEGA32U4: ("ATmega32U4",),
          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
 
 
@@ -76,15 +81,16 @@ def chip_name(comp) -> str:
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
-    found = re.search(r"ATMEGA(\d+)|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
-    if found and found[2]:
-        return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[2]}"}
+    # The number, and the "U4" that makes another chip of it; letters for the package or the voltage may follow.
+    found = re.search(r"AT(MEGA|TINY)(\d+)(U\d)?|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
+    if found and found[4]:
+        return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[4]}"}
     for kind, chips in CHIPS.items():
         for chip in chips:
-            if found and chip.startswith("ATmega") and re.sub(r"\D", "", chip) == found[1]:
+            own = re.match(r"AT(MEGA|TINY)(\d+)(U\d)?", chip.upper())
+            if found and own and own.groups() == found.groups()[:3]:
                 return kind, {"chip": chip}
     return None
-
 
 
 _PWM = ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))
@@ -182,18 +188,30 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                    Pin("GP3", (-3, 3)), Pin("GP2", (3, 3)), Pin("GP1", (3, 1)),
                    Pin("GP0", (3, -1)), Pin("VSS", (3, -3))), _mcu_params("4e6"),
                   category="Microcontrollers"),
-    ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
+    ComponentSpec(K.ATMEGA328P, "U", "ATmega328P (also 8 / 48 / 88 / 168)",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA328P),
                    ParamSpec("core", "built-in", "choice", "Core for Run; Capture uses simavr if it is installed", ("built-in", "simavr")),
                    _PWM),
                   category="Microcontrollers"),
-    ComponentSpec(K.ATMEGA1284P, "U", "ATmega164P / 324P / 644P / 1284P (built-in core)",
+    ComponentSpec(K.ATMEGA1284P, "U", "ATmega16 / 32 / 164P / 324P / 644P / 1284P (built-in core)",
                   _port_pins(("VCC", "GND", "RESET"), (("PA", 8), ("PB", 8), ("PC", 8), ("PD", 8))),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA1284P), _PWM), category="Microcontrollers"),
     ComponentSpec(K.ATMEGA2560, "U", "ATmega640 / 1280 / 2560, as in the Arduino Mega (built-in core)",
                   _port_pins(("VCC", "GND", "RESET"), tuple((f"P{port}", 6 if port == "G" else 8) for port in "ABCDEFGHJKL"), 1),
                   (*_mcu_params("16e6"), _chip(K.ATMEGA2560), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY85, "U", "ATtiny13 / 25 / 45 / 85, 8 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PB", 6),)),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY85), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY84, "U", "ATtiny24 / 44 / 84, 14 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PA", 8), ("PB", 4))),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY84), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATTINY2313, "U", "ATtiny2313 / 4313, 20 pins (built-in core)",
+                  _port_pins(("VCC", "GND"), (("PA", 3), ("PB", 8), ("PD", 7))),
+                  (*_mcu_params("8e6"), _chip(K.ATTINY2313), _PWM), category="Microcontrollers"),
+    ComponentSpec(K.ATMEGA32U4, "U", "ATmega32U4 without its USB, as in the Arduino Leonardo (built-in core)",
+                  _port_pins(("VCC", "GND", "RESET"), (("PB", 8), ("PC", (6, 7)), ("PD", 8), ("PE", (2, 6)), ("PF", (0, 1, 4, 5, 6, 7)))),
+                  (*_mcu_params("16e6"), _chip(K.ATMEGA32U4), _PWM), category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",
                   _port_pins(("VDD", "VSS"), (("RA", 6), ("RB", 8), ("RC", 8),
                                                ("RD", 8), ("RE", 3))), _mcu_params("4e6"),

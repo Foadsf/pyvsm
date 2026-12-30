@@ -76,6 +76,10 @@ class ComponentKind(str, Enum):
     ATMEGA1284P = "ATMEGA1284P"
     AT89S52 = "AT89S52"
     ATMEGA2560 = "ATMEGA2560"
+    ATTINY85 = "ATTINY85"                   # 8 pins: ATtiny13, 25, 45, 85
+    ATTINY84 = "ATTINY84"                   # 14 pins: ATtiny24, 44, 84
+    ATTINY2313 = "ATTINY2313"               # 20 pins: ATtiny2313, 4313
+    ATMEGA32U4 = "ATMEGA32U4"
     OLED_128X64 = "OLED_128X64"
     CAN_TRANSCEIVER = "CAN_TRANSCEIVER"
     AND2 = "AND2"
@@ -172,7 +176,11 @@ MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
                        ComponentKind.PIC18F452, ComponentKind.PIC16F84A))
 # Controllers that only the live simulation runs; to a SPICE deck they are pins after a reset.
 BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
-                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.AT89S52))
+                           ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85, ComponentKind.ATTINY84,
+                           ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4, ComponentKind.AT89S52))
+# The AVR parts, all on the built-in core (the ATmega328P part can also use libsimavr).
+AVR_KINDS = frozenset((ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85,
+                       ComponentKind.ATTINY84, ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4))
 
 
 def rotate_point(p: Point, rotation_deg: int) -> Point:

@@ -10,7 +10,7 @@ import sys
 
 import pytest
 from avr_asm import assemble
-from avr_random import random_program
+from avr_random import random_program, small_program
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from pyvsm.silicon import native
@@ -68,7 +68,8 @@ def same(cores) -> None:
 @pytest.mark.parametrize("chip", CHIPS)
 @pytest.mark.parametrize("seed", range(6 * FUZZ))
 def test_programs(chip, seed):
-    cores = pair(random_program(1000 + seed, chip=CHIPS[chip]), CHIPS[chip])
+    part = CHIPS[chip]
+    cores = pair(small_program(seed, part) if part.missing or part.sp_zero else random_program(1000 + seed, chip=part), part)
     pieces, at = random.Random(seed), 0
     for _ in range(30):
         at += pieces.choice((1, 2, 7, 100, 1000, 5000, 20000))
@@ -114,7 +115,7 @@ def test_one_instruction_with_any_state(chip):
             at = 2 * given["pc"]
             core.flash[at:at + 4] = op.to_bytes(2, "little") + following.to_bytes(2, "little")
             core._program_changed()
-            core.set_input("D", inputs)
+            core.set_input("B", inputs)
             core.state[1] = 0
             try:
                 core._execute(core.cycles + 1)

@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from ..model import ComponentKind as K, chip_name, parse_spice_value
+from ..model import AVR_KINDS, ComponentKind as K, chip_name, parse_spice_value
 from ..mcu.common import Drive, MCUError
 
 R_DRIVE, R_PULL, R_OFF = 100.0, 20e3, 1e9
@@ -511,7 +511,9 @@ class AvrLive(_CycleCore):
     # Flash, decoded and translated code stay; the timers hold the CPU and are saved on their own.
     constant = _CycleCore.constant | {"_decoded", "_handlers", "_writers", "_heat", "blocks", "timers", "_timer_of_pin", "_timer_at",
                                       "_listeners", "chip", "names", "_place", "_pin_at", "_port_bit", "pin_registers", "flag_registers",
-                                      "volatile", "_requests", "_numbers", "_usarts", "_rx_pins", "_tx_pins"}
+                                      "volatile", "_requests", "_numbers", "_usarts", "_rx_pins", "_tx_pins", "plain", "_units",
+                                      "_levelled", "_enables", "_watched_pins", "_usi", "counters", "_capturer", "_sources", "_timer_flags",
+                                      "_acks"}
     _STATES = {2: HIGH, 1: PULL_UP, 0: FLOATING, -2: LOW}
 
     def state_of(self, code) -> PinState:
@@ -554,8 +556,8 @@ class AvrLive(_CycleCore):
         self.cpu.state[1] = 1
 
     def receiver_baud(self, pin):
-        for n, (base, receiver, _) in enumerate(self.cpu.chip.usarts):
-            if receiver == pin and self.cpu.mem[base + 1] & 0x10:
+        for n, (_, receiver, _) in enumerate(self.cpu.chip.usarts):
+            if receiver == pin and self.cpu.mem[self.cpu._units[n][1]] & 0x10:
                 return self.cycle_hz / self.cpu._bit_cycles(n)
         return 0.0
 
@@ -563,13 +565,13 @@ class AvrLive(_CycleCore):
         self.cpu.send_uart([value], [receiver for _, receiver, _ in self.cpu.chip.usarts].index(pin))
 
     def receiver_bits(self, pin):
-        base = next(base for base, receiver, _ in self.cpu.chip.usarts if receiver == pin)
-        return self.cpu._data_bits(base) + (self.cpu.mem[base + 2] >> 5 & 1)
+        n = self.receivers.index(pin)
+        return self.cpu._data_bits(n) + (self.cpu.formats[n] >> 5 & 1)
 
     def arrived(self, pin, value):
         cpu = self.cpu
-        n, base = next((n, base) for n, (base, receiver, _) in enumerate(cpu.chip.usarts) if receiver == pin)
-        data, control = cpu._data_bits(base), cpu.mem[base + 2]
+        n = self.receivers.index(pin)
+        base, data, control = cpu._units[n][0], cpu._data_bits(n), cpu.formats[n]
         wrong = control & 0x20 and value.bit_count() & 1 != control >> 4 & 1
         cpu.send_uart([value & (1 << data) - 1 | bool(wrong) << 9], n)
         if not cpu.mem[base] & 0x80:                        # else it waits until the program has read the last one
@@ -582,6 +584,8 @@ class AvrLive(_CycleCore):
             raise MCUError(f"{self.ref}: the supply must be within 1.8..5.5 V, measured {vdd:.3g} V")
         cpu.hold_reset(vdd < 1.8 or volts.get(chip.reset or "RESET", vdd) < 0.2 * vdd)
         cpu.set_analog([volts.get(pin, 0.0) for pin in chip.adc], vdd)
+        if chip.aref:
+            cpu.aref = volts.get(chip.aref, 0.0)
         low, high = 0.4 * vdd, 0.6 * vdd
         before, values, places = cpu.external, dict.fromkeys(cpu.external, 0), self._places
         for name, level in volts.items():
@@ -845,7 +849,7 @@ def unit_volts(unit, pin: str) -> float | None:
 
 
 CORES = {K.AT89C51: Mcs51Live, K.AT89S52: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
-         K.ATMEGA328P: AvrLive, K.ATMEGA1284P: AvrLive, K.ATMEGA2560: AvrLive, K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+         **dict.fromkeys(AVR_KINDS, AvrLive), K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
 
 
 def make_core(comp, base_dir: Path) -> LiveCore:

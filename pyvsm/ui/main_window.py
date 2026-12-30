@@ -18,7 +18,7 @@ from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, 
 from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
-from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
+from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_complete_circuit, load_project,
                      parse_spice_value, save_project)
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
@@ -1657,8 +1657,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
         """Controllers with source-level debugging and their firmware files."""
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
         for comp in self.project_circuit().components.values():
-            if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P,
-                             ComponentKind.ATMEGA2560) and comp.params.get("core") != "simavr":
+            if comp.kind in (ComponentKind.STM32F407, ComponentKind.MSP430G2553, *AVR_KINDS) and comp.params.get("core") != "simavr":
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out

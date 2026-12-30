@@ -6,6 +6,8 @@ HERE = Path(__file__).resolve().parent
 
 for source in sorted(HERE.glob("*.c")):
     elf = source.with_suffix(".elf")
-    subprocess.run(["avr-gcc", "-mmcu=atmega328p", "-Os", "-std=gnu11", "-Wall", "-Wno-unused-function", "-o", elf, source], check=True)
+    first = source.read_text(encoding="utf-8").partition("\n")[0]
+    mcu = first.removeprefix("// mcu:").strip() if first.startswith("// mcu:") else "atmega328p"
+    subprocess.run(["avr-gcc", f"-mmcu={mcu}", "-Os", "-std=gnu11", "-Wall", "-Wno-unused-function", "-o", elf, source], check=True)
     subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", elf, source.with_suffix(".hex")], check=True)
     elf.unlink()

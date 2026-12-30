@@ -1316,6 +1316,15 @@ class ComponentItem(QGraphicsObject):
         p.restore()
 
     _draw_atmega2560 = _draw_atmega1284p
+    _draw_atmega32u4 = _draw_atmega1284p
+
+    def _draw_attiny85(self, p, col):
+        self._draw_logic_box(p, col)                        # the few pins leave room above the body for the name
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        top = min(pin.rel[1] for pin in self.comp.pins) * GRID - 16
+        p.drawText(QRectF(-60, top - 16, 120, 14), Qt.AlignCenter, chip_name(self.comp))
+
+    _draw_attiny84 = _draw_attiny2313 = _draw_attiny85
 
     def _draw_can_transceiver(self, p, col):
         self._draw_logic_box(p, col)

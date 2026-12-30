@@ -18,7 +18,7 @@ from pyvsm.ui.device_symbols import character
 from pyvsm.ui.main_window import MainWindow
 
 live = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
-WEATHER, GENERATOR, THERMOMETER = PERIPHERAL_DEMOS
+WEATHER, GENERATOR, THERMOMETER, *_ = PERIPHERAL_DEMOS
 
 
 @pytest.fixture(scope="module")
