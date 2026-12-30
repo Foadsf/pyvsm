@@ -173,6 +173,36 @@ def test_memory_budget_restarts_analog_circuits_without_a_gap(monkeypatch):
     assert np.abs(cap[t > 0.1]).max() == pytest.approx(2 * gain, rel=0.01)
 
 
+@pytest.mark.parametrize("capacitor, step, restarts", [("500u", 5e-4, 150), ("5000u", 5e-4, 60), ("5000u", 2e-5, 60)])
+def test_a_rectifier_goes_on_after_a_restart_while_its_diodes_block(capacitor, step, restarts):
+    """Hardly any current flows then, and rounding in the charge of the capacitor stopped about one start in ten.
+
+    The short step stands for a controller, whose next event leaves no room for a longer first step."""
+    circuit = PDF_MWES["PDF: Bridge Rectifier (PROTEUS-d pp5-8)"]()
+    next(c for c in circuit.components.values() if c.kind == K.CAPACITOR).params["value"] = capacitor
+    with LiveSession(circuit) as s:
+        s.advance(0.0475)
+        for k in range(restarts):
+            blocked = 0.0077 + 0.002 * (k * 0.618 % 1)              # after the crest of a half wave
+            s.advance(0.01 + (blocked - s.time) % 0.01)
+            before, out = s.time, node(s, "C1.A") - node(s, "C1.B")
+            s._restart()
+            s.advance(step)
+            assert s.time == pytest.approx(before + step, abs=1e-9)
+            assert node(s, "C1.A") - node(s, "C1.B") == pytest.approx(out, abs=0.5)
+
+
+def test_a_circuit_without_a_solution_is_still_reported(monkeypatch):
+    starts = []
+    real = LiveSession._start
+    monkeypatch.setattr(LiveSession, "_start", lambda self, *a: (starts.append(a), real(self, *a))[1])
+    monkeypatch.setattr(LiveSession, "_resume", lambda self, until: (_ for _ in ()).throw(LiveError("Timestep too small; cause unrecorded")))
+    with LiveSession(rc_loop()) as s:
+        with pytest.raises(LiveError, match="too small"):
+            s.advance(0.01)
+        assert len(starts) == len(live_session.STARTS) and s.time == 0
+
+
 def test_errors_are_reported():
     with pytest.raises(LiveError):
         LiveSession(CircuitGraph())

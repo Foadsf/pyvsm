@@ -40,6 +40,11 @@ STATEFUL = {K.CD4518, K.DFF, K.SN7448, K.LOGIC_IC}
 # Analog parts with a time behaviour of their own.
 WITH_MEMORY = {K.TIMER555, K.RELAY, K.LAMP, K.FUSE, K.SCR, K.TRIAC, K.DIAC, K.SHUNT_REF, K.COMPARATOR, K.REGULATOR,
                K.INAMP, K.MULTIPLIER, K.CRYSTAL, K.TLINE, K.IGBT}
+# How an analysis begins: length of its first part in units of the longest step, and further options. ngspice begins with
+# 1 % of the first part. That is so short that rounding in a large capacitor's charge gives more current than ngspice's
+# tolerance of 1 pA: when hardly any current flows, as in a rectifier whose diodes all block, it finds no solution.
+# Then the same moment is tried again with longer steps and, where the next event is too near for them, more tolerance.
+STARTS = ((0.01, ""), (0.1, ""), (1.0, " abstol=1e-10"), (1.0, " abstol=1e-8"))
 _ERRORS = ("timestep too small", "fatal error", "error on line", "singular matrix", "no such vector", "aborted",
            "unknown subckt", "can't find model", "unable to find definition")
 
@@ -320,7 +325,8 @@ class LiveSession:
             raise LiveError(f"ngspice stopped at t = {self.time:.6g} s: " + (output.strip()[-600:] or text))
         return output
 
-    def _start(self, initial: dict[str, float]) -> None:
+    def _start(self, initial: dict[str, float], options: str = "") -> None:
+        self._initial = initial
         self.ext, deck = self._compile(self.circuit)
         self._resolve_conditions()
         self._deck_lines = deck.splitlines()
@@ -358,7 +364,7 @@ class LiveSession:
         body, self._release = self._hold_state(body, initial)
         # Gear integration damps the ringing that the trapezoidal rule shows after switching. The leakage keeps
         # a part that is not connected yet (an edit in progress) from making the equations unsolvable.
-        body += [".options method=gear rshunt=1e12", *cards, f".tran {self.max_step:.6g} {stop:.9g} 0 {self.max_step:.6g}", ".end"]
+        body += [f".options method=gear rshunt=1e12{options}", *cards, f".tran {self.max_step:.6g} {stop:.9g} 0 {self.max_step:.6g}", ".end"]
         lines = [ln for ln in "\n".join(body).splitlines() if ln.strip()]
         with _LOCK:
             if self._running:
@@ -678,11 +684,8 @@ class LiveSession:
         # An analysis of a long pause may take several budgets.
         if not self._first and self._length >= self._max_points:
             self._restart()
-        if self._first:
-            # A few short steps let go of the held state. Not shorter: ngspice begins with 1 % of this time,
-            # and femtoseconds with microfarads leave no significant digits.
-            if not self._continue(self.time + 0.01 * self.max_step):
-                return False
+        if self._first and not self._begin(until):
+            return False
         if until > self.time + 1e-12:
             try:
                 return self._continue(until)
@@ -692,11 +695,28 @@ class LiveSession:
                     raise
                 self._stuck_at, self.failed, self._long_steps = self.time, False, False
                 self._restart()
-                if not self._continue(self.time + 0.01 * self.max_step):
+                if not self._begin(until, STARTS[2:]):           # what got stuck once needs the tolerance
                     return False
                 if until > self.time + 1e-12:
                     return self._continue(until)
         return True
+
+    def _begin(self, until: float, starts=STARTS) -> bool:
+        """A few short steps let go of the held state. Returns what `_continue` returns.
+
+        They end half-way at the latest: ngspice 42 does not stop exactly in the first run, see `_exact_stop`."""
+        begin, shortest = self.time, STARTS[0][0] * self.max_step
+        for part, options in starts:
+            if (part, options) != STARTS[0]:
+                self.failed = False
+                self._start(self._initial, options)
+            try:
+                return self._continue(begin + max(shortest, min(part * self.max_step, (until - begin) / 2)))
+            except LiveError as exc:
+                if not self._first or "timestep too small" not in str(exc).lower():
+                    raise
+                error = exc
+        raise error
 
     def _continue(self, until: float) -> bool:
         if self._first or not self._conditions:
