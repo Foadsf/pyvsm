@@ -43,13 +43,13 @@ class Msp430Generator(Generator):
     def guard(self, path: Path, address, writes: bool) -> None:
         """Leave this instruction to the interpreter unless the address is in memory."""
         if isinstance(address, int):
-            if writes and address >= RAM_END or address & ~1 == WDTCTL and writes:
+            if writes and address >= self.core.ram_end or address & ~1 == WDTCTL and writes:
                 raise Refused
             return
         if path.safe.get("?" + address, "") >= ("w" if writes else "r"):
             return
         path.safe["?" + address] = "w" if writes else "r"
-        self.emit(path, f"if not {RAM - 1}<{address}<{RAM_END}:" if writes else f"if {address}<{RAM}:")
+        self.emit(path, f"if not {RAM - 1}<{address}<{self.core.ram_end}:" if writes else f"if {address}<{RAM}:")
         side = self.start.copy()
         side.depth = path.depth + 1
         self.leave(side, self.pc)
