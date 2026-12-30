@@ -45,6 +45,34 @@ Larger functions take 1.6 to 3 gate delays. Monostable pulses are K R C with K =
 - The 4046 phase-locked loop is not there.
 - Analog switches (4051, 4052, 4053, 4066) are resistances of 50 to 400 ohm with no charge injection and no voltage limit.
 
+## Packages with several units
+
+A chip that holds several independent parts is drawn part by part: `U1:A`, `U1:B` and so on are one package `U1`. This applies to the logic chips whose gates, buffers or flip-flops are independent of each other (the 74HC00 has four units, the 74HC04 six, the 74HC74 two), to the dual and quad op-amps (LM358, LM324, TL072, TL074, TL082, TL084, NE5532, LM833, OPA2134, LMV358, TLV2372) and to the comparators LM393, LM2903 and LM339.
+
+![Units of several packages with some supply pins shown, and a group](renders/units_light.png)
+
+- **Which unit is placed.** Placing a device takes the first free letter of an existing package of the same device, in the order of the references, and starts a new package only when there is none. So four NAND gates placed one after the other are `U1:A` to `U1:D`, the fifth is `U2:A`, and a unit that was deleted is used again first. The part on the mouse shows the name it will get.
+- **One package, one set of values.** A change of the part number, a value or a supply net changes all units of the package, also those on other sheets.
+- **Swapping.** **Change Unit To** in the right-click menu, or the *Unit* field in the properties, makes a unit another one; if that one is in use, the two swap their places.
+- **Re-annotating.** **Design > Annotate References** numbers all parts anew, sheet by sheet from the top left, and fills the packages: units of the same device with the same values share a package. Sheet symbols, ground symbols, labels and power terminals keep their names.
+- **Checks.** The circuit check lists the units of a package that are not placed, and reports a reference used both by a whole part and by units, and units of one package that differ.
+- **Bill of materials.** A package is one part.
+
+A logic chip without a unit letter (`U1`) stays one box with all its pins, as in projects made before. Placing from the window uses units where the chip has them.
+
+## Hidden supply pins
+
+A package drawn as units has no supply pins on the sheet. Its positive and negative supply join the nets of these names, as if a label stood on each pin:
+
+| Device | Positive | Negative |
+|---|---|---|
+| 74 series | VCC | GND |
+| CD4000 series | VDD | VSS |
+| LM358, LM324, LMV358, TLV2372, the comparators | VCC | GND |
+| Other op-amps | VCC | VEE |
+
+`VSS` is ground if nothing on the sheet names a net `VSS`. The properties of a unit show the two nets and change them, and **Show the supply pins on the sheet** draws them, named, so that wires can be connected to them. The circuit check says so when nothing drives a supply net: place a power terminal of that name, or a source on a net with that label. On a child sheet the name of a label or a port of that sheet is the net of the instance.
+
 ## Analog parts by part number
 
 The kinds below have a parameter `part`. Their figures are one table per family in `pyvsm/model/part_numbers.py`; Pick Devices shows the figures of the selected part. `pyvsm/netlist/analog_library.py` computes the SPICE model from them. All models are written for this program: no model of a manufacturer or of another program is copied. The figures are typical (where none is given, limit) values at 25 C, rounded. They were entered from knowledge of the data sheets and have not been checked line by line against the current documents; treat a figure that matters as something to verify. The tests (`tests/test_analog_parts.py`) compare what ngspice computes with the figures in the tables.

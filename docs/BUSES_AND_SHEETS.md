@@ -42,6 +42,14 @@ A circuit cannot contain itself, directly or through others; the window refuses 
 
 Program code on child sheets counts as code of the project: an opened file is asked about before it runs, also for a child sheet that is not yet used.
 
+### Values per instance
+
+A child sheet can have parameters, so that its instances differ. On the child sheet choose **Design > Sheet Parameters** and write one per line, `name = default`. A value of a part on that sheet names a parameter in braces: a resistor of `{R}`, a capacitor of `{C}`. In the parent, the properties of each sheet symbol have a field for every parameter; an empty field takes the default. The sheet shows the values of the instance you came from.
+
+The sample **Samples > Buses and subcircuits > Units and sheet values** uses one filter circuit twice, with another resistor in the second instance.
+
+Values of sources, resistors, capacitors, inductors, potentiometers, Zener diodes, signal and clock generators, transformers, DC motors and transmission lines can name a parameter. A parameter is replaced by its text; there is no arithmetic. A sheet symbol inside a child sheet can hand a parameter on, `R={R}`. The circuit check reports a name that no sheet declares.
+
 ## Limits
 
 - A sheet symbol cannot be turned or mirrored, and ports cannot be dragged: edit its properties instead.
@@ -51,8 +59,8 @@ Program code on child sheets counts as code of the project: an opened file is as
 
 ## File format
 
-A sheet with buses has a `buses` list of `{wire_id, start, end}`. A child sheet has `"child": true` and its name in the sheet list is the circuit name. A sheet symbol is a part of kind `SHEET_SYMBOL` with the parameters `circuit`, `ports` (`name:direction:side:position;...`), `width` and `height`. Projects without these features are saved as before.
+A sheet with buses has a `buses` list of `{wire_id, start, end}`. A child sheet has `"child": true` and its name in the sheet list is the circuit name. A sheet symbol is a part of kind `SHEET_SYMBOL` with the parameters `circuit`, `ports` (`name:direction:side:position;...`), `width`, `height` and, when the instance sets values, `values` (`R=2k2;C=10n`). A child sheet with parameters has `"parameters": {"R": "1k"}`. Projects without these features are saved as before.
 
 ## MCP server
 
-`bus_add` draws and labels a bus, `sheet_symbol_add` places a sheet symbol and makes its child sheet; parts go into it with `component_add` and `sheet=<circuit name>`.
+`bus_add` draws and labels a bus, `sheet_symbol_add` places a sheet symbol and makes its child sheet; parts go into it with `component_add` and `sheet=<circuit name>`. `sheet_parameters` declares the parameters of a child sheet, and `component_set` on the sheet symbol sets `values`.

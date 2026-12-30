@@ -34,6 +34,7 @@ From a source checkout, use `"command": "python"`, `"args": ["-m", "pyvsm", "--m
 | `project_new`, `project_open`, `project_save`, `project_info` | A project file in the workspace, with all its sheets |
 | `parts_search`, `part_info` | The part catalog, with pins and parameters, and the [devices you made yourself](DRAWING_AND_DEVICES.md) as `device:NAME` |
 | `component_add`, `component_set`, `component_remove`, `firmware_set` | Parts and their parameters |
+| `unit_set`, `sheet_parameters` | Units of a package (`component_add` places the next free one) and the [values per instance](BUSES_AND_SHEETS.md#values-per-instance) of a child sheet |
 | `connect`, `disconnect`, `net_name`, `probe_add`, `probe_remove` | Wiring and probes; the server places parts and routes wires itself |
 | `circuit_check`, `netlist_get` | Electrical rule check and SPICE netlist |
 | `sim_transient`, `sim_operating_point`, `sim_dc_sweep`, `sim_ac` | Analyses that return measurements |

@@ -30,7 +30,13 @@ Buses and subcircuit sheets work much as in Proteus, with `B` and `S` for the tw
 
 The sheet has 2D graphics, and you can make your own devices and symbols from them or from a SPICE file, print with a preview, choose sheet sizes and change the keyboard shortcuts: [DRAWING_AND_DEVICES.md](DRAWING_AND_DEVICES.md).
 
-Not available: active popups, grouping of parts, and the PCB side.
+Parts with several units and their hidden supply pins are described in [PARTS.md](PARTS.md#packages-with-several-units).
+
+Not available: active popups and the PCB side.
+
+## Groups
+
+Select two or more objects and press `Ctrl+G` (**Edit > Group**). A click on any of them then selects all, a dashed frame shows the group, and it moves, turns, mirrors, copies and deletes as one. `Ctrl+Shift+G` takes off the outermost level, so groups inside a group stay. `Ctrl+click` on a member of a selected group deselects the group. A group belongs to one sheet and is saved with it, as `"groups": [{"id": "G1", "members": [...]}]`.
 
 ## Quicker than a menu
 
