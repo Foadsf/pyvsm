@@ -13,8 +13,13 @@ from avr_asm import assemble
 from avr_random import small_program
 from board import Bench
 
+from pyvsm.debug.gdb_targets import make_target
+from pyvsm.debug.program import Program
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
+from pyvsm.live.debugger import AvrView, CoreDebugger
+from pyvsm.live.session import LiveSession
 from pyvsm.model import ComponentKind as K
+from pyvsm.model.peripheral_demos import mega8_voltmeter, tiny85_fade, u4_fade
 from pyvsm.silicon.avr_chips import CHIPS
 from pyvsm.silicon.avr_core import DRIVE_HIGH, DRIVE_LOW, AVRError, AvrCore
 
@@ -285,3 +290,56 @@ def test_a_pwm_on_a_pin_that_two_timers_share():
     track = edges(core, core.take_events(), "PB7")[2:]
     widths = [(b[0] - a[0], a[1]) for a, b in zip(track, track[1:])]
     assert widths.count((64, 1)) > 70 and widths.count((192, 0)) > 70
+
+
+# --------------------------------------------------------------- the debuggers
+def test_source_level_debugging_of_an_attiny85():
+    path = FIXTURES / "tiny_debug.elf"
+    source = path.with_suffix(".c").read_text(encoding="utf-8").splitlines()
+    line = lambda text: next(n for n, row in enumerate(source, 1) if text in row)      # noqa: E731
+    core = AvrCore(8e6, "ATtiny85")
+    core.load_file(path)
+    debug = CoreDebugger(AvrView(core), Program(path))
+
+    def go() -> dict:
+        core.run_until(core.cycles + 100_000)
+        assert core.stopped
+        debug.take_stop()
+        return debug.state()
+
+    debug.set_breakpoints([("tiny_debug.c", line("sum += value;"))])
+    state = go()
+    assert [name for name, _file, _line in state["stack"]] == ["twice", "main"]
+    values = {name: text for _scope, name, _type, text in state["variables"]}
+    assert values["sum"] == values["value"]
+    debug.set_breakpoints([])
+    debug.start_step("out")
+    assert go()["function"] == "main"
+    debug.set_breakpoints([("tiny_debug.c", line("++ticks;"))])
+    state = go()
+    assert [name for name, _file, _line in state["stack"]] == ["__vector_10", "main"]
+
+
+@live
+def test_gdb_reads_a_counter_of_a_tiny_at_its_own_address():
+    b = Bench()
+    b.supply(5)
+    part = b.part(K.ATTINY85, {"VCC": "VCC", "GND": "GND"}, firmware=str(FIXTURES / "tiny_debug.elf"))
+    with b.session() as s:
+        s.advance(1e-3)
+        target, cpu = make_target(s, part), s.cores[part].cpu
+        cpu.now = cpu.cycles
+        assert target.read_memory(0x800052, 1)[0] == cpu.timers[0].read(cpu.cycles)    # TCNT0 of the ATtiny85
+        assert target.read_memory(0x80005D, 2) == bytes((cpu.sp & 0xFF, cpu.sp >> 8))
+
+
+@live
+@pytest.mark.parametrize("make, sent", [(mega8_voltmeter, b"U = 3.29 V"), (u4_fade, b"fade 00"), (tiny85_fade, b"")])
+def test_the_samples_run(make, sent):
+    with LiveSession(make(), ".") as s:
+        core = s.cores["U1"]
+        for _ in range(12):
+            s.advance(10e-3)
+        assert sent in bytes(core.uart_out) and not core.messages()
+        if not sent:                                        # the duty cycle of the LED rises
+            assert core.cpu.mem[0x49] > 20

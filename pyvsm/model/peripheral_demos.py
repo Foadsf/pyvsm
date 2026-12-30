@@ -147,10 +147,71 @@ def lcd_thermometer() -> CircuitGraph:
     return s.done("Double-click the DS18B20 or the HC-SR04 while it runs and change the temperature or the distance.")
 
 
+def tiny85_fade() -> CircuitGraph:
+    """ATtiny85: a PWM fades an LED, a potentiometer on the ADC sets the speed."""
+    s = _Sheet("5")
+    cpu = s.part(K.ATTINY85, (20, 18), firmware=str(_FIRMWARE / "tiny85_fade.hex"))
+    s.power(cpu)
+    s.net("LED", cpu["PB0"], -4)
+    s.net("KNOB", cpu["PB3"], 4)
+    resistor = s.part(K.RESISTOR, (40, 14), value="330")
+    s.net("LED", resistor["A"], -2)
+    lamp = s.part(K.LED, (48, 14))
+    s.c.add_wire_path([resistor["B"], lamp["A"]])
+    s.ground(lamp["K"])
+    knob = s.part(K.POTENTIOMETER, (44, 26), value="10k", alpha=0.3)
+    s.rail(knob["A"])
+    s.ground(knob["B"])
+    s.net("KNOB", knob["W"], 2)
+    return s.done("Run, then turn the potentiometer: the LED fades faster or slower.")
+
+
+def mega8_voltmeter() -> CircuitGraph:
+    """ATmega8: the voltage of a potentiometer on the ADC, to a terminal and to the brightness of an LED."""
+    s = _Sheet("5")
+    cpu = s.part(K.ATMEGA328P, (16, 24), chip="ATmega8", firmware=str(_FIRMWARE / "mega8_voltmeter.hex"))
+    s.power(cpu)
+    s.net("KNOB", cpu["PC0"], -4)
+    s.net("LED", cpu["PB1"], -4)
+    s.net("TXD", cpu["PD1"], 3)
+    resistor = s.part(K.RESISTOR, (42, 12), value="330")
+    s.net("LED", resistor["A"], -2)
+    lamp = s.part(K.LED, (50, 12))
+    s.c.add_wire_path([resistor["B"], lamp["A"]])
+    s.ground(lamp["K"])
+    knob = s.part(K.POTENTIOMETER, (44, 24), value="10k", alpha=0.66)
+    s.rail(knob["A"])
+    s.ground(knob["B"])
+    s.net("KNOB", knob["W"], 2)
+    terminal = s.part(K.VIRTUAL_TERMINAL, (46, 36))
+    s.net("TXD", terminal["RX"], -3)
+    return s.done("Run, open the Virtual Terminal and turn the potentiometer.")
+
+
+def u4_fade() -> CircuitGraph:
+    """ATmega32U4 without its USB: Timer3 fades an LED, USART1 reports."""
+    s = _Sheet("5")
+    cpu = s.part(K.ATMEGA32U4, (18, 24), firmware=str(_FIRMWARE / "u4_fade.hex"))
+    s.power(cpu)
+    s.net("LED", cpu["PC6"], -4)
+    s.net("TXD", cpu["PD3"], 3)
+    resistor = s.part(K.RESISTOR, (42, 16), value="330")
+    s.net("LED", resistor["A"], -2)
+    lamp = s.part(K.LED, (50, 16))
+    s.c.add_wire_path([resistor["B"], lamp["A"]])
+    s.ground(lamp["K"])
+    terminal = s.part(K.VIRTUAL_TERMINAL, (46, 30))
+    s.net("TXD", terminal["RX"], -3)
+    return s.done("Run and open the Virtual Terminal. The USB of the chip is not simulated: the text goes to TXD1.")
+
+
 PERIPHERAL_DEMOS = {
     "ATmega328P Weather Station (I2C: BME280, DS3231, OLED)": weather_station,
     "ATmega328P Signal Generator (SPI: MCP3008, AD9833, MAX7219)": signal_generator,
     "ATmega328P LCD Thermometer (HD44780, DS18B20, HC-SR04)": lcd_thermometer,
+    "ATtiny85 LED Fade (PWM, ADC)": tiny85_fade,
+    "ATmega8 Voltmeter (ADC, USART, PWM)": mega8_voltmeter,
+    "ATmega32U4 Fade (Timer3, USART1)": u4_fade,
 }
 
-__all__ = ["PERIPHERAL_DEMOS", "lcd_thermometer", "signal_generator", "weather_station"]
+__all__ = ["PERIPHERAL_DEMOS", "lcd_thermometer", "mega8_voltmeter", "signal_generator", "tiny85_fade", "u4_fade", "weather_station"]
