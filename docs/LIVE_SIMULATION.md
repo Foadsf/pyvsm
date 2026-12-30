@@ -41,6 +41,7 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
 | ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
 | STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
+| ATmega328P source debugging sample, 16 MHz (timer interrupt every 0.1 ms, ADC, port) | about 0.3 |
 | MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
