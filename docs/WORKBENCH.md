@@ -34,6 +34,26 @@ Parts with several units and their hidden supply pins are described in [PARTS.md
 
 Not available: active popups and the PCB side.
 
+## Parts that are left out
+
+**Edit Properties** and the right-click menu have two switches for a part, as in Proteus: **Exclude from Simulation** and **Exclude from Parts List**. The first takes the part out of every analysis and of the live run, for example a connector, a load you want to try without, or a second version of a stage. It stays on the sheet, pale and crossed out, and the wires at its pins stay joined. The second keeps it out of the bill of materials. The units of a package go together; terminals and sheet symbols always take part.
+
+## Signals from a file, noise, and listening
+
+The generator mode has three sources beside the usual ones: **RANDOM** (white noise with a seed, so that a run can be repeated), **AUDIO** (a WAV file) and **FILE** (a CSV table of time and volts). They can start late, repeat, and be scaled and shifted. **Listen** in the graph panel plays the selected trace through the loudspeaker, so a filter or an amplifier can be judged by ear. A recording at 8 kHz runs faster than real time on the test computer; at 44.1 kHz it took about eight times as long as it lasts.
+
+## Probes that stop the run
+
+Double-click a voltage probe, or choose **Edit Probe** from its menu. It can pause the simulation when the voltage is above or below a level or crosses it, from a given time on, and it can load the net with a resistor, as a real instrument does. A probe that pauses has a red dot, and the debugger lists it with the other conditions.
+
+## Options of the solver
+
+**Graph > Simulation Options** sets the tolerances, iteration limits, temperature and integration method of ngspice for this project. Empty fields keep the defaults of ngspice. The options are saved with the project and used by every analysis.
+
+## Calculated traces
+
+A trace that you calculate from others in the graph panel, such as `V(OUT)-V(IN)`, is kept and calculated again with every run until you remove it. The spectrum offers several windows, among them a flat top for reading amplitudes.
+
 ## Groups
 
 Select two or more objects and press `Ctrl+G` (**Edit > Group**). A click on any of them then selects all, a dashed frame shows the group, and it moves, turns, mirrors, copies and deletes as one. `Ctrl+Shift+G` takes off the outermost level, so groups inside a group stay. `Ctrl+click` on a member of a selected group deselects the group. A group belongs to one sheet and is saved with it, as `"groups": [{"id": "G1", "members": [...]}]`.
@@ -57,3 +77,4 @@ Only what an edit touches is drawn anew. On a sheet of 1000 parts, measured in p
 | Undo or a change of wiring | 3.4 s | 0.08 s |
 | Move one part | 3.0 s | 0.11 s |
 | Draw the visible part at 100 % | 63 ms | 31 ms |
+| Click a part, 500 wires | 2.5 s | 0.1 s |

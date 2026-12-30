@@ -41,7 +41,7 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | ATmega328P LCD thermometer (DS18B20, HC-SR04, HD44780) | about 1 |
 | ATmega328P signal generator (MCP3008, MAX7219, AD9833 with a 1 kHz sine) | about 0.7 |
 | STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
-| ATmega328P source debugging sample, 16 MHz (timer interrupt every 0.1 ms, ADC, port) | about 0.3 |
+| ATmega328P source debugging sample, 16 MHz (timer interrupts, ADC, port) | about 1 with the compiled core, 0.4 without |
 | MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
@@ -69,7 +69,7 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 
 ### The AVR chips
 
-Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
+The instructions run in a [compiled core](NATIVE_CORE.md) where it is there, as in the release programs. Without it, code that runs often is translated to Python functions and a slower interpreter does the rest. Idle loops and delay loops are skipped in one step. All give the same state at the same clock cycle. How the core was checked:
 
 - Against libsimavr, instruction by instruction: program counter, registers, stack pointer, flags and clock cycle are equal over 237 349 instructions of eight random programs. `tests/fixtures/avr/simavr_reference.json` holds the results of simavr, so the test needs no simavr.
 - The ATmega1284P and the ATmega2560 in the same way, over 220 402 and 218 589 instructions of three more programs. They cover the larger memories, the 3-byte return addresses, `ELPM`, the added timers, ports and USARTs. The other chips are the same core with the memory sizes and vectors of their datasheets.
@@ -132,7 +132,7 @@ Code of the STM32F407 and the MSP430 that runs often is translated to Python fun
 | STM32F407, floating point | 0.3 to 0.6 | 2 to 3.4 |
 | MSP430G2553 | 0.3 to 0.6 | 6 to 16 |
 
-With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), Cortex-M4 only) the STM32F407 calculates 11 to 21 times as fast as with translation on small test loops; the figures and their conditions are in that document. So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time without the compiled core, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
+With the compiled core ([NATIVE_CORE.md](NATIVE_CORE.md), which has no version for the MSP430) the STM32F407 calculates 11 to 21 times as fast as with translation on small test loops; the figures and their conditions are in that document. So an MSP430 at 1 MHz has time to spare, while an STM32F407 that calculates without a pause stays below real time without the compiled core, and the more so the faster its clock. Every interrupt and every access to a peripheral costs additional time; that decides the pace of the two demos. The first runs of a piece of code are interpreted, and its translation takes a few milliseconds. Breakpoints do not slow the program down, single steps are interpreted.
 
 The interpreter remains the reference: `tests/test_translation.py` runs random programs with both and compares registers, flags, memory, timers and pin changes at random clock cycles, also at breakpoints and after going back to a snapshot. During development this covered more than a thousand programs for each core, and deliberate errors in the translators were used to find out what the test programs miss.
 

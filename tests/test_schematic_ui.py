@@ -206,8 +206,8 @@ def test_real_pic12_viewport_run_and_invalid_firmware(win, app, tmp_path):
                                             (K.PIC18F452, "RB5", "gpsim")])
 def test_real_avr_pic18_edit_wire_run_firmware_control(win, app, tmp_path, kind, pin, backend):
     from pyvsm.backends.examples import build_example
-    high = build_example(SPECS[kind].title, tmp_path / "high", high=True)
-    low = build_example(SPECS[kind].title, tmp_path / "low", high=False)
+    high = build_example(SPECS[kind].title.split()[0], tmp_path / "high", high=True)
+    low = build_example(SPECS[kind].title.split()[0], tmp_path / "low", high=False)
     win.palette.search.setText(kind.value)
     QTest.keyClick(win.palette.search, Qt.Key_Return)
     click_grid(win, (20, 22))

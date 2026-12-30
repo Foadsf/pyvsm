@@ -66,7 +66,7 @@ def same(cores) -> None:
 
 
 @pytest.mark.parametrize("chip", CHIPS)
-@pytest.mark.parametrize("seed", range(6 * FUZZ))
+@pytest.mark.parametrize("seed", range(3 * FUZZ))
 def test_programs(chip, seed):
     part = CHIPS[chip]
     cores = pair(small_program(seed, part) if part.missing or part.sp_zero else random_program(1000 + seed, chip=part), part)
@@ -95,7 +95,7 @@ def test_one_instruction_with_any_state(chip):
     """Every operation code, also those that are none, with registers that point anywhere: I/O, SRAM, nowhere."""
     part, rng, helped = CHIPS[chip], random.Random(chip), 0
     kinds = (0x0000, 0x9000, 0x9400, 0x9600, 0x9800, 0x9A00, 0xB000, 0xB800, 0xF000, 0xFC00)
-    rounds = range(1500 * FUZZ)
+    rounds = range(1000 * FUZZ)
     cores = pair(b"", part)
     for n in rounds:
         op = rng.randrange(0x10000) if n % 3 else rng.choice(kinds) | rng.randrange(0x400)

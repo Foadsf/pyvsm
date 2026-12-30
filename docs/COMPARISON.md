@@ -13,6 +13,7 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | Analog engine | ngspice | ProSPICE, commercial |
 | Regression tests of a circuit | [reference results](REFERENCE_RESULTS.md) stored with the project and compared after a change, also from the command line | no figure |
 | Live edits during a run | values and wiring | see the vendor's manual |
+| Signal sources | DC, sine, pulse, clock, pattern, noise, WAV and CSV files, a [Python script](LIVE_SIMULATION.md#controllers) | the same kinds and more |
 | Instruments | scope, logic analyser, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
 | Analyses | operating point, AC, DC, noise, transfer function, parametric, Monte Carlo, temperature | Advanced Simulation option |
 | AVR without another program | yes, built in, checked instruction by instruction against simavr | yes |
@@ -20,7 +21,7 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | Automation | Python API, command line, [Board Link](BOARD_LINK.md) for external programs, readable JSON files, an [MCP server](MCP.md) for AI agents that works without the window | the ProPilot assistant, and agents on the same computer through MCP |
 | Platforms | Windows (tested); Linux and macOS from source | Windows |
 | PCB layout | no | yes |
-| Window | [mode column, object selector, overview and keys as in Proteus](WORKBENCH.md), light and dark; [buses and subcircuit sheets](BUSES_AND_SHEETS.md), [2D graphics, own devices and symbols, printing](DRAWING_AND_DEVICES.md); [parts with several units and hidden supply pins](PARTS.md#packages-with-several-units), [values per instance of a subcircuit](BUSES_AND_SHEETS.md#values-per-instance), grouping; relay coil and contacts are not separate units, packages have no pin numbers, and there are no active popups | the original, with all of these |
+| Window | [mode column, object selector, overview and keys as in Proteus](WORKBENCH.md), light and dark; [buses and subcircuit sheets](BUSES_AND_SHEETS.md), [2D graphics, own devices and symbols, printing](DRAWING_AND_DEVICES.md); [parts with several units and hidden supply pins](PARTS.md#packages-with-several-units), [values per instance of a subcircuit](BUSES_AND_SHEETS.md#values-per-instance), grouping, parts left out of the simulation or the parts list; relay coil and contacts are not separate units, packages have no pin numbers, and there are no active popups | the original, with all of these |
 | Source code | GPL-3.0-or-later | closed |
 | Price | free | from several hundred dollars per controller family |
 
@@ -28,7 +29,7 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 ## What would close the gap
 
-1. Speed of the STM32F407: a [compiled core](NATIVE_CORE.md) calculates 11 to 21 times as fast as the Python core, but the chip runs at up to 168 MHz, and the other cores have no compiled version ([figures](LIVE_SIMULATION.md#the-other-cores)).
+1. Speed of the STM32 chips: a [compiled core](NATIVE_CORE.md) calculates 11 to 21 times as fast as the Python core, but the chips run at up to 168 MHz ([figures](LIVE_SIMULATION.md#the-other-cores)). The AVR chips have a compiled core too; the MSP430 and the 8051 family have none.
 2. Speed of firmware with many interrupts: a controller that is interrupted ten thousand times per second runs below real time ([figures](LIVE_SIMULATION.md#pace)).
 3. Source-level debugging for the 8051 and PIC controllers, and for firmware without DWARF information.
 4. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.

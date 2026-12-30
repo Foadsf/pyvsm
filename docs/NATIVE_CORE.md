@@ -1,6 +1,6 @@
 # Compiled processor core
 
-The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M3 and M4 (the STM32 parts) instead. The MSP430, AVR and MCS-51 cores have no compiled version.
+The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M3 and M4 (the STM32 parts) and of all AVR chips instead. The MSP430 and MCS-51 cores have no compiled version.
 
 ## How it works
 
@@ -12,6 +12,12 @@ The Python core stays the reference and owns everything outside of the processor
 - an address with a breakpoint comes next.
 
 An instruction that is handed back has had no effect. Exception entry, priorities, SysTick and all peripherals are Python. Single steps through source code (the debugger's `watch` function) and code that runs from the RAM use the Python core alone.
+
+The AVR part, `avr.c`, works in the same way with these differences:
+
+- there is no second decoder. When the library meets an instruction for the first time it asks Python, whose decoder fills in the entry;
+- Python tells it for every address of the I/O space whether a read is plain memory, whether a write changes anything, or whether a peripheral has to be asked. A port that is written with the value it has already, and a pin that no timer drives, need no Python;
+- SPM, SLEEP, BREAK, accesses beyond the SRAM and a stack that leaves the SRAM go to the interpreter.
 
 Without a library (not built, another platform, sources newer than the library) everything works as before with the Python cores. `PYVSM_NATIVE=0` switches the library off, `PYVSM_NATIVE_LIB` names another one. `python -m pyvsm --check-backends` and `python -m pyvsm.selftest` say which is used.
 
@@ -41,6 +47,8 @@ Firmware is untrusted input. Each access of the library is checked against the l
 - floating point with ties, denormals, infinities and NaN payloads in every rounding mode;
 - deliberate errors: copies of the source with one mistake (a carry, a cycle of a branch, the rounding of a fused multiply-add, a write-back, a loop that is skipped although memory changes) are built, and the comparison has to fail.
 
+`tests/test_native_avr.py` does the same for the AVR: any operation code with registers that point anywhere on each of the 24 chips, random programs, programs with timer interrupts and critical sections, the example firmware, breakpoints, waiting loops, and deliberate errors.
+
 `PYVSM_FUZZ=20` makes the random tests twenty times as long. CI builds the library with warnings as errors, runs all tests with it, and runs the comparison again with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Measured speed
@@ -52,6 +60,17 @@ On a Windows 11 laptop (i7-11850H) that other programs kept at 100 % load, built
 | integer: load, add, exclusive or, shift, store | 3.9 million cycles/s | 50 million cycles/s |
 | calls: BL, PUSH, POP | 5.6 | 59 |
 | floating point: VLDR, VMLA, VADD | 3.2 | 68 |
+
+The AVR samples of the live simulation, simulated seconds per second of processor time, translated Python and library alternately, best of two, on the same laptop while it was busy:
+
+| Sample | Translated Python | With the library |
+|---|---|---|
+| Source debugging (5000 interrupts per second) | 0.38 | 1.02 |
+| LCD thermometer | 0.88 | 1.11 |
+| Weather station | 1.83 | 1.97 |
+| Signal generator (its time goes into ngspice) | 0.78 | 0.69 |
+
+The last difference is within the scatter of the measurement.
 
 The STM32 sample of the live simulation gains little, between nothing and a quarter in alternating runs (0.37 to 0.71 simulated seconds per second without the library, 0.43 to 0.74 with it): 10 000 interrupts per second with a few dozen instructions each, so the time goes into exception entry and return, the events of the peripherals, their registers and ngspice, which all stay Python. Its sample-for-sample results, 9.6 million cycles, are identical with and without the library.
 
