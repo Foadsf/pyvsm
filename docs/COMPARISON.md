@@ -6,16 +6,16 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 
 | | PyVSM | Proteus VSM |
 |---|---|---|
-| Controllers | 20 chips of five families: 11 ATmega, 4 of the 8051 family, 3 PIC, STM32F407, MSP430G2553 ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
-| Parts and models | 143 kinds of part, with 540 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
-| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for 13 of the 20 controllers (ATmega, Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the ATmega tried with the 328P) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
+| Controllers | 33 chips of five families: 24 AVR (15 ATmega and 9 ATtiny), 4 of the 8051 family, 3 PIC, STM32F407, MSP430G2553 ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
+| Parts and models | 146 kinds of part, with 553 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
+| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for 26 of the 33 controllers (AVR, Cortex-M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the AVR tried with the ATmega328P, ATmega8 and ATtiny85) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
 | Peripheral models (displays, SD cards, Ethernet, ...) | [42 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, displays, memories, clocks, CAN, GPS; no Ethernet, no USB | large commercial libraries |
 | Analog engine | ngspice | ProSPICE, commercial |
 | Regression tests of a circuit | [reference results](REFERENCE_RESULTS.md) stored with the project and compared after a change, also from the command line | no figure |
 | Live edits during a run | values and wiring | see the vendor's manual |
 | Instruments | scope, logic analyser, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
 | Analyses | operating point, AC, DC, noise, transfer function, parametric, Monte Carlo, temperature | Advanced Simulation option |
-| ATmega without another program | yes, built in, checked instruction by instruction against simavr | yes |
+| AVR without another program | yes, built in, checked instruction by instruction against simavr | yes |
 | Several controllers in one circuit | yes, also talking to each other over UART | yes |
 | Automation | Python API, command line, [Board Link](BOARD_LINK.md) for external programs, readable JSON files, an [MCP server](MCP.md) for AI agents that works without the window | the ProPilot assistant, and agents on the same computer through MCP |
 | Platforms | Windows (tested); Linux and macOS from source | Windows |

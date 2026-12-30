@@ -56,11 +56,14 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | PyBoard | built in | a Python script, called every simulated millisecond |
 | ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega8, 16, 32 | built in | the classic registers (UBRRH and UCSRC at one address, MCUCR, GICR, TIMSK), timers 0/1/2 as these chips have them (Timer0 of the ATmega8 only counts), ADC, analog comparator, USART, SPI, TWI, EEPROM, watchdog, sleep. Same limits as above |
+| ATmega32U4 | built in | as the large ATmega chips, with timers 0, 1 and 3 and USART1. **No USB**, and no Timer4; a program that uses them gets a message |
+| ATtiny13, 25, 45, 85, 24, 44, 84, 2313, 4313 | built in | the instructions these chips have, their vectors, timers (Timer1 of the ATtiny25/45/85 with PWM, complementary outputs and the PLL clock), ADC, analog comparator, external and pin-change interrupts, EEPROM, watchdog, sleep; USI for SPI and I2C, USART on the ATtiny2313/4313. See [the ATtiny chips and the classic ATmega](#the-attiny-chips-and-the-classic-atmega) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
 | PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 | PIC12F629 | external XSPICE model | batch capture only |
 
-### The ATmega chips
+### The AVR chips
 
 Code that runs often is translated to Python functions, and idle loops and delay loops are skipped in one step; a slower interpreter does the rest. Both give the same state at the same clock cycle. How the core was checked:
 
@@ -73,6 +76,18 @@ Code that runs often is translated to Python functions, and idle loops and delay
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### The ATtiny chips and the classic ATmega
+
+The part chooses the chip with its parameter *chip*; set the clock to what the fuses of the real part give (a new ATtiny25/45/85 runs at 1 MHz because of CKDIV8, the part starts with 8 MHz). Sizes and vectors are those of the data sheets. Samples: **ATtiny85 LED Fade**, **ATmega8 Voltmeter** and **ATmega32U4 Fade**.
+
+A message appears when a program uses something that is not simulated: the clock prescaler CLKPR, the dead time of Timer1 and the USI clocked by Timer0 (ATtiny), the differential channels of the ADC, the pin RESET used as a port, USB and Timer4 of the ATmega32U4, the synchronous modes of the USART. Without a message: the calibration register OSCCAL is ignored, the multiplexer of the analog comparator is not simulated, an external voltage on AREF exists only where AREF is a port pin (ATtiny), and JTAG is absent.
+
+How these chips were checked:
+
+- Against libsimavr, instruction by instruction, on random programs for the ATtiny13, 85, 84, 2313, 4313 and the ATmega8, 16, 32 and 32U4: equal over 264 543 instructions, recorded in `simavr_reference.json`.
+- `python scripts/compare_simavr.py --build-small --check-small` builds `tests/fixtures/avr/chip_check.c` for these nine chips and compares 386 000 to 418 000 instructions of each with no difference. The free-running comparison differs where simavr simplifies (it writes PWM toggles into PORT, has no Timer1 of the ATtiny85 and no USI, and other reset values).
+- Timers, PWM, ADC, USART, interrupts, EEPROM, watchdog, sleep and USI (with a PCF8574 and an MCP3008 on the bus) against values computed from the data sheets (`tests/test_avr_small.py`). The ATtiny25, 45, 24 and 44 were not compared with simavr; they are the same cores as the 85 and 84 with other memory sizes. No real chip was used.
 
 ### Controllers that talk to each other
 

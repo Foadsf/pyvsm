@@ -24,7 +24,9 @@
 
 | Controller | I2C | SPI |
 |---|---|---|
-| ATmega328P, built-in core | TWI on PC4, PC5 | SPI on PB3, PB4, PB5 |
+| ATmega328P, built-in core (the other ATmega on their own TWI and SPI pins) | TWI on PC4, PC5 | SPI on PB3, PB4, PB5 |
+| ATtiny25/45/85 | USI: SDA PB0, SCL PB2 | USI: DO PB1, DI PB0, clock PB2 |
+| ATtiny24/44/84 | USI: SDA PA6, SCL PA4 | USI: DO PA5, DI PA6, clock PA4 |
 | STM32F407 | I2C1 on PB6/PB7 (AF4) | SPI1 on PA5/PA6/PA7 or PB3/PB4/PB5 (AF5), 8 and 16 bits |
 | MSP430G2553 | USCI_B0 on P1.6, P1.7 | USCI_B0 on P1.5, P1.6, P1.7; USCI_A0 on P1.4, P1.1, P1.2 |
 | AT89C51 | by software | by software |
