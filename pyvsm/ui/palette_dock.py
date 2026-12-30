@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QWidget)
 
 from ..model import SPECS, CircuitGraph, ParamSpec, user_devices, validate_param
+from ..model.library_index import entry_of, part_entries
 from ..model.types import ComponentKind as K
 from .canvas_scene import PROBE
 from .overview import Overview, symbol_pixmap
@@ -62,6 +63,14 @@ def kind_of(what) -> K | None:
     return None if what is None or what == PROBE else K(what)
 
 
+def used_entry(kind, params: dict):
+    """How the list of the design names a part: its drawn device, its part number, or its kind."""
+    if params.get("@device"):
+        return "preset", kind, {"@device": params["@device"]}
+    number = entry_of(kind, params)
+    return ("preset", kind, number.params) if number else kind
+
+
 def device_of(what) -> str:
     """The drawn device of an entry ("preset", kind, {"@device": key}), or an empty string."""
     return what[2].get("@device", "") if isinstance(what, (tuple, list)) and what[0] == "preset" else ""
@@ -91,6 +100,7 @@ class PaletteDock(QDockWidget):
         self.search.returnPressed.connect(self._pick_first)
         self.list = self._make_list()
         self.headings: list[QListWidgetItem] = []
+        self._numbers: list[QListWidgetItem] = []      # part numbers that the present search found
         category = None
         order = list(dict.fromkeys(spec.category for spec in SPECS.values()))
         for kind, spec in sorted(SPECS.items(), key=lambda item: order.index(item[1].category)):
@@ -265,9 +275,9 @@ class PaletteDock(QDockWidget):
                 self.list.insertItem(row, item)
         self._filter(self.search.text())
 
-    def pick(self, kind, device: str = "") -> None:
+    def pick(self, kind, params: dict | None = None) -> None:
         """Keep a picked part in the list of the design, placed or not."""
-        self.show_used((("preset", kind, {"@device": device}) if device else kind,))
+        self.show_used((used_entry(kind, params or {}),))
 
     def forget_picks(self) -> None:
         self._picked = []
@@ -284,28 +294,46 @@ class PaletteDock(QDockWidget):
         for entry in entries:
             if entry not in self._picked:
                 self._picked.append(entry)
-        kinds = tuple((kind_of(e), device_of(e)) for e in self._picked)
+        kinds = tuple((kind_of(e), str(e)) for e in self._picked)
         if kinds == self._used_kinds and self.used.count() == len(kinds):
             return
         self._used_kinds = kinds
         self.used.clear()
         for entry in self._picked:
-            device = device_of(entry)
-            item = QListWidgetItem(user_devices.definition(device)["name"] if device else SPECS[entry].title)
+            device, number = device_of(entry), entry_of(entry[1], entry[2]) if isinstance(entry, tuple) else None
+            item = QListWidgetItem(user_devices.definition(device)["name"] if device else number.label if number else SPECS[entry].title)
             item.setData(_WHAT, entry)
             self.used.addItem(item)
         shown = self.mode == "device" and bool(kinds) and not self.drawing_panel_shown()
         self.used.setVisible(shown)
         self.used_label.setVisible(shown)
 
+    def _list_part_numbers(self, text: str) -> int:
+        """Part numbers join the list only while a search finds them; there are far too many to scroll through."""
+        for item in self._numbers:
+            self.list.takeItem(self.list.row(item))
+        self._numbers = []
+        needles = text.split()
+        if len(text) < 2:
+            return 0
+        found = [entry for entry in part_entries() if entry.matches(needles)][:60]
+        for entry in found:
+            item = QListWidgetItem(entry.label)
+            item.setData(_WHAT, ("preset", entry.kind, entry.params))
+            item.setData(Qt.UserRole + 1, entry.category)
+            item.setToolTip(entry.label)
+            self.list.addItem(item)
+            self._numbers.append(item)
+        return len(found)
+
     def _filter(self, text: str) -> None:
-        count = 0
         text = text.strip().casefold()
+        count = self._list_part_numbers(text)
         for heading in self.headings:
             heading.setHidden(bool(text))
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if item in self.headings:
+            if item in self.headings or item in self._numbers:
                 continue
             match = text in item.text().casefold() or text in str(item.data(Qt.UserRole + 1)).casefold()
             item.setHidden(not match)

@@ -11,9 +11,10 @@ import traceback
 import numpy as np
 
 from ..engine import analysis as runs
-from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value, user_devices
+from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value, pins_of, user_devices
 from ..model import hierarchy, reference as refs
 from ..model.buses import members
+from ..model.library_index import part_entries
 from ..model.measure import decimate, measure
 from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
 from ..netlist import extract_netlist
@@ -283,7 +284,7 @@ class Tools:
 
     # ------------------------------------------------------------ parts
     @tool("Search the part catalog by words of name, title or category. Without words: the categories. "
-          "Parts that the user drew have kinds that begin with device:",
+          "Parts that the user drew have kinds that begin with device:. Part numbers (74HC138, 1N4007) come with the params to use",
           query=STRING, category=STRING, limit=INTEGER)
     def parts_search(self, query="", category="", limit=30):
         words = query.lower().split()
@@ -298,6 +299,9 @@ class Tools:
             return {"categories": {**categories, **({MINE: [DEVICE + name for name in mine]} if mine else {})}}
         parts = [{"kind": DEVICE + name, "title": name, "category": MINE} for name in mine]
         parts += [{"kind": s.kind.value, "title": s.title, "category": s.category} for s in found]
+        if words:                                   # part numbers, with the parameters that choose them
+            parts += [{"kind": e.kind.value, "params": e.params, "title": e.label, "category": e.category}
+                      for e in part_entries() if e.matches(words) and category.lower() in e.category.lower()]
         return {"matches": len(parts), "parts": parts[:max(limit, 1)]}
 
     @tool("Pins and parameters (name, default, choices) of one part kind.", ("kind",), kind=STRING)
@@ -307,7 +311,8 @@ class Tools:
         made = user_devices.definition(device) if device else None
         return {"kind": DEVICE + made["name"] if made else spec.kind.value, "title": made["name"] if made else spec.title,
                 "category": MINE if made else spec.category,
-                "pins": [p.name for p in (user_devices.pins_of(device) if device else spec.pins)],
+                "pins": [p.name for p in pins_of(found, {"@device": device})],
+                **({"pins_note": "they follow the parameters; component_add tells them"} if spec.shape and not made else {}),
                 "params": [{"name": p.name, "default": p.default, "type": p.kind, "label": p.label,
                             **({"choices": list(p.choices)} if p.choices else {})} for p in spec.params]}
 
@@ -346,7 +351,6 @@ class Tools:
     def component_add(self, kind, ref=None, params=None, connect=None, position=None, rotation=None, sheet=None):
         circuit = self._sheet(sheet)
         kind, device = self._device(kind)
-        pins = [pin.name for pin in (user_devices.pins_of(device) if device else SPECS[kind].pins)]
         if kind == K.SHEET_SYMBOL:
             raise ValueError("use sheet_symbol_add for a subcircuit sheet")
         if position is not None and len(position) != 2:
@@ -354,11 +358,12 @@ class Tools:
         saved = circuit.to_dict()
         try:
             joins = {pin: self._pin(circuit, str(target)) for pin, target in (connect or {}).items()}
-            unknown = set(joins) - set(pins)
+            values = {**self._params(kind, params or {}), **({"@device": device} if device else {})}
+            names = [pin.name for pin in pins_of(kind, values)]
+            unknown = set(joins) - set(names)
             if unknown:
                 raise ValueError(f"{kind.value} has no pin {', '.join(sorted(unknown))}; "
-                                 f"its pins: {', '.join(pins)}")
-            values = {**self._params(kind, params or {}), **({"@device": device} if device else {})}
+                                 f"its pins: {', '.join(names)}")
             ref = editing.add_part(circuit, kind, values, ref, position, rotation, joins)
             for pin, target in joins.items():
                 editing.connect(circuit, [f"{ref}.{pin}", target])

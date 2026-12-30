@@ -36,7 +36,10 @@ from .wiring import Board
 # Logic parts would lose their state, so their one analysis gets more (320 MB).
 MAX_DOUBLES = 4_000_000
 HARD_MAX_DOUBLES = 40_000_000
-STATEFUL = {K.CD4518, K.DFF, K.SN7448}
+STATEFUL = {K.CD4518, K.DFF, K.SN7448, K.LOGIC_IC}
+# Analog parts with a time behaviour of their own.
+WITH_MEMORY = {K.TIMER555, K.RELAY, K.LAMP, K.FUSE, K.SCR, K.TRIAC, K.DIAC, K.SHUNT_REF, K.COMPARATOR, K.REGULATOR,
+               K.INAMP, K.MULTIPLIER, K.CRYSTAL, K.TLINE, K.IGBT}
 _ERRORS = ("timestep too small", "fatal error", "error on line", "singular matrix", "no such vector", "aborted",
            "unknown subckt", "can't find model", "unable to find definition")
 
@@ -324,7 +327,7 @@ class LiveSession:
         self._hidden = self._find_hidden(self.ext)
         periods = self._periods()
         reactive = any(c.kind in (K.CAPACITOR, K.INDUCTOR, K.TRANSFORMER, K.DC_MOTOR, K.STEPPER_MOTOR, K.NE555, K.LM741)
-                       for c in self.circuit.components.values())
+                       or c.kind in WITH_MEMORY for c in self.circuit.components.values())
         self.max_step = max(1e-9, min([self._step_limit, 1e-3 if reactive or self.cores or self.devices else 5e-3, *(p / 40 for p in periods)]))
         self.interval = self._coupling or (20e-6 if len(self.cores) > 1
                                            else min((core.interval for core in self.cores.values()), default=1e-3))

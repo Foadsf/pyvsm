@@ -5,7 +5,7 @@ part goes next to the pin it is joined to, every ground connection gets a symbol
 
 from __future__ import annotations
 
-from ..model import SPECS, CircuitGraph, ComponentKind as K, WireSegment, create_component, rotate_point, user_devices
+from ..model import CircuitGraph, ComponentKind as K, WireSegment, create_component, pins_of, rotate_point
 from ..model.hierarchy import size
 from ..netlist import extract_netlist
 
@@ -106,14 +106,13 @@ class _Sheet:
                            for x, y in points for p, q in self.wires))
 
 
-def _offsets(kind: K, rotation: int, device: str = "") -> dict[str, tuple[int, int]]:
-    pins = user_devices.pins_of(device) if device else SPECS[kind].pins
-    return {pin.name: rotate_point(pin.rel, rotation) for pin in pins}
+def _offsets(kind: K, rotation: int, params: dict | None = None) -> dict[str, tuple[int, int]]:
+    return {pin.name: rotate_point(pin.rel, rotation) for pin in pins_of(kind, params)}
 
 
-def free_position(circuit: CircuitGraph, kind: K, rotation: int = 0, device: str = "") -> tuple[int, int]:
+def free_position(circuit: CircuitGraph, kind: K, rotation: int = 0, params: dict | None = None) -> tuple[int, int]:
     """A place for a part that is not joined to anything yet: to the right of the others, or below them."""
-    offsets, side, sheet = list(_offsets(kind, rotation, device).values()), _turned(_SYMBOLS.get(kind), rotation), _Sheet(circuit)
+    offsets, side, sheet = list(_offsets(kind, rotation, params).values()), _turned(_SYMBOLS.get(kind), rotation), _Sheet(circuit)
     if not sheet.boxes:
         return 0, 0
     left, top = min(b[0] for b in sheet.boxes), min(b[1] for b in sheet.boxes)
@@ -127,7 +126,7 @@ def free_position(circuit: CircuitGraph, kind: K, rotation: int = 0, device: str
     raise ValueError("no free place on this sheet")
 
 
-def places_near(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation: int | None, device: str = ""):
+def places_near(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation: int | None, params: dict | None = None):
     """Places for a part next to the pins that it gets joined to, the best first: (position, rotation).
 
     `joins` gives the pin or "GND" for own pins. Without a rotation, the part is turned so that its wires are short."""
@@ -143,7 +142,7 @@ def places_near(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
         return
     ranked = []
     for turn in (0, 90, 180, 270) if rotation is None else (rotation,):
-        offsets = _offsets(kind, turn, device)
+        offsets = _offsets(kind, turn, params)
         symbol = _turned(_SYMBOLS.get(kind), turn)
         points = list(offsets.values())
         turned = 0 if rotation is not None else 3 * (turn != 0) if len(points) == 2 else 40 * (turn != 0)
@@ -164,7 +163,7 @@ def places_near(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
                 ranked.append((cost, x, y, turn))
     ranked.sort()
     for _, x, y, turn in ranked:
-        if sheet.free([(x + dx, y + dy) for dx, dy in _offsets(kind, turn, device).values()], _turned(_SYMBOLS.get(kind), turn),
+        if sheet.free([(x + dx, y + dy) for dx, dy in _offsets(kind, turn, params).values()], _turned(_SYMBOLS.get(kind), turn),
                       1 if kind in _SYMBOLS else 2):
             yield (x, y), turn
 
@@ -298,10 +297,10 @@ def disconnect(circuit: CircuitGraph, pin: str) -> None:
         raise
 
 
-def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation: int | None, device: str = ""):
+def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation: int | None, params: dict | None = None):
     """The nearest place from which tidy wires lead to all pins, or else the nearest free one."""
     best, trial, tried = None, "?", set()
-    for position, turn in places_near(circuit, kind, joins, rotation, device):
+    for position, turn in places_near(circuit, kind, joins, rotation, params):
         area = position[0] // 4, position[1] // 4, turn         # neighbours fail for the same reason
         if area in tried:
             continue
@@ -309,7 +308,7 @@ def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
         if len(tried) > 60:
             break
         best = best or (position, turn)
-        circuit.components[trial] = create_component(kind, "X1", position, turn, {}, device=device)
+        circuit.components[trial] = create_component(kind, "X1", position, turn, params or {})
         circuit.components[trial].ref = trial
         try:
             if all(_find_path(circuit, f"{trial}.{own}", pin, (True,)) is not None for own, pin in joins.items() if pin != "GND"):
@@ -322,10 +321,9 @@ def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
 def add_part(circuit: CircuitGraph, kind: K, params: dict | None, ref: str | None, position, rotation: int | None,
              joins: dict[str, str] | None = None) -> str:
     """Add a part. Without a position it goes next to the pins that `joins` names, or to a free place."""
-    device = (params or {}).get("@device", "")
     if position is None:
-        position, rotation = _best_place(circuit, kind, joins, rotation, device) if joins else (None, rotation)
-        position = position or free_position(circuit, kind, rotation or 0, device)
+        position, rotation = _best_place(circuit, kind, joins, rotation, params) if joins else (None, rotation)
+        position = position or free_position(circuit, kind, rotation or 0, params)
     return circuit.add_component(kind, (int(position[0]), int(position[1])), rotation or 0, params, ref)
 
 

@@ -243,7 +243,8 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
                     ComponentKind.I2C_DEBUGGER, ComponentKind.SPI_DEBUGGER,
                     ComponentKind.LED_BARGRAPH, ComponentKind.LCD_16X2,
                     ComponentKind.KEYPAD_4X4, ComponentKind.DIP_SWITCH_4,
-                    ComponentKind.SPICE_SUBCKT, ComponentKind.CAN_TRANSCEIVER) or kind in BUILT_IN_MCUS:
+                    ComponentKind.SPICE_SUBCKT, ComponentKind.CAN_TRANSCEIVER,
+                    ComponentKind.LOGIC_IC) or kind in BUILT_IN_MCUS:            # unused gates and outputs stay open
             continue
         # A peripheral part needs its supply; other pins may stay open.
         if kind in DEVICE_KINDS and pin not in ("VCC", "GND"):
@@ -251,7 +252,7 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
         # The 7448's active-low controls are TTL inputs that float high when left open, as drawn.
         if kind == ComponentKind.SN7448 and pin in ("BI/RBO", "RBI", "LT"):
             continue
-        if kind == ComponentKind.RELAY_SPDT and pin in ("NO", "NC"):
+        if kind in (ComponentKind.RELAY_SPDT, ComponentKind.RELAY) and pin.startswith(("NO", "NC", "COM")):
             continue
         if pins_per_node[node] == 1:
             diags.append(Diagnostic("warning", "ERC_FLOATING_PIN", f"{key} is not connected to anything.", [ref]))

@@ -55,7 +55,7 @@ def test_mirror_copy_paste_duplicate_and_pick_device_dialog(qapp):
     assert len(visible) >= 9
     dlg.search.setText("xor")
     visible_xor = [dlg.list.item(i) for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
-    assert len(visible_xor) == 1
+    assert len(visible_xor) > 1 and all("XOR" in item.text().upper() for item in visible_xor)     # the kind, then part numbers
     assert visible_xor[0].data(0x0100) == K.XOR2
     dlg.close()
 

@@ -125,3 +125,12 @@ def test_a_device_with_a_command_is_not_simulated(tools):
     ask(tools, "component_add", kind="device:Bad", connect={"top": "V1.+", "low": "GND"})
     answer = tools.call("sim_operating_point", {})
     assert answer["isError"] and "allow-scripts" in answer["content"][0]["text"]
+
+
+def test_part_numbers_are_found_and_placed(tools):
+    found = ask(tools, "parts_search", query="74HC138")["parts"]
+    assert found[0]["kind"] == "LOGIC_IC" and found[0]["params"] == {"device": "74HC138"}
+    ask(tools, "project_new", path="p.json")
+    pins = ask(tools, "component_add", kind="LOGIC_IC", params=found[0]["params"])["pins"]
+    assert len(pins) > 10
+    assert ask(tools, "parts_search", query="AT89C52")["parts"][-1]["params"] == {"chip": "AT89C52"}

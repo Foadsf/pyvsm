@@ -18,6 +18,7 @@ from pyvsm.model.drawing import clean_shape, image_bytes, mirrored, rotated, she
 from pyvsm.netlist import NetlistCompiler
 from pyvsm.ui import shortcuts
 from pyvsm.ui.device_maker import DeviceMakerDialog, MyDevicesDialog
+from pyvsm.ui.dialogs import PickDeviceDialog
 from pyvsm.ui.drawing import image_shape
 from pyvsm.ui.graphics_items import GRID
 from pyvsm.ui.main_window import MainWindow
@@ -520,3 +521,28 @@ def test_a_device_whose_name_differs_only_in_case_is_not_replaced_silently(win, 
     monkeypatch.setattr(win, "_confirm", lambda title, text, default: asked.append(text) and False)
     assert win.store_device({**mine, "name": "RELAY", "value": "new"}) is None
     assert "relay" in asked[0] and list(user_devices.library()) == ["relay"]
+
+
+def test_the_list_of_the_design_names_part_numbers_and_devices(win):
+    c = win.circuit
+    c.add_component(K.LOGIC_IC, (0, 0), params={"device": "74HC138"})
+    c.add_component(K.LOGIC_IC, (20, 0), params={"device": "74HC00"})
+    c.add_component(K.RESISTOR, (40, 0))
+    c.add_component(K.SPICE_SUBCKT, (60, 0), params={"@device": user_devices.register({**user_devices.from_subcircuit(SIXPIN), "name": "Six"})})
+    win.tidy()
+    names = [win.palette.used.item(i).text().split()[0] for i in range(win.palette.used.count())]
+    assert names == ["74HC138", "74HC00", "Resistor", "Six"]
+    win.palette._clicked(win.palette.used.item(0))
+    assert win.scene.place_params == {"device": "74HC138"}
+    win.select_mode()
+
+
+def test_the_pick_dialog_finds_drawn_devices_and_part_numbers(win):
+    user_devices.save_to_library({**user_devices.from_subcircuit(SIXPIN), "name": "Six pin"})
+    dialog = PickDeviceDialog(win)
+    for words, kind, key in (("six pin", K.SPICE_SUBCKT, "@device"), ("74hc138", K.LOGIC_IC, "device"), ("subcircuit sheet", None, None)):
+        dialog.selected_kind = None
+        dialog.search.setText(words)
+        dialog._accept_current()
+        assert dialog.selected_kind == kind and (kind is None or key in dialog.selected_params), words
+    dialog.close()

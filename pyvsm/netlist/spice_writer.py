@@ -7,6 +7,7 @@ import math
 
 from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
+from ..model.part_numbers import parts_of
 from .extractor import ExtractedNetlist, extract_netlist
 
 R_CLOSED, R_OPEN, R_MIN = "1m", "1G", 1e-3
@@ -42,7 +43,7 @@ _ELEMENT_PREFIX = {K.LED: "D", K.ZENER: "D", K.SCHOTTKY: "D", K.SWITCH: "R", K.P
                    K.SPICE_SUBCKT: "X", **dict.fromkeys(BUILT_IN_MCUS, "V"), K.CAN_TRANSCEIVER: "R",
                    K.CD4518: "X", K.SN7448: "X", K.SEVEN_SEG: "D", K.PNP: "Q", K.NMOS: "M",
                    K.PMOS: "M", K.I_SOURCE: "I", K.NET_LABEL: "N", K.POWER_RAIL: "V", K.AND2: "X",
-                   K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X"}
+                   K.OR2: "X", K.NAND2: "X", K.NOR2: "X", K.XOR2: "X", K.NOT1: "X", K.DFF: "X", K.LOGIC_IC: "X"}
 _LOGIC_PINS = {K.CD4518: ("CLK", "E", "MR", "Q0", "Q1", "Q2", "Q3"),
                K.SN7448: ("A", "B", "C", "D", "BI/RBO", "RBI", "LT", *(f"Q{s}" for s in SEGMENTS)),
                K.AND2: ("A", "B", "Y"), K.OR2: ("A", "B", "Y"), K.NAND2: ("A", "B", "Y"),
@@ -63,7 +64,7 @@ def element_name(kind: K, ref: str) -> str:
     if kind in _ELEMENT_PREFIX:
         return _ELEMENT_PREFIX[kind] + ref
     prefix = {K.V_SOURCE: "V", K.RESISTOR: "R", K.CAPACITOR: "C", K.INDUCTOR: "L",
-              K.DIODE: "D", K.NPN: "Q", K.GND: "G"}[kind]
+              K.DIODE: "D", K.NPN: "Q", K.GND: "G"}.get(kind, "X")       # the parts of analog_library name their own
     return ref if ref.upper().startswith(prefix) else prefix + ref
 
 
@@ -81,8 +82,9 @@ class NetlistCompiler:
 
     @staticmethod
     def live_nodes(circuit: CircuitGraph) -> list[str]:
-        """Internal nodes the animation needs: motor speeds in rad/s."""
-        return [f"{c.ref.lower()}_w" for c in circuit.components.values() if c.kind == K.DC_MOTOR]
+        """Internal nodes the animation needs: motor speeds in rad/s, filament temperatures, blown fuses, relay coils."""
+        suffix = {K.DC_MOTOR: "w", K.LAMP: "x", K.FUSE: "lat", K.RELAY: "d"}
+        return [f"{c.ref.lower()}_{suffix[c.kind]}" for c in circuit.components.values() if c.kind in suffix]
 
     @staticmethod
     def live_currents(circuit: CircuitGraph) -> list[str]:
@@ -157,6 +159,20 @@ class NetlistCompiler:
                     raise ValueError(f"{ref}: firmware MCU requires the circuit firmware runner; a static SPICE export cannot execute it")
             if kind in (K.GND, K.NET_LABEL, K.SHEET_SYMBOL):
                 continue
+            if "part" in p and kind != K.LED and kind != K.OPTOCOUPLER:
+                from .analog_library import lines as library_lines
+                made = library_lines(comp, p, node)
+                if made is not None:
+                    if kind == K.SEVEN_SEG_CA and MODELS[K.LED] not in lines:
+                        lines.append(MODELS[K.LED])
+                    lines += [line for line in made if not (line.startswith((".model", ".subckt")) and line in lines)]
+                    continue
+            if kind in (K.TLINE, K.SEVEN_SEG_CA, K.LM35):
+                from .analog_library import lines as library_lines
+                if kind == K.SEVEN_SEG_CA and MODELS[K.LED] not in lines:
+                    lines.append(MODELS[K.LED])
+                lines += library_lines(comp, p, node)
+                continue
             if kind == K.POWER_RAIL:
                 rail_node = node("P")
                 if p.get("drive_dc") and rail_node != "0" and rail_node not in driven_rails:
@@ -190,7 +206,13 @@ class NetlistCompiler:
                 lines.append(f".model {mname} D(IS=1e-14 RS=1 N=1.0 BV={p['bv']} IBV=5m)")
                 lines.append(f"{name} {node('A')} {node('K')} {mname}")
             elif kind == K.LED:
-                lines.append(f"{name} {node('A')} {ref}_mid DLED")
+                led = "DLED"
+                if p["part"] != "red":
+                    from .analog_library import led_model
+                    led, card = f"LED_{p['part']}", led_model(p["part"])
+                    if card not in lines:
+                        lines.append(card)
+                lines.append(f"{name} {node('A')} {ref}_mid {led}")
                 lines.append(f"{sense_name(ref)} {ref}_mid {node('K')} 0")
             elif kind == K.SWITCH:
                 lines.append(f"{name} {node('A')} {node('B')} {R_CLOSED if p['closed'] else R_OPEN}")
@@ -248,6 +270,12 @@ class NetlistCompiler:
                 sub = ("PYVSM_4518" if kind == K.CD4518 else
                        ("PYVSM_7448" if kind == K.SN7448 else f"PYVSM_{kind.value}"))
                 lines.append(f"{name} " + " ".join(node(pin) for pin in _LOGIC_PINS[kind]) + f" {sub}")
+            elif kind == K.LOGIC_IC:
+                from .logic_families import subcircuit
+                sub, text = subcircuit(p["device"], parse_spice_value(p["vcc"]))
+                if text not in lines:
+                    lines.append(text)
+                lines.append(f"{name} " + " ".join(node(pin.name) for pin in comp.pins) + f" {sub}")
             elif kind == K.SEVEN_SEG:
                 for segment in SEGMENTS:
                     lines.append(f"{name}_{segment} {node(segment)} {node('COM')} DLED")
@@ -314,7 +342,10 @@ class NetlistCompiler:
             elif kind == K.BUZZER:
                 lines.append(f"R{ref}_bz {node('+')} {node('-')} {p['r_load']}")
             elif kind == K.OPTOCOUPLER:
-                ctr = parse_spice_value(p["ctr"])
+                if p["part"] == "generic":
+                    ctr = parse_spice_value(p["ctr"])
+                else:
+                    ctr = parts_of("OPTOCOUPLER")[p["part"]]["ctr"]
                 lines.append(f"D{ref}_led {node('A')} {ref}_k DLED")
                 lines.append(f"Vsense_ok_{ref} {ref}_k {node('K')} 0")
                 lines.append(f"B{ref}_pt {node('C')} {node('E')} I = {ctr:.9g} * max(I(Vsense_ok_{ref}), 0) * tanh(max(V({node('C')},{node('E')}), 0) / 0.2)")

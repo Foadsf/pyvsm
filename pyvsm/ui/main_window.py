@@ -1034,8 +1034,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
     def open_pick_device_dialog(self) -> None:
         dlg = PickDeviceDialog(self)
         if not self.suppress_dialogs and dlg.exec() == dlg.DialogCode.Accepted and dlg.selected_kind is not None:
-            self.palette.pick(dlg.selected_kind, dlg.selected_device)
-            self._on_palette(dlg.selected_kind, {"@device": dlg.selected_device} if dlg.selected_device else None)
+            self.palette.pick(dlg.selected_kind, dlg.selected_params)
+            self._on_palette(dlg.selected_kind, dlg.selected_params or None)
 
     def _locate_component(self, ref: str) -> None:
         """Select a part and move the view to it, also on another sheet."""

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphic
 from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, parse_spice_value
 from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
+from ..model.part_numbers import RELAYS
 from .buses import BUS, SHEET, SchematicTools, entry_route
 from .device_symbols import symbol_rect
 from .drawing import DEFAULT_STYLE, DrawingItem, refresh_drawings
@@ -572,8 +573,15 @@ class CircuitScene(SchematicTools, QGraphicsScene):
                     item.pin_colors[pin.name] = voltage_color(volts[node], vmax)
             if item.comp.kind == K.LED:
                 item.led_level = led_level_from_current(r["i"].get(f"i(vsense_{ref.lower()})", 0.0))
-            elif item.comp.kind == K.SEVEN_SEG:
+            elif item.comp.kind in (K.SEVEN_SEG, K.SEVEN_SEG_CA):
                 item.segments = lit_segments(item.comp, ext.pin_to_node, volts)
+            elif item.comp.kind == K.LAMP:
+                item.led_level = min(1.0, max(0.0, volts.get(f"{ref.lower()}_x", 0.0)))       # filament temperature
+            elif item.comp.kind == K.FUSE:
+                item.relay_energized = volts.get(f"{ref.lower()}_lat", 0.0) > 0.5             # blown
+            elif item.comp.kind == K.RELAY:
+                row, coil = RELAYS[item.comp.params["part"]], volts.get(f"{ref.lower()}_d", 0.0)
+                item.relay_energized = coil > (row["drop"] if item.relay_energized else row["pull"])
             elif item.comp.kind == K.VOLTMETER:
                 np_node = ext.pin_to_node.get(f"{ref}.+")
                 nm_node = ext.pin_to_node.get(f"{ref}.-")

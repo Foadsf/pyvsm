@@ -12,6 +12,7 @@ from ..model.drawing import sheet_frame
 from . import shortcuts
 from .device_maker import DeviceMakerDialog, MyDevicesDialog, PinDialog, TextDialog
 from .drawing import (BlockTool, DEFAULT_STYLE, HINTS, TOOLS, GraphicsPanel, StampTool, Tool, image_shape)
+from .palette_dock import used_entry
 from .printing import PrintDialog, SheetSetupDialog
 
 SNAPS = ((0.1, "Ctrl+F1"), (0.5, "Ctrl+F2"), (1.0, "Ctrl+F3"), (5.0, "Ctrl+F4"))
@@ -431,8 +432,7 @@ class DrawingMixin:
 
     def used_entries(self) -> list:
         """What the object selector lists as parts of the design."""
-        return [("preset", c.kind, {"@device": c.device}) if c.device else c.kind
-                for c in self.circuit.components.values()]
+        return [used_entry(c.kind, {"@device": c.device} if c.device else c.params) for c in self.circuit.components.values()]
 
     # ------------------------------------------------------------- block editing
     def block_transform(self, operation: str) -> None:

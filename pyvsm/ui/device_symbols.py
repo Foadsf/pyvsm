@@ -18,10 +18,15 @@ _UNITS = (("address", ""), ("temp_c", " C"), ("thermocouple_c", " C"), ("humidit
           ("r_ab", " ohm"))
 
 
+def box_name(comp: ComponentInstance) -> str:
+    """What is written on the box of a part that is drawn as one."""
+    return comp.params.get("device") or comp.params.get("chip") or part_of(comp.kind).name
+
+
 def symbol_rect(comp: ComponentInstance) -> QRectF:
     """The space of the symbol without its labels."""
     ys = [pin.rel[1] * GRID for pin in comp.pins]
-    screen = part_of(comp.kind).screen
+    screen = "" if "device" in comp.params else part_of(comp.kind).screen
     if screen == "text":
         columns, rows = _size(comp)
         half = max(columns * _CELL[0] / 2 + 18, 252)
@@ -38,7 +43,7 @@ def summary(comp: ComponentInstance) -> str:
 
 
 def draw_device(p: QPainter, comp: ComponentInstance, col: QColor, live: dict | None) -> None:
-    screen = part_of(comp.kind).screen
+    screen = "" if "device" in comp.params else part_of(comp.kind).screen
     if not screen:
         _draw_box(p, comp, col)
         return
@@ -65,7 +70,7 @@ def _face(comp: ComponentInstance) -> QRectF:
     return _FACE.united(QRectF(_FACE.left(), min(ys) - 14, _FACE.width(), max(ys) - min(ys) + 28))
 
 
-def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor) -> None:
+def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor, name: str = "") -> None:
     ys = [pin.rel[1] * GRID for pin in comp.pins]
     top, bottom = min(ys) - 34, max(ys) + 14
     p.setBrush(QBrush(BODY))
@@ -76,9 +81,13 @@ def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor) -> None:
         x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
         side = -1 if x < 0 else 1
         p.drawLine(QPointF(x, y), QPointF(60 * side, y))
-        p.drawText(QRectF(-55 if x < 0 else 0, y - 9, 55, 18), (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter, pin.name)
+        font = p.font()
+        font.setOverline(pin.name.startswith("/"))                 # active low
+        p.setFont(font)
+        p.drawText(QRectF(-55 if x < 0 else 0, y - 9, 55, 18), (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter,
+                   pin.name.lstrip("/"))
     p.setFont(QFont("Consolas", 8, QFont.Bold))
-    p.drawText(QRectF(-60, top + 3, 120, 18), Qt.AlignCenter, part_of(comp.kind).name)
+    p.drawText(QRectF(-60, top + 3, 120, 18), Qt.AlignCenter, name or box_name(comp))
 
 
 def _draw_oled(p: QPainter, comp: ComponentInstance, room: QRectF, shown: tuple | None) -> None:

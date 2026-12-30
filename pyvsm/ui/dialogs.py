@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 
 from .themes import theme_color
 from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value, user_devices
+from ..model.library_index import Entry, kind_entries, part_entries
 
 
 class SimulationLogDialog(QDialog):
@@ -235,7 +236,6 @@ class PickDeviceDialog(QDialog):
         self.setWindowTitle("Pick Devices")
         self.resize(720, 460)
         self.selected_kind: ComponentKind | None = None
-        self.selected_device = ""
         library = user_devices.library()
         mine = [(n, m) for n, m in library.items() if m["model"]["type"] != "symbol"]
 
@@ -247,7 +247,7 @@ class PickDeviceDialog(QDialog):
 
         self.search = QLineEdit()
         self.search.setObjectName("pickSearch")
-        self.search.setPlaceholderText("Keywords (e.g. mosfet, logic, meter, avr, zener)...")
+        self.search.setPlaceholderText("Part number or words (74HC138, rail to rail, mosfet 60 V, zener)...")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
 
@@ -288,68 +288,63 @@ class PickDeviceDialog(QDialog):
         layout.addLayout(mid, 1)
         layout.addWidget(buttons)
 
-        for kind, spec in SPECS.items():
-            if kind == ComponentKind.SHEET_SYMBOL:      # drawn in subcircuit mode
-                continue
-            it = QListWidgetItem(f"{spec.title}  [{spec.category}]")
-            it.setData(Qt.UserRole, kind)
-            self.list.addItem(it)
-        for name, made in mine:
-            it = QListWidgetItem(f"{name}  [My Devices]")
-            it.setData(Qt.UserRole, user_devices.kind_of(made))
-            it.setData(Qt.UserRole + 1, user_devices.register(made))
+        self.selected_params: dict = {}
+        self._entries = [*kind_entries(), *part_entries(), *(
+            Entry(name, made["value"], "My Devices", user_devices.kind_of(made), {"@device": user_devices.register(made)}) for name, made in mine)]
+        for entry in self._entries:
+            it = QListWidgetItem(f"{entry.label}  [{entry.category}]")
+            it.setData(Qt.UserRole, entry.kind)
             self.list.addItem(it)
         self._filter()
 
     def _filter(self) -> None:
         cat = self.category_box.currentText()
-        needle = self.search.text().strip().casefold()
+        needles = self.search.text().casefold().split()
         first = None
-        for i in range(self.list.count()):
+        for i, entry in enumerate(self._entries):
             item = self.list.item(i)
-            kind = ComponentKind(item.data(Qt.UserRole))
-            spec = SPECS[kind]
-            if item.data(Qt.UserRole + 1):
-                ok = cat in ("All", "My Devices") and needle in item.text().casefold()
-            else:
-                ok = (cat == "All" or spec.category == cat) and (
-                    not needle or needle in spec.title.casefold() or needle in kind.value.casefold()
-                    or needle in spec.category.casefold()
-                )
+            ok = (cat == "All" or entry.category == cat) and entry.matches(needles)
             item.setHidden(not ok)
             if ok and first is None:
                 first = item
         if first is not None:
             self.list.setCurrentItem(first)
 
+    def _entry(self, item: QListWidgetItem):
+        return self._entries[self.list.row(item)]
+
     def _preview_current(self, current, _prev=None) -> None:
         self._preview_scene.clear()
         if current is None:
             self.details.setText("")
             return
-        kind = ComponentKind(current.data(Qt.UserRole))
-        spec = SPECS[kind]
+        entry = self._entry(current)
+        spec = SPECS[entry.kind]
         from .graphics_items import ComponentItem
 
         class _DummyScene:
             interactive = False
 
-        device = current.data(Qt.UserRole + 1) or ""
-        comp = create_component(kind, f"{spec.prefix}1", (0, 0), device=device)
+        comp = create_component(entry.kind, f"{spec.prefix}1", (0, 0), params=dict(entry.params))
         item = ComponentItem(comp, _DummyScene())
         self._preview_scene.addItem(item)
         rect = item.boundingRect().adjusted(-20, -20, 20, 20)
         self._preview_scene.setSceneRect(rect)
         self.preview.fitInView(rect, Qt.KeepAspectRatio)
-        pins = ", ".join(p.name for p in comp.pins)
-        title = f"{user_devices.definition(device)['name']} (My Devices)" if device else f"{kind.value} ({spec.category})"
-        self.details.setText(f"{title}\nPins ({len(comp.pins)}): {pins}")
+        lines = [f"{entry.name} ({entry.category})", entry.text,
+                 f"Pins ({len(comp.pins)}): {', '.join(p.name for p in comp.pins)}"]
+        if comp.params:
+            shown = [f"{p.label}: {comp.params[p.name]}" for p in spec.params if p.kind != "file" and len(str(comp.params[p.name])) < 30]
+            lines.append("; ".join(shown))
+        if entry.figures:
+            lines.append(f"Data sheet: {entry.figures}")
+        self.details.setText("\n".join(line for line in lines if line))
 
     def _accept_current(self) -> None:
         item = self.list.currentItem()
         if item is not None and not item.isHidden():
-            self.selected_kind = ComponentKind(item.data(Qt.UserRole))
-            self.selected_device = item.data(Qt.UserRole + 1) or ""
+            entry = self._entry(item)
+            self.selected_kind, self.selected_params = entry.kind, dict(entry.params)
             self.accept()
 
 

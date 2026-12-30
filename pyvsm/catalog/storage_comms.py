@@ -14,7 +14,9 @@ class EEPROM24C256(I2CDevice):
     DEFAULT_ADDR = 0x50
     WRITE_S = 5e-3
 
-    def __init__(self, size: int = 32768) -> None:
+    def __init__(self, size: int = 32768, page: int = 64, address_bytes: int = 2) -> None:
+        self.page, self.address_bytes = page, address_bytes
+        self.block = 0                  # 24C04..24C16: the low bits of the device address
         self.mem = bytearray([0xFF] * size)
         self.size = size
         self.ptr = 0
@@ -25,16 +27,17 @@ class EEPROM24C256(I2CDevice):
         return self.now is None or self.now >= self.busy_until
 
     def i2c_write(self, data: bytes) -> None:
-        if len(data) < 2:
+        width = self.address_bytes
+        if len(data) < width:
             return
-        self.ptr = ((data[0] << 8) | data[1]) % self.size
-        if len(data) == 2 or self.protected:
+        self.ptr = (self.block << 8 | data[0] if width == 1 else data[0] << 8 | data[1]) % self.size
+        if len(data) == width or self.protected:
             return
-        base = self.ptr & ~0x3F
-        off = self.ptr & 0x3F
-        for b in data[2:]:                                  # a write beyond the page wraps within it
+        base = self.ptr & ~(self.page - 1)
+        off = self.ptr & (self.page - 1)
+        for b in data[width:]:                              # a write beyond the page wraps within it
             self.mem[(base + off) % self.size] = b
-            off = (off + 1) & 0x3F
+            off = (off + 1) & (self.page - 1)
         self.ptr = (base + off) % self.size
         self.busy_until = (self.now or 0.0) + self.WRITE_S
 

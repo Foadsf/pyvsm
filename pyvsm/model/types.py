@@ -129,6 +129,32 @@ class ComponentKind(str, Enum):
     DMX512 = "DMX512"
     MCP2515 = "MCP2515"
     SHEET_SYMBOL = "SHEET_SYMBOL"      # a child sheet (`hierarchy.py`)
+    LOGIC_IC = "LOGIC_IC"                   # a 74 or 4000 series package, chosen by the parameter "device"
+    # Analog parts chosen by part number (`part_numbers.py`, `netlist/analog_library.py`)
+    NJFET = "NJFET"
+    PJFET = "PJFET"
+    IGBT = "IGBT"
+    SCR = "SCR"
+    TRIAC = "TRIAC"
+    DIAC = "DIAC"
+    BRIDGE = "BRIDGE"
+    REGULATOR = "REGULATOR"
+    SHUNT_REF = "SHUNT_REF"
+    COMPARATOR = "COMPARATOR"
+    INAMP = "INAMP"
+    MULTIPLIER = "MULTIPLIER"
+    TIMER555 = "TIMER555"
+    RELAY = "RELAY"
+    LAMP = "LAMP"
+    FUSE = "FUSE"
+    VARISTOR = "VARISTOR"
+    NTC = "NTC"
+    PTC = "PTC"
+    CRYSTAL = "CRYSTAL"
+    TLINE = "TLINE"
+    SEVEN_SEG_CA = "SEVEN_SEG_CA"
+    DRIVER_ARRAY = "DRIVER_ARRAY"
+    LM35 = "LM35"
 
 
 # XSPICE gate-level logic parts (pyvsm/netlist/logic_models.py).
@@ -188,7 +214,8 @@ class ComponentInstance:
         if self.kind is ComponentKind.SHEET_SYMBOL:         # its pins are its ports
             from .hierarchy import port_pins
             return port_pins(self.params)
-        return SPECS[self.kind].pins
+        spec = SPECS[self.kind]
+        return spec.pins if spec.shape is None else spec.shape(self.params)
 
     def pin_world(self, pin_name: str) -> Point:
         for pin in self.pins:

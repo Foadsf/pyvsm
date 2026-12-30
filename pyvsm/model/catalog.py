@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
-from typing import Any
+from typing import Any, Callable
 
+from . import logic_parts
+from .part_numbers import DRIVER_ARRAYS, RELAYS, TABLES, choices
 from .parts import PARTS, part_of, parse_hex, parse_pads, parse_time
 from .types import LOGIC_ANALYSER_CHANNELS, SEGMENTS, ComponentInstance, ComponentKind as K, Pin, Point
 from .units import parse_spice_value
@@ -29,6 +31,7 @@ class ComponentSpec:
     pins: tuple[Pin, ...]
     params: tuple[ParamSpec, ...] = ()
     category: str = "General"
+    shape: Callable[[dict], tuple[Pin, ...]] | None = None     # pins that depend on the parameters
 
 
 def _two(a: str, b: str) -> tuple[Pin, ...]:
@@ -55,19 +58,19 @@ def _port_pins(supply: tuple[str, ...], ports: tuple[tuple[str, int], ...], pitc
 
 
 # The chips of each part. Those of one part have the same pins; most differ in their memories only.
-_CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
-          K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
-          K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
-          K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
+CHIPS = {K.ATMEGA328P: ("ATmega48", "ATmega88", "ATmega168", "ATmega328P"),
+         K.ATMEGA1284P: ("ATmega164P", "ATmega324P", "ATmega644P", "ATmega1284P"),
+         K.ATMEGA2560: ("ATmega640", "ATmega1280", "ATmega2560"),
+         K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
 
 
 def _chip(kind: K) -> ParamSpec:
-    return ParamSpec("chip", _CHIPS[kind][-1], "choice", "Chip", _CHIPS[kind])
+    return ParamSpec("chip", CHIPS[kind][-1], "choice", "Chip", CHIPS[kind])
 
 
 def chip_name(comp) -> str:
     """The chip a microcontroller part stands for."""
-    return str(comp.params.get("chip") or (_CHIPS[comp.kind][-1] if comp.kind in _CHIPS else comp.kind.value))
+    return str(comp.params.get("chip") or (CHIPS[comp.kind][-1] if comp.kind in CHIPS else comp.kind.value))
 
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
@@ -75,7 +78,7 @@ def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     found = re.search(r"ATMEGA(\d+)|(?:AT)?(?:89[CS]|80C?)5([12])(?!\d)", text.upper())
     if found and found[2]:
         return K.AT89S52, {"chip": f"AT89{'C' if 'S5' not in found[0] else 'S'}5{found[2]}"}
-    for kind, chips in _CHIPS.items():
+    for kind, chips in CHIPS.items():
         for chip in chips:
             if found and chip.startswith("ATmega") and re.sub(r"\D", "", chip) == found[1]:
                 return kind, {"chip": chip}
@@ -453,6 +456,101 @@ SPECS[K.SHEET_SYMBOL] = ComponentSpec(K.SHEET_SYMBOL, "SUB", "Subcircuit sheet",
     ParamSpec("width", "12", "number", "Width", positive=True), ParamSpec("height", "10", "number", "Height", positive=True)), "Sheets")
 
 
+def _logic_pins(params: dict) -> tuple[Pin, ...]:
+    left, right = logic_parts.layout(params.get("device", "74HC00"))
+    top = 1 - max(len(left), len(right))
+    return (*(Pin(name, (-4, top + 2 * i)) for i, name in enumerate(left)),
+            *(Pin(name, (4, top + 2 * i)) for i, name in enumerate(right)))
+
+
+SPECS[K.LOGIC_IC] = ComponentSpec(
+    K.LOGIC_IC, "U", "74 / 4000 series logic IC", _logic_pins({}),
+    (ParamSpec("device", "74HC00", "choice", "Part", tuple(sorted(logic_parts.DEVICES))),
+     ParamSpec("vcc", "5", "number", "Supply voltage (V); the supply pins are hidden", positive=True)),
+    "Digital Logic", _logic_pins)
+
+
+def _part(kind: K, label: str = "Part") -> ParamSpec:
+    every = choices(kind.value)
+    return ParamSpec("part", TABLES[kind.value][1] or every[0], "choice", label, every)
+
+
+def _named(*names: str, rows: tuple = ()) -> tuple[Pin, ...]:
+    """Pins given as "name x y"."""
+    return tuple(Pin(name, (int(x), int(y))) for name, x, y in (text.split() for text in names))
+
+
+def _relay_pins(params: dict) -> tuple[Pin, ...]:
+    contacts = RELAYS[params.get("part", "SRD-05VDC")]["contacts"]
+    pins = ["COIL+ -4 -2", "COIL- -4 2"]
+    if contacts == "DPDT":
+        pins += ["NO1 4 -4", "COM1 4 -3", "NC1 4 -2", "NO2 4 2", "COM2 4 3", "NC2 4 4"]
+    else:
+        pins += ["COM 4 0", *([] if contacts == "SPST-NC" else ["NO 4 -2"]), *([] if contacts == "SPST-NO" else ["NC 4 2"])]
+    return _named(*pins)
+
+
+def _driver_pins(params: dict) -> tuple[Pin, ...]:
+    count = int(DRIVER_ARRAYS[params.get("part", "ULN2003A")]["channels"])
+    return _named(*[f"IN{n + 1} -4 {2 * n - count}" for n in range(count)], f"GND -4 {count}",
+                  *[f"OUT{n + 1} 4 {2 * n - count}" for n in range(count)], f"COM 4 {count}")
+
+
+_OPAMP_PINS = _named("IN+ -2 -1", "IN- -2 1", "OUT 2 0", "V+ 0 -2", "V- 0 2")
+_TWO = _two("A", "B")
+# kind: (reference letter, title, pins, further parameters, category)
+_LIBRARY = {
+    K.NJFET: ("J", "N-channel JFET", _named("D 2 -2", "G -2 0", "S 2 2"), (), "Semiconductors"),
+    K.PJFET: ("J", "P-channel JFET", _named("D 2 2", "G -2 0", "S 2 -2"), (), "Semiconductors"),
+    K.IGBT: ("Q", "IGBT", _named("C 2 -2", "G -2 0", "E 2 2"), (), "Semiconductors"),
+    K.SCR: ("Q", "Thyristor (SCR)", _named("A -2 0", "K 2 0", "G 2 2"), (), "Semiconductors"),
+    K.TRIAC: ("Q", "Triac", _named("MT2 -2 0", "MT1 2 0", "G 2 2"), (), "Semiconductors"),
+    K.DIAC: ("D", "Diac", _TWO, (), "Semiconductors"),
+    K.BRIDGE: ("BR", "Bridge rectifier", _named("AC1 0 -3", "AC2 0 3", "+ 3 0", "- -3 0"), (), "Semiconductors"),
+    K.REGULATOR: ("U", "Voltage regulator (78xx, 79xx, LM317, LDO)", _named("IN -4 0", "COM 0 3", "OUT 4 0"), (), "Analog ICs"),
+    K.SHUNT_REF: ("U", "Shunt regulator (TL431)", _named("K 0 -2", "REF -2 0", "A 0 2"), (), "Analog ICs"),
+    K.COMPARATOR: ("U", "Comparator", _OPAMP_PINS, (), "Analog ICs"),
+    K.INAMP: ("U", "Instrumentation amplifier", _named("IN- -4 -3", "RG1 -4 -1", "RG2 -4 1", "IN+ -4 3", "OUT 4 0", "REF 2 3",
+                                                       "V+ 0 -3", "V- 0 3"), (), "Analog ICs"),
+    K.MULTIPLIER: ("U", "Analog multiplier", _named("X1 -4 -4", "X2 -4 -2", "Y1 -4 0", "Y2 -4 2", "Z -4 4", "W 4 0",
+                                                    "V+ 4 -4", "V- 4 4"), (), "Analog ICs"),
+    K.TIMER555: ("U", "555 timer (built-in model)", _named("GND 0 4", "TRIG -4 -2", "OUT 4 0", "RESET -2 -4", "CTRL 4 2",
+                                                           "THR -4 0", "DIS -4 2", "VCC 0 -4"), (), "Analog ICs"),
+    K.RELAY: ("RL", "Relay", _relay_pins({}), (), "Electromechanical"),
+    K.LAMP: ("LA", "Filament lamp", _TWO, (), "Active Indicators"),
+    K.FUSE: ("F", "Fuse", _TWO, (), "Passives"),
+    K.VARISTOR: ("RV", "Varistor", _TWO, (), "Passives"),
+    K.NTC: ("RT", "NTC thermistor", _TWO, (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
+    K.PTC: ("RT", "PTC thermistor / Pt100", _TWO, (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
+    K.CRYSTAL: ("Y", "Quartz crystal", _TWO, (), "Passives"),
+    K.TLINE: ("TL", "Transmission line (lossless)", _named("A+ -3 -1", "A- -3 1", "B+ 3 -1", "B- 3 1"),
+              (ParamSpec("z0", "50", "number", "Impedance (ohm)", positive=True),
+               ParamSpec("delay", "10n", "number", "Delay (s)", positive=True)), "Passives"),
+    K.DRIVER_ARRAY: ("U", "Darlington driver array (ULN2003, ULN2803)", _driver_pins({}), (), "Electromechanical"),
+    K.LM35: ("U", "LM35 temperature sensor, 10 mV per degree", _named("VCC -4 -2", "OUT 4 0", "GND -4 2"),
+             (ParamSpec("temp_c", "25", "number", "Temperature (C)"),), "Sensors"),
+    K.SEVEN_SEG_CA: ("DS", "7-segment display, common anode", SPECS[K.SEVEN_SEG].pins, (), "Active Indicators"),
+}
+for _kind, (_prefix, _title, _pins, _more, _category) in _LIBRARY.items():
+    _params = ((_part(_kind),) if _kind.value in TABLES else ()) + _more
+    SPECS[_kind] = ComponentSpec(_kind, _prefix, _title, _pins, _params, _category,
+                                 {K.RELAY: _relay_pins, K.DRIVER_ARRAY: _driver_pins}.get(_kind))
+# Kinds that had one fixed model now offer part numbers; the first choice is that model.
+for _name in TABLES:
+    _kind = K(_name)
+    if _kind not in _LIBRARY:
+        SPECS[_kind] = replace(SPECS[_kind], params=(_part(_kind, "Colour" if _kind == K.LED else "Part"), *SPECS[_kind].params))
+
+
+def pins_of(kind: K, params: dict[str, Any] | None = None) -> tuple[Pin, ...]:
+    """The pins of a part that would be made with these parameters, see `create_component`."""
+    if params and params.get("@device"):
+        from . import user_devices
+        return user_devices.pins_of(params["@device"])
+    spec = SPECS[kind]
+    return spec.pins if spec.shape is None else spec.shape(params or {})
+
+
 def upgrade_params(kind: K, params: dict[str, Any]) -> dict[str, Any]:
     """Values of a saved project that an earlier version accepted. The address of the OLED was free text."""
     if kind == K.OLED_128X64 and "address" in params:
@@ -489,6 +587,8 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
     if merged.keys() - specs.keys():
         raise ValueError(f"unknown parameters for {ref}: {sorted(merged.keys() - specs.keys())}")
     merged = {name: validate_param(specs[name], value) for name, value in merged.items()}
+    if kind == K.LOGIC_IC:
+        logic_parts.check_supply(merged["device"], parse_spice_value(merged["vcc"]))
     if kind in (K.V_SOURCE, K.I_SOURCE):
         if parse_spice_value(merged["delay"]) < 0:
             raise ValueError("Delay (s): must be >= 0")
