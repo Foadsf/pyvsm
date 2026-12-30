@@ -7,6 +7,7 @@ import math
 
 from ..model import (AVR_KINDS, BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
+from ..model import packages, parameters
 from ..model.part_numbers import parts_of
 from ..model.waves import spice_waveform
 from ..model.circuit import SOLVER
@@ -57,6 +58,7 @@ R_SCOPE_INPUT = "1G"
 
 
 def element_name(kind: K, ref: str) -> str:
+    ref = ref.replace(":", "_")             # a unit of a package
     if kind in MCU_KINDS:
         return "X" + ref
     if kind == K.SHEET_SYMBOL:
@@ -68,6 +70,17 @@ def element_name(kind: K, ref: str) -> str:
     prefix = {K.V_SOURCE: "V", K.RESISTOR: "R", K.CAPACITOR: "C", K.INDUCTOR: "L",
               K.DIODE: "D", K.NPN: "Q", K.GND: "G"}.get(kind, "X")       # the parts of analog_library name their own
     return ref if ref.upper().startswith(prefix) else prefix + ref
+
+
+def _logic_package(base: str, p: dict, units: list, nodes: dict[str, str], lines: list[str]) -> list[str]:
+    """The one element of a logic chip that is drawn as units. Pins of units that are not placed stay open."""
+    from ..model.logic_parts import layout
+    from .logic_families import subcircuit
+    sub, text = subcircuit(p["device"], parse_spice_value(p["vcc"]))
+    wired = {pin.name: nodes[f"{unit.ref}.{pin.name}"] for unit in units for pin in unit.pins if f"{unit.ref}.{pin.name}" in nodes}
+    left, right = layout(p["device"])
+    pins = [wired.get(pin, f"nc_{base}_{index}") for index, pin in enumerate((*left, *right))]
+    return ([text] if text not in lines else []) + [f"X{base} {' '.join(pins)} {sub}"]
 
 
 def sense_name(ref: str) -> str:
@@ -129,6 +142,12 @@ class NetlistCompiler:
                     lines.append(GATE_SUBCKTS[gk.value])
         driven_rails: set[str] = set()
         subcircuits: dict[str, str] = {}        # by name, those that stand in the deck
+        units = packages.packages(circuit.components)
+        emitted: set[str] = set()               # logic packages: one element for all their units
+        unit_supplies = {f"{c.ref}.{pin}" for group in units.values() for c in group
+                         for pin in packages.supply_pin_names(c.kind, c.params)}
+        supplied = {node for pin, node in n.items() if pin not in unit_supplies
+                    and circuit.components[pin.partition(".")[0]].kind != K.NET_LABEL} | {"0"}
         from .native_models import ne555_model, lm741_model, tlc555_model
         def timer_resolver(comp):
             resolver = tlc555_model if comp.params.get("model_variant", "TLC555ng") == "TLC555ng" else ne555_model
@@ -148,11 +167,29 @@ class NetlistCompiler:
             p = create_component(kind, ref, comp.grid_pos, comp.rotation_deg, comp.params, device=comp.device).params
             p = {key: value.replace("µ", "u") if isinstance(value, str) else value
                  for key, value in p.items()}
+            if any(map(parameters.uses, p.values())):
+                raise ValueError(f"{ref}: a value names a parameter that no subcircuit sheet declares")
 
             def node(pin: str) -> str:
                 return n[f"{ref}.{pin}"]
 
             name = element_name(kind, ref)
+            if ":" in ref:
+                base = packages.base_of(ref)
+                if kind == K.LOGIC_IC:
+                    if base not in emitted:
+                        emitted.add(base)
+                        lines += _logic_package(base, p, units[base], n, lines)
+                    continue
+                safe = ref.replace(":", "_")
+                for index, pin in enumerate(("V+", "V-")):      # a supply that nothing is on still needs a way to ground
+                    if node(pin) not in supplied:
+                        lines.append(f"R{safe}_s{index} {node(pin)} 0 10Meg")
+                        supplied.add(node(pin))
+                from .analog_library import lines as library_lines
+                made = library_lines(replace(comp, ref=safe), p, node)    # the models name their elements after the part
+                lines += [line for line in made if not (line.startswith((".model", ".subckt")) and line in lines)]
+                continue
             if mcu_lines is not None and ref in mcu_lines:
                 lines.extend(mcu_lines[ref])
                 continue

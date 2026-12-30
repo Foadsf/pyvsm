@@ -13,6 +13,11 @@ GRID = 20
 BUS_WIDTH = 7          # of a bus line, also in `buses.py`
 
 
+def values_text(comp) -> str:
+    text = str(comp.params.get("values", "none"))
+    return "" if text == "none" else text.replace(";", ", ")
+
+
 def draw_sheet_symbol(p: QPainter, comp, ink, selected) -> None:
     """A rectangle with its name above, its circuit below and a flag for each port."""
     width, height = (n * GRID for n in hierarchy.size(comp.params))
@@ -27,6 +32,8 @@ def draw_sheet_symbol(p: QPainter, comp, ink, selected) -> None:
     p.drawText(QPointF(0, -8), comp.ref)
     p.setFont(QFont("Consolas", 8))
     p.drawText(QPointF(0, height + 16), hierarchy.circuit_of(comp.params))
+    if own := values_text(comp):                        # what this instance sets, under the circuit name
+        p.drawText(QPointF(0, height + 30), own)
     text = themes.readable(ink, body)
     for port in hierarchy.parse_ports(comp.params.get("ports", "")):
         x, y = hierarchy.port_point(port, width // GRID, height // GRID)

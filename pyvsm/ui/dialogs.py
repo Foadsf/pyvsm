@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QVBoxLayout)
 
 from .themes import theme_color
-from ..model import SPECS, CircuitGraph, ComponentKind, create_component, parse_spice_value, user_devices
+from ..model import SPECS, CircuitGraph, ComponentKind, create_component, packages, parse_spice_value, user_devices
 from ..model.library_index import Entry, kind_entries, part_entries
 
 
@@ -124,14 +124,22 @@ class BomExplorerDialog(QDialog):
         layout.addLayout(buttons)
 
     def _collect_rows(self) -> list[tuple[str, str, str, str, str]]:
-        rows = []
+        """One row for each part; the units of a package are one part."""
+        rows, self._first = [], {}
         pin_to_node = self.extracted.pin_to_node if self.extracted is not None else {}
+        together: dict[str, list] = {}
         for ref in sorted(self.circuit.components):
-            comp = self.circuit.components[ref]
+            together.setdefault(packages.base_of(ref), []).append(self.circuit.components[ref])
+        for base, parts in together.items():
+            comp = parts[0]
+            units = [packages.split(c.ref)[1] for c in parts if ":" in c.ref]
+            label = f"{base} ({', '.join(units)})" if units else base
             params = ", ".join(f"{k}={v}" for k, v in comp.params.items() if str(v) != "")
-            nets = sorted({pin_to_node[f"{ref}.{p.name}"] for p in comp.pins
-                           if f"{ref}.{p.name}" in pin_to_node})
-            rows.append((ref, comp.kind.value, params, ", ".join(nets), str(len(comp.pins))))
+            keys = {f"{c.ref}.{p.name}" for c in parts for p in c.pins}
+            keys |= {f"{c.ref}.{pin}" for c in parts if ":" in c.ref for pin in packages.supply_pin_names(c.kind, c.params)}
+            nets = sorted({pin_to_node[key] for key in keys if key in pin_to_node})
+            self._first[label] = comp.ref
+            rows.append((label, comp.kind.value, params, ", ".join(nets), str(sum(len(c.pins) for c in parts))))
         return rows
 
     def _populate(self, rows: list[tuple[str, str, str, str, str]]) -> None:
@@ -152,7 +160,7 @@ class BomExplorerDialog(QDialog):
     def _on_row_clicked(self, row: int, _col: int) -> None:
         item = self.table.item(row, 0)
         if item is not None:
-            self.component_selected.emit(item.text())
+            self.component_selected.emit(self._first.get(item.text(), item.text()))
 
     def export_csv(self, path: str | Path) -> None:
         with Path(path).open("w", newline="", encoding="utf-8") as fh:

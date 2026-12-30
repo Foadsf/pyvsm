@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Callable
 
-from . import user_devices
-from .catalog import SPECS, check_together, create_component, pins_of, validate_param
+from . import groups, packages, parameters, user_devices
+from .catalog import SPECS, check_together, check_unit, create_component, default_params, pins_of, validate_param
 from .current_probe import CurrentProbe
 from .drawing import clean_shape, clean_shapes, moved
 from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltageProbe, WireSegment,
@@ -58,6 +58,9 @@ class CircuitGraph:
         self.current_probes: dict[str, CurrentProbe] = {}
         self.notes: dict[str, TextNote] = {}
         self.drawings: dict[str, dict] = {}     # 2D graphics and pins (`drawing.py`), drawn in this order
+        self.groups: list[dict] = []            # `groups.py`
+        self.parameters: dict[str, str] = {}    # of a child sheet, with their defaults (`parameters.py`)
+        self.resolved: dict[str, dict] = {}     # flat circuits only: values of parts that name parameters
         self.sheet_info: dict[str, str] = {
             "title": "Untitled Schematic",
             "author": "",
@@ -68,6 +71,8 @@ class CircuitGraph:
         self.simulation: dict[str, Any] = {}
         self.base_dir: Any = "."            # where relative file names of parts start; not part of the project
         self.reserved_refs: set[str] = set()        # parts on the other sheets of the project
+        self.reserved_units: dict[str, tuple] = {}  # units on other sheets that packages here may share: (kind, params)
+        self.package_listener: Callable[[str, dict], None] | None = None     # the other sheets' units follow
         self._undo: list[tuple[str, dict[str, Any]]] = []
         self._redo: list[tuple[str, dict[str, Any]]] = []
         self._listeners: list[Callable[[], None]] = []
@@ -82,6 +87,8 @@ class CircuitGraph:
     def _notify(self, live: bool = False) -> None:
         if self._batch:
             return
+        if self.groups and not live:
+            self.groups = self._live_groups()
         self.last_change = "live" if live else "structure"
         for fn in list(self._listeners):
             fn()
@@ -101,6 +108,10 @@ class CircuitGraph:
             out["buses"] = [b.to_dict() for b in self.buses.values()]
         if self.child:
             out["child"] = True
+        if self.parameters:
+            out["parameters"] = dict(self.parameters)
+        if self.groups and (live := self._live_groups()):
+            out["groups"] = [{"id": g["id"], "members": list(g["members"])} for g in live]
         if self.tags:
             out["tags"] = [list(t) for t in self.tags]
         if self.problems:
@@ -143,6 +154,8 @@ class CircuitGraph:
         if any(kinds[p.component_ref] not in (ComponentKind.RESISTOR, ComponentKind.V_SOURCE,
                                              ComponentKind.LED, ComponentKind.INDUCTOR) for p in currents):
             raise ValueError("unsupported current probe component")
+        declared = {str(k): str(v) for k, v in dict(d.get("parameters", {})).items()}
+        grouped = groups.clean(d.get("groups", []))
         labels = [p.label for p in [*probes, *currents]]
         if len(set(labels)) != len(labels):
             raise ValueError("duplicate probe label")
@@ -161,6 +174,7 @@ class CircuitGraph:
         self.current_probes = {p.probe_id: p for p in currents}
         self.notes = {n.note_id: n for n in (TextNote.from_dict(x) for x in d.get("notes", []))}
         self.drawings = {s["id"]: s for s in drawings}
+        self.parameters, self.groups, self.resolved = declared, grouped, {}
         self.sheet_info = {
             "title": "Untitled Schematic",
             "author": "",
@@ -258,16 +272,75 @@ class CircuitGraph:
     def next_ref(self, kind: ComponentKind, device: str = "") -> str:
         prefix = user_devices.definition(device)["prefix"] if device else SPECS[kind].prefix
         n = 1
-        while f"{prefix}{n}" in self.components or f"{prefix}{n}" in self.reserved_refs:
+        while self._taken(f"{prefix}{n}"):
             n += 1
         return f"{prefix}{n}"
+
+    def _taken(self, base: str) -> bool:
+        """Whether a part or a package has this reference."""
+        return any(name in self.components or name in self.reserved_refs
+                   for name in (base, *(f"{base}:{letter}" for letter in packages.LETTERS)))
+
+    def siblings(self, base: str) -> list[tuple]:
+        """(reference, kind, params) of the units of a package, those on other sheets last."""
+        out = []
+        for letter in packages.LETTERS:
+            if comp := self.components.get(f"{base}:{letter}"):
+                out.append((comp.ref, comp.kind, comp.params))
+        out += [(f"{base}:{letter}", *self.reserved_units[f"{base}:{letter}"]) for letter in packages.LETTERS
+                if f"{base}:{letter}" in self.reserved_units]
+        return out
+
+    def next_part_ref(self, kind: ComponentKind, params: dict[str, Any] | None = None) -> str:
+        """The reference of the next part placed: the next free unit of a package of the same device, if a part with
+        units has one left, else a new one."""
+        params = params or {}
+        if not params.get("@device") and kind in packages.KINDS:
+            made = {**default_params(kind), **params}
+            count = packages.unit_count(kind, made)
+            if count:
+                name = packages.part_name(kind, made)
+                for base in self._packages_of(kind, name):
+                    free = next((f"{base}:{letter}" for letter in packages.LETTERS[:count]
+                                 if f"{base}:{letter}" not in self.components and f"{base}:{letter}" not in self.reserved_refs), None)
+                    if free:
+                        return free
+                return f"{self.next_ref(kind)}:A"
+        return self.next_ref(kind, params.get("@device", ""))
+
+    def _packages_of(self, kind: ComponentKind, name: str) -> list[str]:
+        """Packages that are this device, in the order of their numbers."""
+        units = [(ref, comp.kind, comp.params) for ref, comp in self.components.items() if ":" in ref]
+        units += [(ref, *unit) for ref, unit in self.reserved_units.items()]
+        found = {packages.base_of(ref) for ref, k, p in units if k == kind and packages.part_name(k, p) == name}
+        return sorted(found, key=lambda base: (len(base), base))
+
+    def _unit_params(self, ref: str, kind: ComponentKind, params: dict[str, Any] | None) -> dict[str, Any]:
+        """The parameters of a new unit: those of its package, or the defaults with the nets of the supply."""
+        base = packages.base_of(ref)
+        given = dict(params or {})
+        others = [s for s in self.siblings(base) if s[0] != ref]
+        if base in self.components or base in self.reserved_refs:
+            raise ValueError(f"duplicate reference {base}")
+        if not others:
+            merged = {**default_params(kind), **given}
+            return {**dict(zip(("vcc_net", "gnd_net"), packages.supply_defaults(kind, merged))), **given}
+        _ref, other_kind, shared = others[0]
+        specs = {p.name: p for p in SPECS[kind].params}
+        if other_kind != kind or any(name in shared and name in specs and validate_param(specs[name], value) != shared[name]
+                                     for name, value in given.items()):
+            raise ValueError(f"{ref}: {base} is a {packages.part_name(other_kind, shared)} with other values; "
+                             "the units of a package share them")
+        return dict(shared)
 
     def add_component(self, kind: ComponentKind, grid_pos: Point, rotation_deg: int = 0,
                       params: dict[str, Any] | None = None, ref: str | None = None,
                       auto_split_wire: bool = False) -> str:
         ref = ref or self.next_ref(kind, (params or {}).get("@device", ""))
-        if ref in self.components or ref in self.reserved_refs:
+        if ref in self.components or ref in self.reserved_refs or ":" not in ref and self._taken(ref):
             raise ValueError(f"duplicate reference {ref}")
+        if ":" in ref:
+            params = self._unit_params(ref, kind, params)
         comp = create_component(kind, ref, grid_pos, rotation_deg, params)
         self._push(f"place {ref}")
         self.components[ref] = comp
@@ -445,6 +518,11 @@ class CircuitGraph:
         }
         if buses := [self.buses[w].to_dict() for w in wire_ids if w in self.buses]:
             out["buses"] = buses
+        chosen = {*comp_refs, *wire_ids, *drawing_ids}
+        probes = {*self.probes, *self.current_probes}           # probes are not copied, and do not hold a group back
+        whole = [g for g in self.groups if all(leaf in chosen or leaf in probes for leaf in groups.leaves(self.groups, g["id"]))]
+        if whole:
+            out["groups"] = [{"id": g["id"], "members": [m for m in g["members"] if m not in probes]} for g in whole]
         return out
 
     def paste_clipboard(self, payload: dict[str, Any], offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
@@ -457,13 +535,28 @@ class CircuitGraph:
         dx, dy = offset
         self._push("paste")
         new_refs: list[str] = []
+        renamed: dict[str, str] = {}                            # for the groups
+        together: dict[str, list] = {}                          # units that came from one package stay one
+        for item in comps:
+            if ":" in item["ref"]:
+                together.setdefault(packages.base_of(item["ref"]), []).append(item["ref"])
+        bases: dict[str, str] = {}
         for item in comps:
             kind = ComponentKind(item["kind"])
-            ref = self.next_ref(kind, item.get("device", ""))
+            base, letter = packages.split(item["ref"])
+            if not letter:
+                ref = self.next_ref(kind, item.get("device", ""))
+            elif len(together[base]) == 1:                      # a single unit: the next free one
+                ref = self.next_part_ref(kind, item.get("params", {}))
+            else:
+                if base not in bases:
+                    bases[base] = self.next_ref(kind)
+                ref = f"{bases[base]}:{letter}"
+            renamed[item["ref"]] = ref
             pos = (int(item["grid_pos"][0]) + dx, int(item["grid_pos"][1]) + dy)
             comp = create_component(
                 kind, ref, pos, int(item.get("rotation_deg", 0)),
-                dict(item.get("params", {})),
+                self._pasted_params(ref, kind, item.get("params", {})),
                 mirror_x=bool(item.get("mirror_x", False)),
                 mirror_y=bool(item.get("mirror_y", False)),
                 device=item.get("device", ""),
@@ -478,20 +571,40 @@ class CircuitGraph:
                 wid = self._new_wire_id()
                 self.wires[wid] = WireSegment(wid, a, b)
                 new_wids.append(wid)
+                renamed[item["wire_id"]] = wid
         if drawings:
             batch, self._batch = self._batch, True      # part of this paste, not a step of its own
             try:
                 self.pasted_drawings = self.add_drawings([moved(s, dx, dy) for s in drawings])
             finally:
                 self._batch = batch
+            renamed.update((shape["id"], new) for shape, new in zip(drawings, self.pasted_drawings) if "id" in shape)
         for item in buses:
             a = (int(item["start"][0]) + dx, int(item["start"][1]) + dy)
             b = (int(item["end"][0]) + dx, int(item["end"][1]) + dy)
             wid = self._new_bus_id()
             self.buses[wid] = WireSegment(wid, a, b)
             new_wids.append(wid)
+            renamed[item["wire_id"]] = wid
+        self._paste_groups(payload.get("groups", []), renamed)
         self._notify()
         return (new_refs, new_wids)
+
+    def _pasted_params(self, ref: str, kind: ComponentKind, params: dict) -> dict:
+        """A unit that joins a package takes over what the package shares."""
+        if ":" in ref:
+            others = [s for s in self.siblings(packages.base_of(ref)) if s[0] != ref]
+            if others:
+                return dict(others[0][2])
+        return dict(params)
+
+    def _paste_groups(self, copied: list[dict], renamed: dict[str, str]) -> None:
+        taken: list[str] = []
+        for g in copied:
+            renamed[g["id"]] = groups.new_id(self.groups, taken)
+            taken.append(renamed[g["id"]])
+        self.groups += [{"id": renamed[g["id"]], "members": [renamed[m] for m in g["members"] if m in renamed]}
+                        for g in copied]
 
     def duplicate_selection(self, comp_refs: list[str], wire_ids: list[str],
                             offset: Point = (4, 4)) -> tuple[list[str], list[str]]:
@@ -509,66 +622,155 @@ class CircuitGraph:
         self.set_params(ref, {name: value}, record)
 
     def set_params(self, ref: str, values: dict[str, Any], record: bool = True) -> None:
-        """Change values of a part in one step, all or none: ValueError if they do not fit together or to the wiring."""
+        """Change values of a part in one step, all or none: ValueError if they do not fit together or to the wiring.
+        The units of a package change together."""
         comp = self.components[ref]
         specs = {p.name: p for p in SPECS[comp.kind].params}
         clean = {name: validate_param(specs[name], value) for name, value in values.items()}
-        clean = {name: value for name, value in clean.items() if comp.params.get(name) != value}
+        clean = {name: value for name, value in clean.items() if comp.params.get(name, specs[name].default) != value}
         if not clean:
             return
-        merged = {**comp.params, **clean}
+        base, letter = packages.split(ref)
+        units = [self.components[r] for r, _kind, _p in self.siblings(base) if r in self.components] if letter else [comp]
+        merged = {unit.ref: {**unit.params, **clean} for unit in units}
         if record:                                  # an analysis may go through values that cannot be saved
-            check_together(comp.kind, merged)
-        moves = self._moved_pins(comp, merged) if SPECS[comp.kind].shape else {}
+            for unit in units:
+                check_together(unit.kind, merged[unit.ref])
+                check_unit(unit.ref, unit.kind, merged[unit.ref], unit.device)
+        if clean.keys() <= set(packages.SUPPLY_PARAMS):
+            self._check_supply_pins(units, merged)
+            moves = {}
+        else:
+            moves = self._moved_pins(units, merged) if letter or SPECS[comp.kind].shape else {}
         if record:
             self._push(f"set {ref}.{next(iter(clean))}")
-        comp.params.update(clean)
+        for unit in units:
+            unit.params.update(clean)
         self._stretch(moves)
         self._notify(live=not record)
+        if letter and record and self.package_listener:
+            self.package_listener(base, clean)
 
     def _stretch(self, moves: dict[Point, Point]) -> None:
         for line in (*self.wires.values(), *self.buses.values()) if moves else ():
             line.start, line.end = moves.get(line.start, line.start), moves.get(line.end, line.end)
 
-    def _moved_pins(self, comp: ComponentInstance, params: dict[str, Any]) -> dict[Point, Point]:
-        """Where the pins go when the part becomes another one. Its wires follow them by their names.
+    def _check_supply_pins(self, units: list, merged: dict[str, dict]) -> None:
+        """Showing or hiding supply pins must not leave a wire hanging, or join one by surprise."""
+        ends = {p for w in self.wires.values() for p in (w.start, w.end)}
+        for unit in units:
+            before, after = unit.world_pins(), replace(unit, params=merged[unit.ref]).world_pins()
+            if any(before[name] in ends for name in before.keys() - after.keys()):
+                raise ValueError(f"{unit.ref}: a wire is on a supply pin. Remove it before you hide the pins.")
+            others = {p for c in self.components.values() if c is not unit for p in c.world_pins().values()}
+            for name in after.keys() - before.keys():
+                if after[name] in ends or after[name] in others:
+                    raise ValueError(f"{unit.ref}: the supply pin {name} would land on a wire or a pin. Move the part first.")
+
+    def _moved_pins(self, units: list, merged: dict[str, dict]) -> dict[Point, Point]:
+        """Where the pins go when a part becomes another one. Its wires follow them by their names.
 
         Refused if that would cut a connection or make a new one: the pin may not exist any more."""
-        names = [p.name for p in pins_of(comp.kind, comp.params)]
-        after = [p.name for p in pins_of(comp.kind, params)]
+        comp = units[0]
+        after = {unit.ref: replace(unit, params=merged[unit.ref]) for unit in units}
         if comp.device:
-            if names != after:
+            if [p.name for p in pins_of(comp.kind, comp.params)] != [p.name for p in pins_of(comp.kind, merged[comp.ref])]:
                 raise ValueError(f"{comp.ref} is a drawn device; it only fits parts with the same connections")
             return {}
-        old = comp.world_pins()
-        new = replace(comp, params=params).world_pins()
+        old = {f"{unit.ref}.{name}": at for unit in units for name, at in unit.world_pins().items()}
+        new = {f"{ref}.{name}": at for ref, unit in after.items() for name, at in unit.world_pins().items()}
         if old == new:
             return {}
         from ..netlist import extract_netlist      # lazy: it imports this package
 
         def joined() -> set[frozenset[str]]:
-            groups: dict[str, set[str]] = {}
+            nets: dict[str, set[str]] = {}
             for pin, node in extract_netlist(self).pin_to_node.items():
-                groups.setdefault(node, set()).add(pin)
-            return {frozenset(group) for group in groups.values() if len(group) > 1}
+                nets.setdefault(node, set()).add(pin)
+            return {frozenset(group) for group in nets.values() if len(group) > 1}
         before = joined()
-        gone = [name for name in old if name not in new and any(f"{comp.ref}.{name}" in group for group in before)]
+        gone = [key for key in old if key not in new and any(key in group for group in before)]
+        params = merged[comp.ref]
         part = str(next((params[key] for key in ("device", "part") if key in params), comp.kind.value))
         if gone:
-            raise ValueError(f"{comp.ref}: {part} has no pin {', '.join(gone)}, which is connected. Remove those wires first, or place a new part.")
-        moves = {old[name]: new[name] for name in old if name in new and old[name] != new[name]}
-        kept, lines = comp.params, [(line, line.start, line.end) for line in (*self.wires.values(), *self.buses.values())]
+            raise ValueError(f"{comp.ref}: {part} has no pin {', '.join(k.split('.', 1)[1] for k in gone)}, which is connected. "
+                             "Remove those wires first, or place a new part.")
+        moves = {old[key]: new[key] for key in old if key in new and old[key] != new[key]}
+        kept = {unit.ref: unit.params for unit in units}
+        lines = [(line, line.start, line.end) for line in (*self.wires.values(), *self.buses.values())]
         try:
-            comp.params = params
+            for unit in units:
+                unit.params = merged[unit.ref]
             self._stretch(moves)
             changed = joined() != before
         finally:
-            comp.params = kept
+            for unit in units:
+                unit.params = kept[unit.ref]
             for line, start, end in lines:
                 line.start, line.end = start, end
         if changed:
-            raise ValueError(f"{comp.ref}: with the pins of {part} the wires would join other nets. Remove its wires first, or place a new part.")
+            raise ValueError(f"{comp.ref}: with the pins of {part} the wires would join other nets. "
+                             "Remove its wires first, or place a new part.")
         return moves
+
+    # ------------------------------------------------------------ references
+    def rename_parts(self, names: dict[str, str]) -> None:
+        """Give parts other references, all at once. What refers to them follows."""
+        self.components = {names.get(ref, ref): comp for ref, comp in self.components.items()}
+        for ref, comp in self.components.items():
+            comp.ref = ref
+        for probe in self.current_probes.values():
+            probe.component_ref = names.get(probe.component_ref, probe.component_ref)
+        self.groups = [{"id": g["id"], "members": [names.get(m, m) for m in g["members"]]} for g in self.groups]
+
+    def set_unit(self, ref: str, new: str) -> str:
+        """Make the unit `ref` another one, `new`; the unit that had that name gets this one (they swap)."""
+        comp = self.components[ref]
+        if new == ref:
+            return ref
+        base, letter = packages.split(new)
+        if not letter or not base:
+            raise ValueError("give a unit such as U1:B")
+        check_unit(new, comp.kind, comp.params)
+        other = self.components.get(new)
+        if base != packages.base_of(ref):
+            if other is not None or new in self.reserved_refs:
+                raise ValueError(f"{new} is in use")
+            shared = self._unit_params(new, comp.kind, None) if self.siblings(base) else comp.params
+            if packages.part_name(comp.kind, shared) != packages.part_name(comp.kind, comp.params):
+                raise ValueError(f"{base} is a {packages.part_name(comp.kind, shared)}")
+        elif other is None and new in self.reserved_refs:
+            raise ValueError(f"{new} is on another sheet")
+        self._push(f"unit {ref} -> {new}")
+        if base != packages.base_of(ref) and self.siblings(base):
+            comp.params = dict(shared)
+        self.rename_parts({ref: new, **({new: ref} if other is not None else {})})
+        self._notify()
+        return new
+
+    # ------------------------------------------------------------ groups
+    def _live_groups(self) -> list[dict]:
+        return groups.live(self.groups, {*self.components, *self.wires, *self.buses, *self.probes, *self.current_probes,
+                                         *self.drawings})
+
+    def group(self, ids) -> None:
+        made = groups.joined(self._live_groups(), ids)
+        self._push("group")
+        self.groups = made
+        self._notify()
+
+    def ungroup(self, ids) -> None:
+        left = groups.parted(self._live_groups(), ids)
+        self._push("ungroup")
+        self.groups = left
+        self._notify()
+
+    def set_parameters(self, values: dict[str, str]) -> None:
+        """The parameters of a child sheet with their defaults."""
+        if values != self.parameters:
+            self._push("sheet parameters")
+            self.parameters = dict(values)
+            self._notify()
 
     # ----------------------------------------------------------------- wires
     def _new_wire_id(self) -> str:

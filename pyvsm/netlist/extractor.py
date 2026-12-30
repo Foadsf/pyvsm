@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from ..model import BUILT_IN_MCUS, DEVICE_KINDS, CircuitGraph, ComponentKind, Point
 from ..model import buses as bus_rules
+from ..model import packages, parameters
 from ..model.catalog import SPECS
 from ..model.units import reads_as_milli
 
@@ -28,6 +29,7 @@ class ExtractedNetlist:
     diagnostics: list[Diagnostic] = field(default_factory=list)
     has_ground: bool = False
     suffix: str = ""        # of the child instance that is shown (`sheets.sheet_view`)
+    values: dict[str, dict] = field(default_factory=dict)   # of parts whose values come from their instance
 
     @property
     def has_fatal_short(self) -> bool:
@@ -88,6 +90,9 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
             uf.add(pt)
             if comp.kind == ComponentKind.GND:
                 gnd_points.append(pt)
+    supplies = _supply_pins(circuit, pin_points)
+    for pt, *_rest in supplies:
+        uf.add(pt)
     for w in circuit.wires.values():
         uf.add(w.start)
         uf.add(w.end)
@@ -129,6 +134,13 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
             gnd_points.append((x, y))
         else:
             named_groups.setdefault(name, []).append((x, y))
+    grounded = bool(gnd_points)             # by a symbol or a terminal, not only by a hidden supply pin
+    for pt, net, _key, _ref in supplies:
+        ground = net.upper() in ("GND", "0") or net == "VSS" and "VSS" not in named_groups   # VSS is ground by custom
+        if ground and grounded:
+            gnd_points.append(pt)
+        elif net:
+            named_groups.setdefault("GND" if ground else net, []).append(pt)
     if len(gnd_points) > 1:
         for g in gnd_points[1:]:
             uf.union(g, gnd_points[0])
@@ -152,13 +164,18 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
             counter += 1
             names[root] = f"n{counter}"
 
-    out = ExtractedNetlist(has_ground=bool(gnd_points))
+    out = ExtractedNetlist(has_ground=grounded, values=circuit.resolved)
     for key, pt in pin_points.items():
         out.pin_to_node[key] = names[uf.find(pt)]
     for p in uf.parent:
         out.point_to_node[p] = names[uf.find(p)]
     for wid, w in circuit.wires.items():
         out.wire_to_node[wid] = names[uf.find(w.start)]
+    if supplies:
+        _check_supplies(circuit, out, supplies)
+        for pt, *_rest in supplies:
+            if pt[1] == _HIDDEN:
+                out.point_to_node.pop(pt, None)
     # A voltage probe observes a net; placing one at a crossing must never create a short.
     probe_points = [(probe, p) for probe in circuit.probes.values()
                     for p in (probe.grid_pos, probe.reference) if p is not None]
@@ -180,9 +197,71 @@ def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
     if bus or circuit.tags:
         _drop_bare_labels(circuit, out)
     out.diagnostics += [Diagnostic(*p) for p in circuit.problems]
+    out.diagnostics += [Diagnostic(*p) for p in packages.check(circuit)]
+    if not circuit.child:
+        out.diagnostics += _unknown_parameters(circuit)
     if bus:
         out.diagnostics += [Diagnostic(*p) for p in _check_buses(circuit, bus, out)]
-    _run_erc(circuit, out, roots_with_pins, names)
+    _run_erc(circuit, out, roots_with_pins, names, {key for _pt, _net, key, _ref in supplies})
+    return out
+
+
+_HIDDEN = -10**8        # no wire is there: the row of the pins that the sheet does not show
+
+
+def _supply_pins(circuit: CircuitGraph, pin_points: dict[str, Point]) -> list[tuple[Point, str, str, str]]:
+    """(point, net, "U1:A.V+", reference) of the supply pins of the units, which join their nets by name."""
+    out = []
+    for ref, comp in circuit.components.items():
+        if ":" not in ref or comp.kind not in packages.KINDS:
+            continue
+        for pin, net in zip(packages.supply_pin_names(comp.kind, comp.params), packages.supply_nets(comp)):
+            key = f"{ref}.{pin}"
+            pt = pin_points.setdefault(key, (len(out), _HIDDEN))
+            out.append((pt, net, key, ref))
+    return out
+
+
+def _check_supplies(circuit: CircuitGraph, out: ExtractedNetlist, supplies: list) -> None:
+    """A supply net that nothing drives is reported. The pins of a logic chip are not part of its model, so they
+    are only listed on nets that something else is on."""
+    hidden = {key for _pt, _net, key, _ref in supplies}
+    wired: set[str] = set()         # nodes with something on them that the solver knows
+    driven: set[str] = set()
+    for key, node in out.pin_to_node.items():
+        if key in hidden:
+            continue
+        comp = circuit.components[key.partition(".")[0]]
+        if comp.kind == ComponentKind.NET_LABEL:
+            continue
+        wired.add(node)
+        if comp.kind not in (ComponentKind.CAPACITOR, ComponentKind.GND, ComponentKind.POWER_RAIL):
+            driven.add(node)
+        elif comp.kind == ComponentKind.POWER_RAIL and comp.params.get("drive_dc"):
+            driven.add(node)
+    if out.has_ground:
+        driven.add(GROUND)
+    said: set[tuple[str, str]] = set()
+    for _pt, net, key, ref in supplies:
+        node = out.pin_to_node[key]
+        base = packages.base_of(ref)
+        if node not in driven and (base, net) not in said:
+            said.add((base, net))
+            out.diagnostics.append(Diagnostic("warning", "ERC_SUPPLY_NOT_DRIVEN",
+                f"{base}: nothing drives the net {net or '(no name)'} of its supply pin. Place a power terminal {net or 'VCC'}, "
+                "or change the net in its properties.", [ref]))
+        if node != GROUND and node not in wired and circuit.components[ref].kind == ComponentKind.LOGIC_IC:
+            del out.pin_to_node[key]
+
+
+def _unknown_parameters(circuit: CircuitGraph) -> list[Diagnostic]:
+    out = []
+    for ref, comp in circuit.components.items():
+        for value in comp.params.values():
+            if parameters.uses(value):
+                names = ", ".join(parameters.PLACEHOLDER.findall(value))
+                out.append(Diagnostic("error", "ERC_UNKNOWN_PARAMETER",
+                    f"{ref}: {value} uses the parameter {names}, which no subcircuit sheet declares here.", [ref]))
     return out
 
 
@@ -225,7 +304,7 @@ def _check_buses(circuit: CircuitGraph, bus, out: ExtractedNetlist) -> list:
 
 
 def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
-             roots_with_pins: dict[Point, list[str]], names: dict[Point, str]) -> None:
+             roots_with_pins: dict[Point, list[str]], names: dict[Point, str], supply: set[str]) -> None:
     diags = out.diagnostics
     if not circuit.components:
         return
@@ -243,6 +322,8 @@ def _run_erc(circuit: CircuitGraph, out: ExtractedNetlist,
     for node in out.pin_to_node.values():
         pins_per_node[node] = pins_per_node.get(node, 0) + 1
     for key, node in out.pin_to_node.items():
+        if key in supply:
+            continue
         ref, pin = key.split(".", 1)
         kind = circuit.components[ref].kind
         # Unused placeholder pins, virtual instrument channels, and power rails are normal.

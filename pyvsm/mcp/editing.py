@@ -308,10 +308,12 @@ def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
         if len(tried) > 60:
             break
         best = best or (position, turn)
-        circuit.components[trial] = create_component(kind, "X1", position, turn, params or {})
-        circuit.components[trial].ref = trial
+        letter = (params or {}).get("@unit", "")
+        circuit.components[trial] = create_component(kind, "X1" + (":" + letter if letter else ""), position, turn,
+                                                     {k: v for k, v in (params or {}).items() if k != "@unit"})
+        circuit.components[trial].ref = trial + (":" + letter if letter else "")
         try:
-            if all(_find_path(circuit, f"{trial}.{own}", pin, (True,)) is not None for own, pin in joins.items() if pin != "GND"):
+            if all(_find_path(circuit, f"{circuit.components[trial].ref}.{own}", pin, (True,)) is not None for own, pin in joins.items() if pin != "GND"):
                 return position, turn
         finally:
             del circuit.components[trial]
@@ -321,9 +323,13 @@ def _best_place(circuit: CircuitGraph, kind: K, joins: dict[str, str], rotation:
 def add_part(circuit: CircuitGraph, kind: K, params: dict | None, ref: str | None, position, rotation: int | None,
              joins: dict[str, str] | None = None) -> str:
     """Add a part. Without a position it goes next to the pins that `joins` names, or to a free place."""
+    letter = (ref or "").partition(":")[2]
+    if letter:                                          # only the pins of this unit take room
+        params = {**(params or {}), "@unit": letter}
     if position is None:
         position, rotation = _best_place(circuit, kind, joins, rotation, params) if joins else (None, rotation)
         position = position or free_position(circuit, kind, rotation or 0, params)
+    params = {k: v for k, v in (params or {}).items() if k != "@unit"}
     return circuit.add_component(kind, (int(position[0]), int(position[1])), rotation or 0, params, ref)
 
 

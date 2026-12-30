@@ -319,8 +319,57 @@ FIRMWARE_DEMOS: dict[str, Callable[[], CircuitGraph]] = {
 }
 
 # Samples of more than one sheet: name -> sheets.
-SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets}
+def _filter_circuit() -> CircuitGraph:
+    """A first-order low pass whose resistor and capacitor each instance can set."""
+    c = CircuitGraph()
+    c.child = True
+    c.set_parameters({"R": "1k", "C": "100n"})
+    c.add_component(K.NET_LABEL, (0, 0), params={"label": "IN"})
+    c.add_component(K.RESISTOR, (6, 0), params={"value": "{R}"}, ref="R1")
+    c.add_component(K.CAPACITOR, (10, 4), 90, params={"value": "{C}"}, ref="C1")
+    c.add_component(K.GND, (10, 8))
+    c.add_component(K.NET_LABEL, (14, 0), params={"label": "OUT"})
+    for a, b in (((0, 0), (4, 0)), ((8, 0), (10, 0)), ((10, 0), (10, 2)), ((10, 0), (14, 0)), ((10, 6), (10, 8))):
+        c.add_wire(a, b)
+    return _finish(c)
 
-__all__ = ["SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
+
+def units_and_sheet_values() -> list:
+    """A quad NAND and a dual op-amp drawn unit by unit, and one filter circuit used twice with other values."""
+    c = CircuitGraph()
+    c.add_component(K.V_SOURCE, (-9, 10), params={"waveform": "PULSE", "low": "0", "high": "5", "width": "0.5m",
+                                                  "period": "1m"}, ref="V1")
+    c.add_component(K.GND, (-9, 14), ref="GND2")          # the child sheet has GND1
+    c.add_component(K.POWER_RAIL, (-6, 24), params={"rail": "VCC", "voltage": "5"})
+    c.add_component(K.LOGIC_STATE, (6, 23), params={"high": True}, ref="LS1")
+    for ref, at in (("U1:A", (4, 8)), ("U1:B", (16, 8)), ("U1:C", (16, 22)), ("U1:D", (28, 22))):
+        c.add_component(K.LOGIC_IC, at, params={"device": "74HC00"}, ref=ref)
+    for ref, at in (("U2:A", (50, 8)), ("U2:B", (58, 22))):
+        c.add_component(K.OPAMP, at, params={"part": "LM358"}, ref=ref)
+    symbol = {"circuit": "FILTER", "ports": "IN:in:L:4;OUT:out:R:4", "width": "12", "height": "8"}
+    c.add_component(K.SHEET_SYMBOL, (26, 4), params=symbol, ref="FAST")
+    c.add_component(K.SHEET_SYMBOL, (36, 18), params={**symbol, "values": "R=10k"}, ref="SLOW")
+    paths = (
+        [(-9, 8), (-2, 8)], [(-2, 8), (-2, 7), (1, 7)], [(-2, 8), (-2, 9), (1, 9)], [(-9, 12), (-9, 14)],
+        [(7, 8), (10, 8)], [(10, 8), (10, 7), (13, 7)], [(10, 8), (10, 9), (13, 9)],
+        [(19, 8), (22, 8)], [(22, 8), (26, 8)], [(22, 8), (22, 16), (11, 16), (11, 21), (13, 21)], [(8, 23), (13, 23)],
+        [(19, 22), (22, 22)], [(22, 22), (22, 21), (25, 21)], [(22, 22), (22, 23), (25, 23)], [(31, 22), (36, 22)],
+        [(38, 8), (44, 8), (44, 7), (48, 7)], [(52, 8), (54, 8), (54, 12), (46, 12), (46, 9), (48, 9)],
+        [(48, 22), (52, 22), (52, 21), (56, 21)], [(60, 22), (62, 22), (62, 26), (54, 26), (54, 23), (56, 23)],
+        [(54, 8), (60, 8)], [(62, 22), (66, 22)],
+    )
+    for path in paths:
+        c.add_wire_path(path)
+    for label, at in (("SQ", (22, 8)), ("OUT1", (60, 8)), ("OUT2", (66, 22))):
+        c.add_probe(at, label)
+    c.add_note("U1:A to U1:D are one 74HC00, U2:A and U2:B one LM358; their hidden supply pins join VCC and GND.\n"
+               "FAST and SLOW are one circuit, FILTER, with its own resistor in SLOW.", (-6, 29))
+    c.set_simulation(duration_s=0.005, max_step_s=2e-6)
+    return [("ROOT SHEET 1", _finish(c).to_dict()), ("FILTER", _filter_circuit().to_dict())]
+
+
+SHEET_DEMOS = {"Buses and two subcircuits": bus_and_subsheets, "Units and sheet values": units_and_sheet_values}
+
+__all__ = ["units_and_sheet_values", "SHEET_DEMOS", "DEMOS", "FIRMWARE_DEMOS", "INSTRUMENT_DEMOS", "voltage_divider", "rc_switch", "pot_led", "opamp_amplifier",
            "siggen_filter_bench", "electromechanical_bench", "mechatronics_bench", "stm32_source_debugging",
            "msp430_source_debugging", "avr_source_debugging", "Point"]

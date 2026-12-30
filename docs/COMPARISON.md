@@ -20,7 +20,7 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | Automation | Python API, command line, [Board Link](BOARD_LINK.md) for external programs, readable JSON files, an [MCP server](MCP.md) for AI agents that works without the window | the ProPilot assistant, and agents on the same computer through MCP |
 | Platforms | Windows (tested); Linux and macOS from source | Windows |
 | PCB layout | no | yes |
-| Window | [mode column, object selector, overview and keys as in Proteus](WORKBENCH.md), light and dark; [buses and subcircuit sheets](BUSES_AND_SHEETS.md), [2D graphics, own devices and symbols, printing](DRAWING_AND_DEVICES.md); no parts with several units (U1:A, U1:B), values per instance of a subcircuit, or active popups | the original, with all of these |
+| Window | [mode column, object selector, overview and keys as in Proteus](WORKBENCH.md), light and dark; [buses and subcircuit sheets](BUSES_AND_SHEETS.md), [2D graphics, own devices and symbols, printing](DRAWING_AND_DEVICES.md); [parts with several units and hidden supply pins](PARTS.md#packages-with-several-units), [values per instance of a subcircuit](BUSES_AND_SHEETS.md#values-per-instance), grouping; relay coil and contacts are not separate units, packages have no pin numbers, and there are no active popups | the original, with all of these |
 | Source code | GPL-3.0-or-later | closed |
 | Price | free | from several hundred dollars per controller family |
 
@@ -30,7 +30,6 @@ Choose Proteus if you need a controller or peripheral that is not in our list, s
 
 1. Speed of the STM32F407: a [compiled core](NATIVE_CORE.md) calculates 11 to 21 times as fast as the Python core, but the chip runs at up to 168 MHz, and the other cores have no compiled version ([figures](LIVE_SIMULATION.md#the-other-cores)).
 2. Speed of firmware with many interrupts: a controller that is interrupted ten thousand times per second runs below real time ([figures](LIVE_SIMULATION.md#pace)).
-3. Parts with several units and hidden supply pins, values per instance of a subcircuit sheet, and grouping of parts in the schematic editor.
-4. Source-level debugging for the 8051 and PIC controllers, and for firmware without DWARF information.
-5. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
-6. More controllers and peripheral parts.
+3. Source-level debugging for the 8051 and PIC controllers, and for firmware without DWARF information.
+4. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
+5. More controllers and peripheral parts.
