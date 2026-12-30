@@ -48,7 +48,7 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
     counted: set[str] = set()           # a package is one part, however many of its units are placed
     for comp in circuit.components.values():
         base = packages.base_of(comp.ref)
-        if comp.kind in skip_kinds or base in counted:
+        if comp.kind in skip_kinds or base in counted or not comp.listed:
             continue
         counted.add(base)
         spec = SPECS[comp.kind]
@@ -194,6 +194,9 @@ def diff_circuits(before: CircuitGraph, after: CircuitGraph,
             changes["kind"] = (bc.kind.value, ac.kind.value)
         if bc.rotation_deg != ac.rotation_deg:
             changes["rotation_deg"] = (str(bc.rotation_deg), str(ac.rotation_deg))
+        for k in ("simulated", "listed"):
+            if getattr(bc, k) != getattr(ac, k):
+                changes[k] = (str(getattr(bc, k)), str(getattr(ac, k)))
         for k in sorted(set(bc.params) | set(ac.params)):
             bv, av = str(bc.params.get(k, "")), str(ac.params.get(k, ""))
             if bv != av:

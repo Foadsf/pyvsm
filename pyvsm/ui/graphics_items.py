@@ -167,6 +167,7 @@ class ComponentItem(QGraphicsObject):
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable |
                       QGraphicsItem.ItemSendsGeometryChanges)
         self.setZValue(3)
+        self.setOpacity(1.0 if comp.simulated else 0.5)
         xs = [p.rel[0] * GRID for p in comp.pins] or [0]     # a sheet symbol may have no ports yet
         ys = [p.rel[1] * GRID for p in comp.pins] or [0]
         self._rect = QRectF(min(xs) - 14, min(ys) - 22, max(xs) - min(xs) + 28, max(ys) - min(ys) + 44)
@@ -362,6 +363,11 @@ class ComponentItem(QGraphicsObject):
         p.setRenderHint(QPainter.Antialiasing)
         detail = opt.levelOfDetailFromTransform(p.worldTransform()) if opt is not None else 1.0
         self.paint_symbol(p)
+        if not self.comp.simulated:                 # crossed out: the simulation leaves it out
+            area = self._rect.adjusted(8, 12, -8, -12)
+            p.setPen(QPen(WARNING, 2.5))
+            p.drawLine(area.topLeft(), area.bottomRight())
+            p.drawLine(area.bottomLeft(), area.topRight())
         if detail > 0.22:           # smaller than that, pins and texts are specks that cost most of the time
             self._draw_pins(p)
             self._draw_labels(p, ACCENT if self.isSelected() else INK)

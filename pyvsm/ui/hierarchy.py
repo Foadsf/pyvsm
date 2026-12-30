@@ -322,7 +322,6 @@ class HierarchyMixin:
         self.circuit.set_param(ref, "ports", hierarchy.format_ports(ports))
 
     def edit_sheet_symbol(self, ref: str) -> None:
-        comp = self.circuit.components[ref]
         dialog = self.sheet_symbol_dialog(ref)
         if not self.suppress_dialogs and dialog.exec() == QDialog.Accepted:
             self.change_sheet_symbol(ref, dialog.name.text().strip(), dialog.circuit.text().strip(),

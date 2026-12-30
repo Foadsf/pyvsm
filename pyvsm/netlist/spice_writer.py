@@ -121,6 +121,7 @@ class NetlistCompiler:
                  ac_source: str | None = None) -> str:
         """Build a deck. `initial_conditions` maps C/L refs to start voltage/current (IC=...).
         `analysis_cmd` (e.g. '.tran 1u 1m uic') is optional; engines add their own when it is omitted."""
+        circuit = circuit.for_simulation()
         ext = extracted or self.extract(circuit)
         ic = initial_conditions or {}
         n = ext.pin_to_node

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import math
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Callable
 
-from . import groups, packages, parameters, user_devices
+from . import groups, packages, user_devices
 from .catalog import SPECS, check_together, check_unit, create_component, default_params, pins_of, validate_param
 from .current_probe import CurrentProbe
 from .drawing import clean_shape, clean_shapes, moved
@@ -15,6 +16,8 @@ from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltagePr
                     rotate_point)
 
 _MAX_UNDO = 200
+# They join nets or stand for a sheet, so they can be left out neither of a simulation nor of a parts list.
+ALWAYS_USED = (ComponentKind.GND, ComponentKind.NET_LABEL, ComponentKind.POWER_RAIL, ComponentKind.SHEET_SYMBOL)
 
 
 # Options of ngspice that a project may set: its default, the allowed range, and what it means.
@@ -561,6 +564,7 @@ class CircuitGraph:
                 mirror_y=bool(item.get("mirror_y", False)),
                 device=item.get("device", ""),
             )
+            comp.simulated, comp.listed = item.get("simulated", True) is not False, item.get("listed", True) is not False
             self.components[ref] = comp
             new_refs.append(ref)
         new_wids: list[str] = []
@@ -617,6 +621,35 @@ class CircuitGraph:
         del self.components[ref]
         self.current_probes = {k: p for k, p in self.current_probes.items() if p.component_ref != ref}
         self._notify()
+
+    def set_use(self, refs, simulated: bool | None = None, listed: bool | None = None) -> list[str]:
+        """Leave parts out of the simulation or the parts list, or take them in again; returns those that changed.
+
+        The units of a package go together. Terminals and sheet symbols join nets and always take part."""
+        chosen: dict[str, ComponentInstance] = {}
+        for ref in refs:
+            base, letter = packages.split(ref)
+            for name in [r for r, _kind, _p in self.siblings(base)] if letter else [ref]:
+                comp = self.components.get(name)
+                if comp and comp.kind not in ALWAYS_USED and (simulated not in (None, comp.simulated) or listed not in (None, comp.listed)):
+                    chosen[name] = comp
+        if chosen:
+            self._push(f"use of {next(iter(chosen))}")
+            for comp in chosen.values():
+                comp.simulated = comp.simulated if simulated is None else bool(simulated)
+                comp.listed = comp.listed if listed is None else bool(listed)
+            self._notify()
+        return list(chosen)
+
+    def for_simulation(self) -> "CircuitGraph":
+        """The circuit without the parts that are left out; itself if there are none. The parts are shared, not copied."""
+        out = {ref for ref, comp in self.components.items() if not comp.simulated and comp.kind not in ALWAYS_USED}
+        if not out:
+            return self
+        view = copy.copy(self)
+        view.components = {ref: comp for ref, comp in self.components.items() if ref not in out}
+        view.current_probes = {key: probe for key, probe in self.current_probes.items() if probe.component_ref not in out}
+        return view
 
     def set_param(self, ref: str, name: str, value: Any, record: bool = True) -> None:
         self.set_params(ref, {name: value}, record)

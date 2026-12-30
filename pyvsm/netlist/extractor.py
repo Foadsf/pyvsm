@@ -102,6 +102,7 @@ class _PointIndex:
 
 
 def extract_netlist(circuit: CircuitGraph) -> ExtractedNetlist:
+    circuit = circuit.for_simulation()
     bus = bus_rules.analyse(circuit) if circuit.buses else None
     uf = _UnionFind()
     pin_points: dict[str, Point] = {}

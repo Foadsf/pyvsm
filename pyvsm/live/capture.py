@@ -25,6 +25,7 @@ class LiveCaptureRunner:
 
     def run(self, circuit: CircuitGraph, duration_s=None, max_step_s=None, progress=None, cancelled=None,
             base_dir=".") -> CaptureResult:
+        circuit = circuit.for_simulation()
         duration = duration_s if duration_s is not None else circuit.simulation.get("duration_s", .15)
         if not math.isfinite(duration) or not 0 < duration <= 60:
             raise SimulationError("the capture duration must be between 0 and 60 seconds")
@@ -85,6 +86,7 @@ def simavr_works() -> bool:
 
 def capture_runner(circuit: CircuitGraph):
     """The runner that simulates every controller of the circuit."""
+    circuit = circuit.for_simulation()
     kinds = [c.kind for c in circuit.components.values()]
     firmware = [k for k in kinds if k in MCU_KINDS]
     if any(k in BUILT_IN_MCUS or k in DEVICE_KINDS for k in kinds) or len(firmware) > 1:

@@ -27,6 +27,7 @@ class CircuitFirmwareRunner:
         self.temp_root = temp_root
 
     def run(self, circuit, duration_s=.15, max_step_s=.001, progress=None, cancelled=None):
+        circuit = circuit.for_simulation()
         if not all(math.isfinite(x) and x > 0 for x in (duration_s, max_step_s)):
             raise MCUError("capture duration and step must be finite and positive")
         if duration_s > 2 or math.ceil(duration_s / max_step_s) > 5000:

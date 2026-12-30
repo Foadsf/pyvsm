@@ -210,6 +210,7 @@ def _source(circuit, ref, kinds, what):
 
 def run(circuit: CircuitGraph, analysis: dict | None = None, base_dir=".") -> Capture:
     """Run one analysis. File parameters of the circuit must be absolute or relative to `base_dir`."""
+    circuit = circuit.for_simulation()
     circuit.base_dir = base_dir
     a = normalize(circuit, analysis)
     kind = a["type"]

@@ -82,6 +82,7 @@ class PropertyInspectorDock(QDockWidget):
             f"{comp.ref}  |  {spec.title}\n"
             f"Pos: {comp.grid_pos}  Rot: {comp.rotation_deg} deg  "
             f"Mirror: ({'X' if comp.mirror_x else '-'},{'Y' if comp.mirror_y else '-'})"
+            + ("" if comp.simulated else "\nExcluded from the simulation") + ("" if comp.listed else "\nExcluded from the parts list")
         )
         for pspec in shown_specs(comp):
             val = shown_value(comp, pspec)

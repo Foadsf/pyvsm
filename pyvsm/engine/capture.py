@@ -10,6 +10,7 @@ from ..netlist import NetlistCompiler, ExtractedNetlist
 
 
 def requires_full_transient(circuit):
+    circuit = circuit.for_simulation()
     return bool(circuit.simulation) or any(
         c.kind.value in ("NE555", "LM741", "DCLOCK", "PATTERN_GEN", "SIGNAL_GEN", "CD4518", "SN7448", "DFF") or
         (c.kind.value in ("V_SOURCE", "I_SOURCE") and c.params.get("waveform", "DC") != "DC")
@@ -30,6 +31,7 @@ class TransientRunner:
         self.engine = engine
 
     def run(self, circuit, duration_s=None, max_step_s=None, uic=None, progress=None, cancelled=None):
+        circuit = circuit.for_simulation()
         settings = circuit.simulation
         duration = duration_s if duration_s is not None else settings.get("duration_s", .15)
         step = max_step_s if max_step_s is not None else settings.get("max_step_s", duration / 2000)

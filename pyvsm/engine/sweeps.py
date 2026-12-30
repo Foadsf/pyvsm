@@ -29,7 +29,7 @@ def _clone_circuit(circuit: CircuitGraph) -> CircuitGraph:
     clone = CircuitGraph()
     clone.load_dict(circuit.to_dict())
     clone.base_dir = circuit.base_dir
-    return clone
+    return clone.for_simulation()
 
 
 def _pick_target_node(circuit: CircuitGraph, ext, node_map: dict[str, list],

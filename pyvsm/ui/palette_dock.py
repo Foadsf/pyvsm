@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ..model import SPECS, CircuitGraph, ParamSpec, packages, user_devices, validate_param
 from ..model.catalog import shown_specs, shown_value
+from ..model.circuit import ALWAYS_USED
 from ..model.library_index import entry_of, part_entries
 from ..model.types import ComponentKind as K
 from .canvas_scene import PROBE
@@ -417,6 +418,14 @@ class PropertyDialog(QDialog):
             self._getters[spec.name] = (spec, getter)
         if not self._getters:
             form.addRow(QLabel("This part has no editable parameters."))
+        self.unsimulated, self.unlisted = QCheckBox("Exclude from simulation"), QCheckBox("Exclude from parts list")
+        self.unsimulated.setObjectName("excludeSimulation")
+        self.unlisted.setObjectName("excludeParts")
+        self.unsimulated.setChecked(not comp.simulated)
+        self.unlisted.setChecked(not comp.listed)
+        if comp.kind not in ALWAYS_USED:
+            form.addRow(self.unsimulated)
+            form.addRow(self.unlisted)
         self.error = QLabel("")
         self.error.setStyleSheet("color:#f38ba8;")
         form.addRow(self.error)
@@ -436,6 +445,7 @@ class PropertyDialog(QDialog):
         try:
             with self.circuit.edit(f"properties of {self.ref}"):
                 self.circuit.set_params(self.ref, cleaned)
+                self.circuit.set_use([self.ref], not self.unsimulated.isChecked(), not self.unlisted.isChecked())
                 if self.package is not None:
                     self.ref = self.circuit.set_unit(self.ref, f"{self.package.text().strip()}:{self.unit.currentText()}")
         except ValueError as exc:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsPath
 
 from ..model import DEVICE_KINDS, CircuitGraph, ComponentKind, Point, format_si, groups, packages, parse_spice_value
 from ..model.block import transform
+from ..model.circuit import ALWAYS_USED
 from ..model.drawing import centre, mirrored, moved, rotated, sheet_frame
 from ..model.types import ComponentKind as K
 from ..model.part_numbers import RELAYS
@@ -70,7 +71,7 @@ def _shape_of(comp) -> tuple:
     if comp.kind in (ComponentKind.NET_LABEL, ComponentKind.SHEET_SYMBOL):     # their size follows their texts
         room = tuple(comp.params.values())
     return (comp.kind, comp.rotation_deg, comp.mirror_x, comp.mirror_y, tuple((p.name, p.rel) for p in comp.pins), room,
-            comp.device)
+            comp.device, comp.simulated)
 
 
 class CircuitScene(SchematicTools, QGraphicsScene):
@@ -1193,6 +1194,12 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         act_mx = menu.addAction("Mirror Horizontal")
         act_my = menu.addAction("Mirror Vertical")
         act_dup = menu.addAction("Duplicate")
+        act_sim = act_bom = None
+        if item.comp.kind not in ALWAYS_USED:
+            act_sim, act_bom = menu.addAction("Exclude from Simulation"), menu.addAction("Exclude from Parts List")
+            for action, off in ((act_sim, not item.comp.simulated), (act_bom, not item.comp.listed)):
+                action.setCheckable(True)
+                action.setChecked(off)
         units = {}
         if ":" in item.ref:
             base, letter = packages.split(item.ref)
@@ -1211,6 +1218,9 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         menu.addSeparator()
         act_del = menu.addAction("Delete")
         chosen = menu.exec(ev.screenPos())
+        if chosen is not None and chosen in (act_sim, act_bom):
+            self.circuit.set_use(self.selected_refs(), **{"simulated" if chosen is act_sim else "listed": not chosen.isChecked()})
+            return
         if chosen in units:
             self.circuit.set_unit(item.ref, units[chosen])
             return

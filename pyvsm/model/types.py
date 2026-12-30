@@ -212,6 +212,8 @@ class ComponentInstance:
     mirror_x: bool = False
     mirror_y: bool = False
     device: str = ""          # key of a drawn device (`user_devices.py`); its symbol and pins replace those of the kind
+    simulated: bool = True    # False: drawn, but the simulation leaves it out
+    listed: bool = True       # False: not in the parts list
 
     @property
     def pins(self) -> tuple[Pin, ...]:
@@ -256,12 +258,16 @@ class ComponentInstance:
             out["mirror_y"] = True
         if self.device:
             out["device"] = self.device
+        if not self.simulated:
+            out["simulated"] = False
+        if not self.listed:
+            out["listed"] = False
         return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "ComponentInstance":
         from .catalog import create_component, upgrade_params
-        return create_component(
+        made = create_component(
             ref=d["ref"],
             kind=ComponentKind(d["kind"]),
             grid_pos=(int(d["grid_pos"][0]), int(d["grid_pos"][1])),
@@ -271,6 +277,8 @@ class ComponentInstance:
             mirror_y=bool(d.get("mirror_y", False)),
             device=str(d.get("device", "")),
         )
+        made.simulated, made.listed = d.get("simulated", True) is not False, d.get("listed", True) is not False
+        return made
 
 
 @dataclass

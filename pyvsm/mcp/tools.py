@@ -239,7 +239,8 @@ class Tools:
         if ":" in ref:
             unit = {"package": packages.base_of(ref),
                     "supply": dict(zip(packages.supply_pin_names(comp.kind, comp.params), packages.supply_nets(comp)))}
-        return {"ref": ref, "kind": self._kind_name(comp), "params": self._shown(comp),
+        use = {name: False for name in ("simulated", "listed") if not getattr(comp, name)}
+        return {"ref": ref, "kind": self._kind_name(comp), "params": self._shown(comp), **use,
                 "pins": {p.name: ids.get(ext.pin_to_node.get(f"{ref}.{p.name}")) for p in comp.pins}, **unit}
 
     def _info(self) -> dict:
@@ -248,7 +249,8 @@ class Tools:
             sheets.append({"name": name, **({"child": True} if circuit.child else {}),
                            **({"parameters": circuit.parameters} if circuit.parameters else {}),
                            **({"buses": [[list(b.start), list(b.end)] for b in circuit.buses.values()]} if circuit.buses else {}),
-                           "components": [{"ref": c.ref, "kind": self._kind_name(c), "params": self._shown(c)}
+                           "components": [{"ref": c.ref, "kind": self._kind_name(c), "params": self._shown(c),
+                                           **{name: False for name in ("simulated", "listed") if not getattr(c, name)}}
                                           for c in circuit.components.values()],
                            "nets": {n: pins for n, pins in self._nets(circuit).items() if len(pins) > 1},
                            "probes": [p.label for p in [*circuit.probes.values(), *circuit.current_probes.values()]]})
@@ -394,9 +396,10 @@ class Tools:
         return self._edited(self._part(circuit, ref))
 
     @tool("Change parameters of a part (also during a live run: this injects faults and sets sensor readings; "
-          "an open resistor is value 1G, a short is 1m), or move it.", ("ref",), ref=STRING, params=OBJECT,
-          position=NUMBERS, rotation={**INTEGER, "description": "turn by 90, 180 or 270 degrees"})
-    def component_set(self, ref, params=None, position=None, rotation=None):
+          "an open resistor is value 1G, a short is 1m), or move it. With simulated=false or listed=false it stays on the "
+          "sheet, but the simulation or the parts list leaves it out.", ("ref",), ref=STRING, params=OBJECT,
+          position=NUMBERS, simulated=BOOLEAN, listed=BOOLEAN, rotation={**INTEGER, "description": "turn by 90, 180 or 270 degrees"})
+    def component_set(self, ref, params=None, position=None, rotation=None, simulated=None, listed=None):
         circuit = self._sheet(ref=ref)
         saved = circuit.to_dict()
         try:
@@ -405,6 +408,7 @@ class Tools:
                 circuit.rotate_component(ref, rotation)
             if position is not None:
                 circuit.move_component(ref, (int(position[0]), int(position[1])))
+            circuit.set_use([ref], simulated, listed)
         except Exception:
             circuit.load_dict(saved)
             raise
