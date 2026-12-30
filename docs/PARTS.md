@@ -1,6 +1,6 @@
 # Parts library
 
-Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 141 kinds of part and 536 part numbers (287 logic packages, 11 AVR chips, 10 EEPROM sizes, the rest analog).
+Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 143 kinds of part and 540 part numbers (287 logic packages, 11 AVR and 4 8051 chips, 10 EEPROM sizes, the rest analog).
 
 ## 74 and 4000 series logic
 
@@ -25,7 +25,7 @@ Every family version of a number is listed, also where no maker offers it (for e
 
 ### Origin of the figures
 
-The functions follow the function tables of the public data sheets (TI, Nexperia, ON Semiconductor) and are written for this program. The electrical figures are typical values at 25 C, rounded, taken from the data sheets of the gates of each family.
+The functions are those of the usual function tables and are written for this program. The electrical figures are rounded typical values at 25 C for the gates of each family. Both were entered from knowledge of the data sheets and have not been checked line by line against the current documents.
 
 | Family | Input threshold | Schmitt inputs (rising / falling) | Output high / low | Output resistance | Gate delay | Supply |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ Larger functions take 1.6 to 3 gate delays. Monostable pulses are K R C with K =
 
 ## Analog parts by part number
 
-The kinds below have a parameter `part`. Their data-sheet figures are one table per family in `pyvsm/model/part_numbers.py`; Pick Devices shows the figures of the selected part. `pyvsm/netlist/analog_library.py` computes the SPICE model from them. All models are written for this program: no vendor, Proteus or third-party model is copied. The figures are typical (where none is given, limit) values at 25 C, rounded. They were entered from knowledge of the data sheets and have not been checked line by line against the current documents; treat a figure that matters as something to verify. The tests (`tests/test_analog_parts.py`) compare what ngspice computes with the figures in the tables.
+The kinds below have a parameter `part`. Their figures are one table per family in `pyvsm/model/part_numbers.py`; Pick Devices shows the figures of the selected part. `pyvsm/netlist/analog_library.py` computes the SPICE model from them. All models are written for this program: no model of a manufacturer or of another program is copied. The figures are typical (where none is given, limit) values at 25 C, rounded. They were entered from knowledge of the data sheets and have not been checked line by line against the current documents; treat a figure that matters as something to verify. The tests (`tests/test_analog_parts.py`) compare what ngspice computes with the figures in the tables.
 
 Where a kind existed before, its first choice (1N4148, 1N5819, red LED, 2N2222, 2N2907, 2N7000, BS250, generic Zener, op-amp and optocoupler) is still the earlier model, so saved projects simulate as before.
 
