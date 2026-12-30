@@ -12,11 +12,11 @@ import numpy as np
 
 from ..engine import analysis as runs
 from ..model import SPECS, CircuitGraph, ComponentKind as K, load_project, parse_spice_value, pins_of, user_devices
-from ..model import hierarchy, reference as refs
+from ..model import hierarchy, packages, reference as refs
 from ..model.buses import members
 from ..model.library_index import part_entries
 from ..model.measure import decimate, measure
-from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
+from ..model.sheets import flatten, load_sheets, relative_firmware, shared_values, unique_refs, units_elsewhere
 from ..netlist import extract_netlist
 from . import editing
 from .safety import Refused, Workspace, check_code
@@ -137,6 +137,14 @@ class Tools:
         else:
             found = sheets[0][1]
         found.reserved_refs = {r for _, c in sheets if c is not found for r in c.components}
+        index = next(i for i, (_n, c) in enumerate(sheets) if c is found)
+        data = [(n, c.to_dict()) for n, c in sheets]
+        found.reserved_units = units_elsewhere(data, index)
+
+        def share(base: str, values: dict) -> None:
+            for i, changed in shared_values([(n, c.to_dict()) for n, c in sheets], index, base, values).items():
+                sheets[i][1].load_dict(changed)
+        found.package_listener = share
         return found
 
     def _flat(self) -> CircuitGraph:
@@ -227,13 +235,18 @@ class Tools:
         comp = circuit.components[ref]
         ext = extract_netlist(circuit)
         ids = {ext.pin_to_node[pins[0]]: name for name, pins in self._nets(circuit).items()}
+        unit = {}
+        if ":" in ref:
+            unit = {"package": packages.base_of(ref),
+                    "supply": dict(zip(packages.supply_pin_names(comp.kind, comp.params), packages.supply_nets(comp)))}
         return {"ref": ref, "kind": self._kind_name(comp), "params": self._shown(comp),
-                "pins": {p.name: ids.get(ext.pin_to_node.get(f"{ref}.{p.name}")) for p in comp.pins}}
+                "pins": {p.name: ids.get(ext.pin_to_node.get(f"{ref}.{p.name}")) for p in comp.pins}, **unit}
 
     def _info(self) -> dict:
         sheets = []
         for name, circuit in self._sheets():
             sheets.append({"name": name, **({"child": True} if circuit.child else {}),
+                           **({"parameters": circuit.parameters} if circuit.parameters else {}),
                            **({"buses": [[list(b.start), list(b.end)] for b in circuit.buses.values()]} if circuit.buses else {}),
                            "components": [{"ref": c.ref, "kind": self._kind_name(c), "params": self._shown(c)}
                                           for c in circuit.components.values()],
@@ -343,7 +356,8 @@ class Tools:
 
     @tool("Add a part and join its pins: connect={\"A\": \"V1.+\", \"B\": \"GND\"}. It is placed next to those pins, so add "
           "a circuit from its source onwards; without `connect` it goes to a free place.", ("kind",), kind=STRING,
-          ref={**STRING, "description": "reference such as R1; chosen if left out"},
+          ref={**STRING, "description": "reference such as R1; chosen if left out. A device with several units (74HC00, "
+                                       "LM358) is placed unit by unit, U1:A, U1:B; a logic chip given as U1 is one box"},
           params={**OBJECT, "description": "parameters by name, see part_info"},
           connect={**OBJECT, "description": "own pin name -> REF.PIN, GND, net name (via `net_name`)"},
           position={**NUMBERS, "description": "optional grid position [x, y]"},
@@ -359,7 +373,14 @@ class Tools:
         try:
             joins = {pin: self._pin(circuit, str(target)) for pin, target in (connect or {}).items()}
             values = {**self._params(kind, params or {}), **({"@device": device} if device else {})}
-            names = [pin.name for pin in pins_of(kind, values)]
+            if ref is None:
+                ref = circuit.next_part_ref(kind, values)
+            letter = ref.partition(":")[2]
+            if letter and letter not in packages.LETTERS:
+                raise ValueError(f"{ref}: a unit has a letter from A to H")
+            if letter and not packages.unit_count(kind, {**{s.name: s.default for s in SPECS[kind].params}, **values}):
+                raise ValueError(f"{ref}: this part has no separate units")
+            names = [pin.name for pin in pins_of(kind, {**values, "@unit": letter})]
             unknown = set(joins) - set(names)
             if unknown:
                 raise ValueError(f"{kind.value} has no pin {', '.join(sorted(unknown))}; "
@@ -388,6 +409,26 @@ class Tools:
             circuit.load_dict(saved)
             raise
         return self._edited(self._part(circuit, ref))
+
+    @tool("Make a unit of a package another one (U1:A to U1:C, or to U2:A). The unit that had that name gets the old one.",
+          ("ref", "new_ref"), ref=STRING, new_ref=STRING)
+    def unit_set(self, ref, new_ref):
+        circuit = self._sheet(ref=ref)
+        if ":" not in ref:
+            raise ValueError(f"{ref} is not a unit of a package")
+        circuit.set_unit(ref, new_ref)
+        return self._edited(self._part(circuit, new_ref))
+
+    @tool("Declare the parameters of a child sheet with their defaults, {\"R\": \"10k\"}; values of its parts name them "
+          "as {R}. An instance sets its own with component_set on the sheet symbol: values=\"R=2k2;C=10n\".",
+          ("sheet", "parameters"), sheet=STRING, parameters=OBJECT)
+    def sheet_parameters(self, sheet, parameters):
+        circuit = self._sheet(sheet)
+        if not circuit.child:
+            raise ValueError(f"{sheet} is not a child sheet")
+        from ..model.parameters import from_lines, to_lines
+        circuit.set_parameters(from_lines(to_lines(parameters)))
+        return self._edited({"sheet": sheet, "parameters": circuit.parameters})
 
     @tool("Remove a part. Wires stay, so the other pins of its nets remain joined.", ("ref",), ref=STRING)
     def component_remove(self, ref):
