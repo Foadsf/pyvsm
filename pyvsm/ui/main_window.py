@@ -24,7 +24,7 @@ from ..model import (LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, Component
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
 from ..model.peripheral_demos import PERIPHERAL_DEMOS
 from ..model.kicad_import import load_kicad_schematic
-from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs
+from ..model.sheets import flatten, load_sheets, relative_firmware, unique_refs, units_elsewhere
 from ..netlist import NetlistCompiler
 from .can_dock import CanAnalyzerDock
 from .canvas_scene import PROBE, CircuitScene
@@ -52,6 +52,7 @@ from .icons import tool_icon
 from .hierarchy import HierarchyMixin
 from .layout import LayoutMixin
 from .editing import DrawingMixin
+from .packages import PackagesMixin
 
 SLICE_DT = 1e-3        # simulated seconds per slice
 TICK_MS = 30           # wall-clock pause between slices while playing
@@ -85,7 +86,7 @@ def lcd_screen(text: bytes) -> tuple[str, str]:
     return lines[0][:16], lines[1][:16]
 
 
-class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
+class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMainWindow):
     def __init__(self, engine: SimulationEngine | None = None, circuit: CircuitGraph | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"PyVSM {__version__}")
@@ -440,6 +441,8 @@ class MainWindow(DrawingMixin, HierarchyMixin, LayoutMixin, QMainWindow):
     def _reserve_refs(self) -> None:
         self.circuit.reserved_refs = {c["ref"] for k, (_name, sheet) in enumerate(self._sheets)
                                       if k != self._active_sheet_idx for c in sheet.get("components", [])}
+        self.circuit.reserved_units = units_elsewhere(self._sheets, self._active_sheet_idx)
+        self.circuit.package_listener = self._share_package
 
     def rename_sheet(self, index: int, name: str | None = None) -> None:
         if not 0 <= index < len(self._sheets):

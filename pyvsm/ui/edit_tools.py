@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QDialogButtonBox,
                                QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
 from ..model import SPECS, CircuitGraph, parse_spice_value, validate_param
+from ..model.catalog import shown_specs
 from .icons import tool_icon
 
 REFERENCE, KIND = "Reference", "Device"
@@ -148,7 +149,7 @@ class PropertyTool(QDialog):
         self.window_ = window
         self.setWindowTitle("Search and Assign Properties")
         self.setMinimumWidth(440)
-        names = sorted({p.name for c in window.circuit.components.values() for p in SPECS[c.kind].params})
+        names = sorted({p.name for c in window.circuit.components.values() for p in shown_specs(c)})
         self.prop = QComboBox()
         self.prop.addItems([REFERENCE, KIND, *names])
         self.condition = QComboBox()

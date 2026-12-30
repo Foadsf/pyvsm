@@ -12,11 +12,12 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject
 
 from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, chip_name,
                      format_si, hierarchy, user_devices)
+from ..model import packages
 from ..model.part_numbers import LEDS, TABLES
-from . import analog_symbols
+from . import analog_symbols, unit_symbols
 from .device_symbols import WARNING, draw_device, summary, symbol_rect
 from .shapes_paint import paint_shape, path_of, text_rect
-from .sheet_symbol import draw_sheet_symbol
+from .sheet_symbol import draw_sheet_symbol, values_text
 from .themes import THEMES, readable, theme_color, tint
 
 GRID = 20
@@ -226,6 +227,8 @@ class ComponentItem(QGraphicsObject):
             self._rect = QRectF(-86, -74, 172, 148)
         elif comp.kind == K.SPICE_SUBCKT:
             self._rect = QRectF(-86, -56, 172, 112)
+        elif comp.kind == K.LOGIC_IC and ":" in comp.ref:
+            self._rect = unit_symbols.rect(comp)
         elif comp.kind in DEVICE_KINDS or comp.kind == K.LOGIC_IC:
             self._rect = symbol_rect(comp)
         elif comp.kind in analog_symbols.SYMBOLS:
@@ -293,8 +296,9 @@ class ComponentItem(QGraphicsObject):
         # Include the upright reference/value text, so moving a part never leaves stale label pixels.
         area = self._rect
         if self.comp.kind == K.SHEET_SYMBOL:        # name above, circuit below, as long as they are
-            texts = max(len(self.ref), len(hierarchy.circuit_of(self.comp.params)))
-            return area.adjusted(-8, -28, max(8, 9 * texts - area.width()), 24)
+            own = values_text(self.comp)
+            texts = max(len(self.ref), len(hierarchy.circuit_of(self.comp.params)), len(own))
+            return area.adjusted(-8, -28, max(8, 9 * texts - area.width()), 38 if own else 24)
         if self.comp.kind != K.GND:
             area = area.united(QTransform().rotate(-self.comp.rotation_deg).mapRect(self._label_area()))
         return area.adjusted(-6, -6, 6, 6)
@@ -303,6 +307,9 @@ class ComponentItem(QGraphicsObject):
         if self.comp.device:
             return False
         return (self.comp.kind in (K.V_SOURCE, K.I_SOURCE, K.POTENTIOMETER, K.VOLTMETER)) == (self.comp.rotation_deg % 180 == 0)
+
+    def _is_logic_unit(self) -> bool:
+        return self.comp.kind == K.LOGIC_IC and ":" in self.comp.ref
 
     def _turned_rect(self) -> QRectF:
         """The space of a drawn symbol as it is seen: its pins may stand on any side, so labels go round it."""
@@ -313,6 +320,10 @@ class ComponentItem(QGraphicsObject):
     def _label_area(self) -> QRectF:
         """Screen-aligned rectangle (component origin) that _draw_labels may paint."""
         center = self._rect.center()
+        if self._is_logic_unit():
+            seen = self._turned_rect()
+            return QRectF(seen.left() - 8, seen.top() - 20, 240, 20).united(QRectF(seen.left() - 8, seen.bottom(), 240, 22)).united(
+                seen.adjusted(0, 0, 60, 0))            # the net names beside shown supply pins
         if self.comp.device:
             seen = self._turned_rect()
             return QRectF(seen.left(), seen.top() - 18, max(240, seen.width()), 18).united(
@@ -361,6 +372,8 @@ class ComponentItem(QGraphicsObject):
             self._draw_real_mcu(p, col)
         elif self.comp.kind in analog_symbols.SYMBOLS:
             analog_symbols.draw(p, self, col)
+        elif self._is_logic_unit():
+            unit_symbols.draw(p, self.comp, col)
         elif self.comp.kind in DEVICE_KINDS or self.comp.kind == K.LOGIC_IC:
             draw_device(p, self.comp, col, self.device)
         else:
@@ -409,7 +422,10 @@ class ComponentItem(QGraphicsObject):
             else QPointF(center.x() - 30, self._rect.top() - 14)
         if self.comp.kind == K.POTENTIOMETER and vertical:
             spot = QPointF(center.x() + 14, center.y() - 26)    # above the lead of the wiper
-        if self.comp.device:
+        if self._is_logic_unit():                        # above and below the body, clear of its leads
+            seen = self._turned_rect()
+            spot = QPointF(seen.left() + 4, seen.top() - 4)
+        elif self.comp.device:
             seen = self._turned_rect()
             spot = QPointF(seen.left() + 6, seen.top() - 2)
         elif self.comp.kind in MCU_KINDS:
@@ -430,6 +446,8 @@ class ComponentItem(QGraphicsObject):
                 p.drawText(QPointF(spot.x() + 48, spot.y()), val)
             else:
                 bottom = self._turned_rect().bottom() + 8 if self.comp.device else self._rect.bottom() + 4
+                if self._is_logic_unit():
+                    bottom = self._turned_rect().bottom() + 12
                 p.drawText(QPointF(spot.x(), spot.y() + 12 if vertical else bottom), val)
         p.restore()
 
@@ -496,6 +514,8 @@ class ComponentItem(QGraphicsObject):
         if c.kind in (K.CD4518, K.SN7448):
             return c.kind.value[-4:]
         if c.kind == K.LOGIC_IC:
+            if ":" in c.ref:                                # a box has its name inside
+                return prm["device"] if packages.gate_shape(prm["device"]) else ""
             return f"{prm['vcc']} V"
         return ""
 
@@ -778,11 +798,22 @@ class ComponentItem(QGraphicsObject):
         _lead(p, (-40, -20), (-30, -20))
         _lead(p, (-40, 20), (-30, 20))
         _lead(p, (36, 0), (40, 0))
-        _lead(p, (0, -40), (0, -18))
-        _lead(p, (0, 40), (0, 18))
+        self._supply_leads(p, col)
         p.setFont(QFont("Consolas", 9, QFont.Bold))
         p.drawText(QPointF(-27, -16), "+")
         p.drawText(QPointF(-27, 24), "-")
+
+    def _supply_leads(self, p, col) -> None:
+        """The supply connections of an amplifier; a unit of a package shows them only if asked, with their nets."""
+        if ":" not in self.comp.ref:
+            _lead(p, (0, -40), (0, -18))
+            _lead(p, (0, 40), (0, 18))
+        elif self.comp.params.get("show_supply"):
+            _lead(p, (0, -40), (0, -18))
+            _lead(p, (0, 40), (0, 18))
+            p.setFont(QFont("Consolas", 7))
+            for net, y in zip(packages.supply_nets(self.comp), (-34, 42)):
+                p.drawText(QPointF(5, y), net)
 
     def _draw_lm741(self, p, col):
         self._draw_opamp(p, col)

@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QInputDia
                                QPlainTextEdit, QSpinBox, QVBoxLayout)
 
 from ..engine.foreign_code import program_code
-from ..model import CircuitGraph, ComponentKind as K, hierarchy
+from ..model import CircuitGraph, ComponentKind as K, hierarchy, parameters
 from ..model.hierarchy import ports_as_text, ports_from_text
 from ..model.sheets import flatten, sheet_view
 from .buses import BUS, SHEET, next_label
 
 class SheetSymbolDialog(QDialog):
-    def __init__(self, parent, name: str, circuit: str, ports: str, width: int, height: int) -> None:
+    def __init__(self, parent, name: str, circuit: str, ports: str, width: int, height: int,
+                 declared: dict | None = None, values: dict | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Sheet Symbol")
         self.setMinimumWidth(420)
@@ -39,7 +40,26 @@ class SheetSymbolDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(hint)
         lay.addWidget(self.ports)
+        self.values: dict[str, QLineEdit] = {}
+        self._kept = {k: v for k, v in (values or {}).items() if k not in (declared or {})}
+        if declared:
+            own = QFormLayout()
+            title = QLabel("Values of this instance; an empty field takes the default of the child sheet.")
+            title.setObjectName("Hint")
+            title.setWordWrap(True)
+            for key, default in declared.items():
+                box = QLineEdit((values or {}).get(key, ""))
+                box.setPlaceholderText(default)
+                box.setObjectName(f"value_{key}")
+                self.values[key] = box
+                own.addRow(key, box)
+            lay.addWidget(title)
+            lay.addLayout(own)
         lay.addWidget(buttons)
+
+    def value_text(self) -> str:
+        own = {key: box.text().strip() for key, box in self.values.items() if box.text().strip()}
+        return parameters.format_values({**self._kept, **own})
 
 
 class HierarchyMixin:
@@ -303,14 +323,26 @@ class HierarchyMixin:
 
     def edit_sheet_symbol(self, ref: str) -> None:
         comp = self.circuit.components[ref]
-        width, height = hierarchy.size(comp.params)
-        dialog = SheetSymbolDialog(self, ref, hierarchy.circuit_of(comp.params),
-                                   ports_as_text(hierarchy.parse_ports(comp.params["ports"])), width, height)
+        dialog = self.sheet_symbol_dialog(ref)
         if not self.suppress_dialogs and dialog.exec() == QDialog.Accepted:
             self.change_sheet_symbol(ref, dialog.name.text().strip(), dialog.circuit.text().strip(),
-                                     dialog.ports.toPlainText(), dialog.width_box.value(), dialog.height_box.value())
+                                     dialog.ports.toPlainText(), dialog.width_box.value(), dialog.height_box.value(),
+                                     dialog.value_text())
 
-    def change_sheet_symbol(self, ref: str, name: str, circuit: str, ports: str, width: int, height: int) -> bool:
+    def sheet_symbol_dialog(self, ref: str) -> SheetSymbolDialog:
+        comp = self.circuit.components[ref]
+        width, height = hierarchy.size(comp.params)
+        index = self._child_index(hierarchy.circuit_of(comp.params))
+        declared = self._project_sheets()[index][1].get("parameters", {}) if index is not None else {}
+        try:
+            values = parameters.parse_values(comp.params.get("values"))
+        except ValueError:
+            values = {}
+        return SheetSymbolDialog(self, ref, hierarchy.circuit_of(comp.params),
+                                 ports_as_text(hierarchy.parse_ports(comp.params["ports"])), width, height, declared, values)
+
+    def change_sheet_symbol(self, ref: str, name: str, circuit: str, ports: str, width: int, height: int,
+                            values: str | None = None) -> bool:
         comp = self.circuit.components[ref]
         try:
             self._check_symbol(name, circuit, ref)
@@ -323,6 +355,9 @@ class HierarchyMixin:
         c = self.circuit
         old = comp.world_pins()
         params = {"circuit": circuit, "ports": text, "width": str(width), "height": str(height)}
+        values = comp.params.get("values", "none") if values is None else values
+        if values != "none":
+            params["values"] = values
         with c.edit(f"sheet {ref}"):
             c.remove_component(ref)
             c.add_component(K.SHEET_SYMBOL, comp.grid_pos, params=params, ref=name)
