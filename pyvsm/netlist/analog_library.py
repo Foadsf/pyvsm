@@ -297,7 +297,7 @@ def resistance(kind: K, part: str, temp: float) -> float:
     if kind == K.NTC:
         return row["r25"] * math.exp(row["beta"] * (1 / (temp + 273.15) - 1 / 298.15))
     over = max(0.0, temp - row["curie"]) if row["curie"] else 0.0
-    return max(1e-3, row["r25"] * (1 + row["alpha"] * (temp - 25))) * math.exp(min(12.0, 0.2 * over))
+    return max(1e-3, row["ohms"] * (1 + row["alpha"] * (temp - row["at"]))) * math.exp(min(12.0, 0.2 * over))
 
 
 def crystal(part: str, ref: str, a: str, b: str) -> list[str]:
@@ -325,8 +325,10 @@ def lines(comp, params: dict, node) -> list[str] | None:
         return [diode_model(model, table[part]), f"D{ref} {node('A')} {node('K')} {model}"]
     if kind == K.ZENER:
         row, model = parts_of("ZENER")[part], f"DZ_{_name(part)}"
+        # The resistance belongs to the breakdown alone; a second diode carries the forward current past it.
         return [f".model {model} D(IS=1e-14 N=1 RS={row['rz']:g} BV={row['vz'] - row['iz'] * row['rz']:.6g} IBV={row['iz']:g} CJO=100p)",
-                f"D{ref} {node('A')} {node('K')} {model}"]
+                ".model DZ_FORWARD D(IS=1e-14 N=1 RS=0.5)",
+                f"D{ref} {node('A')} {node('K')} {model}", f"D{ref}_f {node('A')} {node('K')} DZ_FORWARD"]
     if kind in (K.NPN, K.PNP):
         return transistor(kind, ref, part, *n("C", "B", "E"))
     if kind in (K.NMOS, K.PMOS):

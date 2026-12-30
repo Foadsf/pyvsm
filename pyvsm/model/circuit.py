@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any, Callable
 
 from . import user_devices
-from .catalog import SPECS, create_component, validate_param
+from .catalog import SPECS, check_together, create_component, pins_of, validate_param
 from .current_probe import CurrentProbe
 from .drawing import clean_shape, clean_shapes, moved
 from .types import (ComponentInstance, ComponentKind, Point, TextNote, VoltageProbe, WireSegment,
@@ -489,15 +490,69 @@ class CircuitGraph:
         self._notify()
 
     def set_param(self, ref: str, name: str, value: Any, record: bool = True) -> None:
+        self.set_params(ref, {name: value}, record)
+
+    def set_params(self, ref: str, values: dict[str, Any], record: bool = True) -> None:
+        """Change values of a part in one step, all or none: ValueError if they do not fit together or to the wiring."""
         comp = self.components[ref]
-        spec = next(p for p in SPECS[comp.kind].params if p.name == name)
-        clean = validate_param(spec, value)
-        if comp.params.get(name) == clean:
+        specs = {p.name: p for p in SPECS[comp.kind].params}
+        clean = {name: validate_param(specs[name], value) for name, value in values.items()}
+        clean = {name: value for name, value in clean.items() if comp.params.get(name) != value}
+        if not clean:
             return
+        merged = {**comp.params, **clean}
+        if record:                                  # an analysis may go through values that cannot be saved
+            check_together(comp.kind, merged)
+        moves = self._moved_pins(comp, merged) if SPECS[comp.kind].shape else {}
         if record:
-            self._push(f"set {ref}.{name}")
-        comp.params[name] = clean
+            self._push(f"set {ref}.{next(iter(clean))}")
+        comp.params.update(clean)
+        self._stretch(moves)
         self._notify(live=not record)
+
+    def _stretch(self, moves: dict[Point, Point]) -> None:
+        for line in (*self.wires.values(), *self.buses.values()) if moves else ():
+            line.start, line.end = moves.get(line.start, line.start), moves.get(line.end, line.end)
+
+    def _moved_pins(self, comp: ComponentInstance, params: dict[str, Any]) -> dict[Point, Point]:
+        """Where the pins go when the part becomes another one. Its wires follow them by their names.
+
+        Refused if that would cut a connection or make a new one: the pin may not exist any more."""
+        names = [p.name for p in pins_of(comp.kind, comp.params)]
+        after = [p.name for p in pins_of(comp.kind, params)]
+        if comp.device:
+            if names != after:
+                raise ValueError(f"{comp.ref} is a drawn device; it only fits parts with the same connections")
+            return {}
+        old = comp.world_pins()
+        new = replace(comp, params=params).world_pins()
+        if old == new:
+            return {}
+        from ..netlist import extract_netlist      # lazy: it imports this package
+
+        def joined() -> set[frozenset[str]]:
+            groups: dict[str, set[str]] = {}
+            for pin, node in extract_netlist(self).pin_to_node.items():
+                groups.setdefault(node, set()).add(pin)
+            return {frozenset(group) for group in groups.values() if len(group) > 1}
+        before = joined()
+        gone = [name for name in old if name not in new and any(f"{comp.ref}.{name}" in group for group in before)]
+        part = str(next((params[key] for key in ("device", "part") if key in params), comp.kind.value))
+        if gone:
+            raise ValueError(f"{comp.ref}: {part} has no pin {', '.join(gone)}, which is connected. Remove those wires first, or place a new part.")
+        moves = {old[name]: new[name] for name in old if name in new and old[name] != new[name]}
+        kept, lines = comp.params, [(line, line.start, line.end) for line in (*self.wires.values(), *self.buses.values())]
+        try:
+            comp.params = params
+            self._stretch(moves)
+            changed = joined() != before
+        finally:
+            comp.params = kept
+            for line, start, end in lines:
+                line.start, line.end = start, end
+        if changed:
+            raise ValueError(f"{comp.ref}: with the pins of {part} the wires would join other nets. Remove its wires first, or place a new part.")
+        return moves
 
     # ----------------------------------------------------------------- wires
     def _new_wire_id(self) -> str:

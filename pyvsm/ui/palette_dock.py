@@ -418,8 +418,11 @@ class PropertyDialog(QDialog):
         except ValueError as exc:
             self.error.setText(str(exc))
             return
-        for name, value in cleaned.items():
-            self.circuit.set_param(self.ref, name, value)
+        try:
+            self.circuit.set_params(self.ref, cleaned)
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            return
         self.accept()
 
 

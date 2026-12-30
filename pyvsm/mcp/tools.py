@@ -379,8 +379,7 @@ class Tools:
         circuit = self._sheet(ref=ref)
         saved = circuit.to_dict()
         try:
-            for name, value in self._params(circuit.components[ref].kind, params or {}).items():
-                circuit.set_param(ref, name, value)
+            circuit.set_params(ref, self._params(circuit.components[ref].kind, params or {}))
             if rotation:
                 circuit.rotate_component(ref, rotation)
             if position is not None:

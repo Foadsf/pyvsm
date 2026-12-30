@@ -337,7 +337,7 @@ class PickDeviceDialog(QDialog):
             shown = [f"{p.label}: {comp.params[p.name]}" for p in spec.params if p.kind != "file" and len(str(comp.params[p.name])) < 30]
             lines.append("; ".join(shown))
         if entry.figures:
-            lines.append(f"Data sheet: {entry.figures}")
+            lines.append(f"Typical figures: {entry.figures}")
         self.details.setText("\n".join(line for line in lines if line))
 
     def _accept_current(self) -> None:

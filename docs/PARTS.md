@@ -51,6 +51,8 @@ The kinds below have a parameter `part`. Their figures are one table per family 
 
 Where a kind existed before, its first choice (1N4148, 1N5819, red LED, 2N2222, 2N2907, 2N7000, BS250, generic Zener, op-amp and optocoupler) is still the earlier model, so saved projects simulate as before.
 
+A placed part can be changed into another number of its kind. Its wires follow the pins by name; a change that would cut a connection, or that does not fit the supply voltage, is refused with the reason.
+
 | Kind | Part numbers | Model | Tested against | Left out |
 | --- | --- | --- | --- | --- |
 | Diodes, Schottky, bridges | 1N400x, 1N540x, 1N914, BAV21, UF4007, FR107, 1N581x, BAT54/85, SS14, MBR20100, W10M, DB107, KBP307, KBPC3510 | diode equation through two forward points | forward voltage at both currents | reverse leakage, surge ratings |

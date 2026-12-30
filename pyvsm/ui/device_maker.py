@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from ..model import SPECS, ComponentKind as K, user_devices
+from ..model import SPECS, ComponentKind as K, pins_of, user_devices
 from ..model.drawing import PIN_TYPES, bounds
 from .shapes_paint import GRID, paint_shape
 from .themes import theme_color
@@ -307,8 +307,6 @@ class DeviceMakerDialog(QDialog):
     def _fill_kind(self) -> None:
         from .palette_dock import _editor_for
         kind = K(self.kind.currentData())
-        names = [p.name for p in SPECS[kind].pins]
-        self._fill_table(self.map, names, self._match(names))
         while self.values_form.rowCount():
             self.values_form.removeRow(0)
         self._getters = {}
@@ -317,14 +315,22 @@ class DeviceMakerDialog(QDialog):
                 widget, getter = _editor_for(spec, spec.default)
                 self.values_form.addRow(spec.label, widget)
                 self._getters[spec.name] = (spec, getter, widget)
+                if SPECS[kind].shape and spec.kind == "choice":
+                    widget.currentTextChanged.connect(self._fill_map)
+        self._fill_map()
+
+    def _fill_map(self, *_text) -> None:
+        """The connections of the part, which may depend on its number."""
+        kind = K(self.kind.currentData())
+        chosen = {name: getter() for name, (_spec, getter, _w) in self._getters.items() if name in ("device", "part")}
+        names = [p.name for p in pins_of(kind, chosen)]
+        self._fill_table(self.map, names, self._match(names))
 
     def _fill(self, model: dict) -> None:
         kind = model.get("type", "none")
         self._fill_kind()
         if kind == "kind":
             self.kind.setCurrentIndex(self.kind.findData(model["kind"]))
-            names = [p.name for p in SPECS[K(model["kind"])].pins]
-            self._fill_table(self.map, names, [model["map"].get(n, "") for n in names])
             for name, value in model["params"].items():
                 spec, _getter, widget = self._getters[name]
                 if spec.kind == "bool":
@@ -333,6 +339,8 @@ class DeviceMakerDialog(QDialog):
                     widget.setCurrentText(str(value))
                 else:
                     widget.setText(str(value))
+            names = [self.map.item(row, 0).text() for row in range(self.map.rowCount())]
+            self._fill_table(self.map, names, [model["map"].get(n, "") for n in names])
         elif kind == "spice":
             self.set_spice(model["text"])
             self.subckt.setCurrentIndex(self.subckt.findText(model["subckt"]))

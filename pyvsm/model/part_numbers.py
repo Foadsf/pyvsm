@@ -318,13 +318,13 @@ NTC-10k | 10k 3950 | NTC 10 kohm, B 3950
 NTC-100k | 100k 3950 | NTC 100 kohm, B 3950
 MF52-10k | 10k 3435 | NTC bead 10 kohm, B 3435
 """)
-# PTC: resistance at 25 C, then either a linear coefficient (curie 0) or a switching temperature.
-PTCS = _rows("r25 alpha curie", """
-PT100 | 100 0.00385 0 | platinum thermometer 100 ohm
-PT1000 | 1k 0.00385 0 | platinum thermometer 1 kohm
-KTY81-110 | 1k 0.0079 0 | silicon temperature sensor
-PTC-60 | 100 0.005 60 | switching PTC, 60 C
-PTC-90 | 50 0.005 90 | switching PTC, 90 C
+# PTC: resistance at the temperature `at`, then either a linear coefficient (curie 0) or a switching temperature.
+PTCS = _rows("ohms at alpha curie", """
+PT100 | 100 0 0.00385 0 | platinum thermometer 100 ohm
+PT1000 | 1k 0 0.00385 0 | platinum thermometer 1 kohm
+KTY81-110 | 1k 25 0.0079 0 | silicon temperature sensor
+PTC-60 | 100 25 0.005 60 | switching PTC, 60 C
+PTC-90 | 50 25 0.005 90 | switching PTC, 90 C
 """)
 # Series resistance, motional capacitance and parallel capacitance of quartz crystals.
 CRYSTALS = _rows("freq esr c1 c0", """
@@ -373,7 +373,7 @@ def choices(kind: str) -> tuple[str, ...]:
 
 
 def figures(kind: str, part: str) -> str:
-    """The data-sheet figures of a part as text."""
+    """The figures behind the model of a part as text."""
     row = parts_of(kind).get(part)
     if row is None:
         return ""

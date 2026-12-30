@@ -587,6 +587,12 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
     if merged.keys() - specs.keys():
         raise ValueError(f"unknown parameters for {ref}: {sorted(merged.keys() - specs.keys())}")
     merged = {name: validate_param(specs[name], value) for name, value in merged.items()}
+    check_together(kind, merged)
+    return ComponentInstance(ref, kind, grid_pos, rotation_deg, merged, bool(mirror_x), bool(mirror_y), device)
+
+
+def check_together(kind: K, merged: dict[str, Any]) -> None:
+    """What the values of a part must fulfil together. A project with a part that does not cannot be opened."""
     if kind == K.LOGIC_IC:
         logic_parts.check_supply(merged["device"], parse_spice_value(merged["vcc"]))
     if kind in (K.V_SOURCE, K.I_SOURCE):
@@ -597,7 +603,6 @@ def create_component(kind: K, ref: str, grid_pos: Point, rotation_deg: int = 0,
         if merged["waveform"] == "PULSE":
             if sum(parse_spice_value(merged[key]) for key in ("rise", "width", "fall")) > parse_spice_value(merged["period"]):
                 raise ValueError("PULSE rise + width + fall must be <= period")
-    return ComponentInstance(ref, kind, grid_pos, rotation_deg, merged, bool(mirror_x), bool(mirror_y), device)
 
 
 def validate_param(spec: ParamSpec, text: Any) -> Any:

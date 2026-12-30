@@ -52,9 +52,14 @@ def assign(circuit: CircuitGraph, refs, prop: str, value: str) -> list[str]:
                 changes.append((ref, validate_param(spec, value)))
             except ValueError as exc:
                 raise ValueError(f"{ref}: {exc}") from exc
+    before = circuit.to_dict()
     with circuit.edit(f"assign {prop}"):
         for ref, clean in changes:
-            circuit.set_param(ref, prop, clean)
+            try:
+                circuit.set_param(ref, prop, clean)
+            except ValueError as exc:
+                circuit.load_dict(before)
+                raise ValueError(f"{ref}: {exc}") from exc
     return [ref for ref, _clean in changes]
 
 

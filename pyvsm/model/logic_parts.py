@@ -251,8 +251,7 @@ def mux157(invert: bool):
 
 # ------------------------------------------------------------------- flip-flops, latches
 def _flip_flop(p: Logic, unit: str, data: str, clock: str, preset: str, clear: str, active_low: bool) -> None:
-    """A flip-flop with asynchronous preset and clear: while both act, both outputs are high ('74, '112) or
-    low (4013, 4027), as the function tables say."""
+    """A flip-flop with asynchronous preset and clear: while both act, both outputs are high."""
     ff = "q" + unit
     on = (lambda v, n: not v[n]) if active_low else (lambda v, n: v[n])
     signals = [s for s in (preset, clear) if s]
@@ -271,12 +270,12 @@ def _flip_flop(p: Logic, unit: str, data: str, clock: str, preset: str, clear: s
 
     def q(v):
         if preset and on(v, preset):
-            return True if active_low else not (clear and on(v, clear))
+            return True
         return False if clear and on(v, clear) else v[ff]
 
     def not_q(v):
         if clear and on(v, clear):
-            return True if active_low else not (preset and on(v, preset))
+            return True
         return False if preset and on(v, preset) else not v[ff]
 
     p.out(f"{unit}Q", deps, q)

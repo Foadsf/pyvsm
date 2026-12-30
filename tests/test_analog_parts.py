@@ -379,7 +379,8 @@ def test_thermistors_follow_temperature():
 
     assert ohms(K.NTC, "NTC-10k", 25) == pytest.approx(10e3, rel=1e-3)
     assert ohms(K.NTC, "NTC-10k", 85) == pytest.approx(10e3 * math.exp(3950 * (1 / 358.15 - 1 / 298.15)), rel=1e-3)
-    assert ohms(K.PTC, "PT100", 100) == pytest.approx(128.875, rel=2e-3)          # 100 ohm at 25 C, 0.385 %/K
+    assert ohms(K.PTC, "PT100", 100) == pytest.approx(138.5, rel=2e-3)            # 100 ohm at 0 C, 0.385 %/K
+    assert ohms(K.PTC, "PT1000", 0) == pytest.approx(1000, rel=1e-3) and ohms(K.PTC, "KTY81-110", 25) == pytest.approx(1000, rel=1e-3)
     assert ohms(K.PTC, "PTC-60", 90) > 100 * ohms(K.PTC, "PTC-60", 25)
 
 

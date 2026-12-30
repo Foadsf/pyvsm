@@ -18,6 +18,7 @@ from .catalog import SPECS
 from . import hierarchy
 from .circuit import CircuitGraph
 from .drawing import outline, sheet_frame
+from .library_index import entry_of
 from .types import ComponentKind
 
 
@@ -48,8 +49,10 @@ def generate_bom(circuit: CircuitGraph) -> list[BomRow]:
         if comp.kind in skip_kinds:
             continue
         spec = SPECS[comp.kind]
+        number = entry_of(comp.kind, comp.params)
         primary_val = str(
             comp.params.get("value")
+            or (next(iter(number.params.values())) if number else "")
             or comp.params.get("dc")
             or comp.params.get("frequency")
             or comp.params.get("model")

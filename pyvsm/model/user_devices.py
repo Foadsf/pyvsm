@@ -94,7 +94,7 @@ def _clean_pin(pin: Any) -> dict:
 
 
 def _clean_model(model: Any, pins: list[dict]) -> dict:
-    from .catalog import SPECS, validate_param
+    from .catalog import SPECS, check_together, pins_of as pins_of_part, validate_param
     if not isinstance(model, dict) or model.get("type") not in ("none", "spice", "kind", "symbol"):
         raise ValueError("device: unknown kind of model")
     kind = model["type"]
@@ -130,7 +130,8 @@ def _clean_model(model: Any, pins: list[dict]) -> dict:
     if base not in base_kinds():
         raise ValueError(f"device: a {base.value} cannot be the model of a device")
     mapping = {str(a): str(b) for a, b in dict(model.get("map", {})).items()}
-    needed = [p.name for p in SPECS[base].pins]
+    chosen = model.get("params") if isinstance(model.get("params"), dict) else {}
+    needed = [p.name for p in pins_of_part(base, {key: str(value) for key, value in chosen.items() if key in ("device", "part")})]
     missing = [name for name in needed if mapping.get(name) not in keys]
     if missing or set(mapping) - set(needed) or len(set(mapping.values())) != len(mapping):
         raise ValueError(f"device: give each connection of the {base.value} its own pin ({', '.join(missing or needed)})")
@@ -145,6 +146,7 @@ def _clean_model(model: Any, pins: list[dict]) -> dict:
         if isinstance(value, str) and any(ord(c) < 32 for c in value):
             raise ValueError(f"device: {name} has control characters")
         params[name] = validate_param(specs[name], value)
+    check_together(base, {**{name: spec.default for name, spec in specs.items()}, **params})
     return {"type": kind, "kind": base.value, "map": mapping, "params": params}
 
 

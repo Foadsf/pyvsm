@@ -444,7 +444,8 @@ class CircuitScene(SchematicTools, QGraphicsScene):
     def apply_results(self, extracted, node_voltages: dict[str, float], currents: dict[str, float]) -> None:
         volts, amps = dict(node_voltages), dict(currents)
         if sfx := extracted.suffix.lower():         # a child sheet: also under the names that it uses
-            volts.update({k[:-len(sfx) - 2] + "_w": v for k, v in node_voltages.items() if k.endswith(sfx + "_w")})
+            for end in ("_w", "_x", "_lat", "_d"):       # nodes inside a part that its symbol shows
+                volts.update({k[:-len(sfx + end)] + end: v for k, v in node_voltages.items() if k.endswith(sfx + end)})
             amps.update({k[:-len(sfx) - 1] + ")": v for k, v in currents.items() if k.endswith(sfx + ")")})
         self._results = {"ext": extracted, "v": volts, "i": amps}
         self._paint_results()
