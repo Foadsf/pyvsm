@@ -84,6 +84,35 @@ def icon_names() -> tuple[str, ...]:
     return tuple(_SHAPES)
 
 
+# The program itself: a chip with a wave on it. Small sizes leave out every second pin and draw thicker.
+_APP = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x2="0" y2="1">
+<stop stop-color="#2f7fd6"/><stop offset="1" stop-color="#174a94"/></linearGradient></defs>
+<g stroke="#8fa3b8" stroke-width="{pin}" stroke-linecap="round">{pins}</g>
+<rect x="11" y="11" width="42" height="42" rx="8" fill="url(#g)"/>
+<path d="M18 32c4.5-17 9.5-17 14 0s9.5 17 14 0" fill="none" stroke="#fff" stroke-width="{line}"
+stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+
+
+def app_picture(px: int) -> QPixmap:
+    places = (22, 42) if px < 40 else (19, 32, 45)
+    pins = "".join(f'<path d="M{at} 5v54M5 {at}h54"/>' for at in places)
+    pix = QPixmap(px, px)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    svg = _APP.format(pins=pins, pin=6 if px < 40 else 4, line=6 if px < 40 else 4)
+    QSvgRenderer(QByteArray(svg.encode())).render(p, QRectF(0, 0, px, px))
+    p.end()
+    return pix
+
+
+def app_icon() -> QIcon:
+    icon = QIcon()
+    for px in (16, 24, 32, 48, 64, 128, 256):
+        icon.addPixmap(app_picture(px))
+    return icon
+
+
 def _picture(name: str, px: int, colors: dict[str, str], opacity: float) -> QPixmap:
     shape = _SHAPES[name]
     for key, value in colors.items():

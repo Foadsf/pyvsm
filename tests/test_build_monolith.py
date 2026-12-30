@@ -27,10 +27,33 @@ def test_only_the_x11_helper_libraries_are_carried():
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows executables only")
 def test_a_double_click_opens_no_console(tmp_path):
     exe = tmp_path / "program.exe"
-    shutil.copy2(shutil.which("cmd"), exe)
+    shutil.copy2(shutil.which("where"), exe)
     assert b"consoleAllocationPolicy" not in exe.read_bytes()
-    build.add_manifest(exe)
+    build.add_resources(exe, "1.2.3")
     data = exe.read_bytes()
     assert data.count(b">detached</consoleAllocationPolicy>") == 1 and build.pe_imported_dlls(exe)
     with pytest.raises(OSError):
-        build.add_manifest(tmp_path / "missing.exe")
+        build.add_resources(tmp_path / "missing.exe", "1.2.3")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows executables only")
+def test_windows_shows_icon_and_version(tmp_path):
+    import ctypes
+    exe = tmp_path / "program.exe"
+    shutil.copy2(shutil.which("where"), exe)
+    build.add_resources(exe, "1.2.3")
+    api, size, length, value = ctypes.windll.version, 0, ctypes.c_uint(), ctypes.c_void_p()
+    size = api.GetFileVersionInfoSizeW(str(exe), None)
+    data = ctypes.create_string_buffer(size)
+    assert api.GetFileVersionInfoW(str(exe), 0, size, data)
+    for name, expected in (("ProductName", "PyVSM"), ("FileVersion", "1.2.3"), ("OriginalFilename", "pyvsm.exe")):
+        assert api.VerQueryValueW(data, f"\\StringFileInfo\\040904b0\\{name}", ctypes.byref(value), ctypes.byref(length))
+        assert ctypes.wstring_at(value) == expected
+    icons = (ctypes.c_void_p * 1)()
+    assert ctypes.windll.shell32.ExtractIconExW(str(exe), 0, icons, None, 1) >= 1 and icons[0]
+    ctypes.windll.user32.DestroyIcon(ctypes.c_void_p(icons[0]))
+
+
+def test_icon_file_is_the_drawing_of_the_program():
+    pictures, group = build.icon_resources((build.ROOT / "packaging" / "pyvsm.ico").read_bytes())
+    assert len(pictures) == 9 == int.from_bytes(group[4:6], "little") and all(p.startswith(b"\x89PNG") for p in pictures)

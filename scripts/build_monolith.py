@@ -587,8 +587,44 @@ CONSOLE_MANIFEST = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 """
 
 
-def add_manifest(exe: Path, manifest: bytes = CONSOLE_MANIFEST) -> None:
-    """Tell Windows 11 24H2 and later not to open a console when the program is double-clicked."""
+def icon_resources(ico: bytes) -> tuple[list[bytes], bytes]:
+    """The pictures of an icon file, and the group that names them by their numbers from 1 on."""
+    count = struct.unpack_from("<H", ico, 4)[0]
+    pictures, group = [], ico[:6]
+    for k in range(count):
+        entry = ico[6 + 16 * k:22 + 16 * k]
+        size, offset = struct.unpack_from("<II", entry, 8)
+        pictures.append(ico[offset:offset + size])
+        group += entry[:12] + struct.pack("<H", k + 1)
+    return pictures, group
+
+
+def version_resource(version: str, name: str, description: str) -> bytes:
+    """VS_VERSIONINFO, which Windows shows under Properties > Details."""
+    def block(key: str, value: bytes, words: int, text: bool, children: bytes = b"") -> bytes:
+        def pad(data: bytes) -> bytes:              # blocks begin at multiples of four
+            return data + bytes(-len(data) % 4)
+        body = pad(b"\0" * 6 + (key + "\0").encode("utf-16-le")) + value
+        if children:
+            body = pad(body) + children
+        return struct.pack("<HHH", len(body), words, int(text)) + body[6:]
+    def joined(blocks: list[bytes]) -> bytes:
+        return b"".join(b + bytes(-len(b) % 4) for b in blocks)
+    parts = [int(n) for n in re.findall(r"\d+", version)[:4]]
+    parts += [0] * (4 - len(parts))
+    high, low = parts[0] << 16 | parts[1], parts[2] << 16 | parts[3]
+    fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, high, low, high, low, 0x3F, 0, 0x40004, 1, 0, 0, 0)
+    texts = {"FileDescription": description, "FileVersion": version, "InternalName": name, "LegalCopyright": "GPL-3.0-or-later",
+             "OriginalFilename": f"{name.lower()}.exe", "ProductName": name, "ProductVersion": version}
+    strings = joined([block(k, (v + "\0").encode("utf-16-le"), len(v) + 1, True) for k, v in texts.items()])
+    table = block("StringFileInfo", b"", 0, True, block("040904b0", b"", 0, True, strings))
+    language = block("VarFileInfo", b"", 0, True, block("Translation", struct.pack("<HH", 0x409, 1200), 4, False))
+    return block("VS_VERSION_INFO", fixed, len(fixed), False, joined([table, language]))
+
+
+def add_resources(exe: Path, version: str, name: str = "PyVSM", description: str = "Circuit and microcontroller simulator",
+                  ico: Path = ROOT / "packaging" / "pyvsm.ico", manifest: bytes = CONSOLE_MANIFEST) -> None:
+    """Icon and version details, and a manifest that keeps Windows 11 24H2 and later from opening a console at a double click."""
     import ctypes
     from ctypes import wintypes
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -598,8 +634,12 @@ def add_manifest(exe: Path, manifest: bytes = CONSOLE_MANIFEST) -> None:
                                          ctypes.c_char_p, wintypes.DWORD]
     kernel32.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
     handle = kernel32.BeginUpdateResourceW(str(exe), False)
-    manifest_type, program = 24, 1                  # RT_MANIFEST, CREATEPROCESS_MANIFEST_RESOURCE_ID
-    if (not handle or not kernel32.UpdateResourceW(handle, manifest_type, program, 0, manifest, len(manifest))
+    pictures, group = icon_resources(ico.read_bytes())
+    # RT_MANIFEST, RT_GROUP_ICON, RT_VERSION and RT_ICON, each with its number
+    entries = [(24, 1, manifest), (14, 1, group), (16, 1, version_resource(version, name, description)),
+               *((3, k + 1, picture) for k, picture in enumerate(pictures))]
+    if (not handle or not all(kernel32.UpdateResourceW(handle, kind, number, 0x409 if kind == 16 else 0, data, len(data))
+                              for kind, number, data in entries)
             or not kernel32.EndUpdateResourceW(handle, False)):
         raise ctypes.WinError(ctypes.get_last_error())
 
@@ -658,7 +698,7 @@ def build_monolith(
     )
 
     if os_tag == "windows":
-        add_manifest(out_bin)
+        add_resources(out_bin, version)
 
     subprocess.check_call([str(out_bin), "--version"])
     subprocess.check_call([str(out_bin), "--verify"])

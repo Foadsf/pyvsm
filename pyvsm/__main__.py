@@ -207,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         if "Segoe UI" in QFontDatabase.families():
             app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("PyVSM")
+    from .ui.icons import app_icon
+    app.setWindowIcon(app_icon())
+    if sys.platform == "win32":                     # else the taskbar shows the icon of Python
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Foadsf.PyVSM")
     window = MainWindow()
     ErrorReport(window).install()
     window.restore_preferences()            # before a project is opened, which belongs into the list of recent ones
