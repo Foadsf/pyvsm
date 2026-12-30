@@ -6,9 +6,10 @@ PRIMASK/BASEPRI, bit banding. An instruction the core does not implement, and fl
 before the firmware has enabled the unit, raises `CortexMFault` with its address. Nothing is
 skipped silently.
 
-Peripherals: RCC with clock gating, GPIOA-E, USART1/2 with real bit timing on TX, TIM2-TIM5
-with update/compare interrupts and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as
-controllers (`stm32_serial.py`), SysTick, NVIC. DMA is not modelled.
+Peripherals: RCC with clock gating and the APB prescalers, GPIOA-E, EXTI with SYSCFG
+(`stm32_exti.py`), USART1/2 with real bit timing on TX, TIM2-TIM5 with update/compare interrupts
+and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as controllers (`stm32_serial.py`),
+SysTick, NVIC. DMA is not modelled.
 
 Code that runs often becomes Python functions (`thumb_translate.py`) with the same results. With the compiled
 library of `native/` most instructions run in C instead, again with the same results.
@@ -28,6 +29,7 @@ import subprocess
 
 from .block_translate import LOOK, Translator
 from .native import cortex as accelerated
+from .stm32_exti import _Exti, _Mux
 from .stm32_serial import I2cUnit, SpiUnit
 from .thumb_fpu import FloatingPoint
 from .thumb_translate import ThumbGenerator
@@ -45,7 +47,9 @@ _PORTS = ("GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE")
 # IRQ number, (RCC register, bit)
 _TIMERS = {"TIM2": (28, 0), "TIM3": (29, 1), "TIM4": (30, 2), "TIM5": (50, 3)}
 _USARTS = {"USART1": (USART1_BASE, 37, "apb2", 4), "USART2": (USART2_BASE, 38, "apb1", 17)}
-_SERIAL = {"I2C1": (0x40005400, 0x40, 21), "SPI1": (0x40013000, 0x44, 12)}    # base, RCC register, bit
+_SERIAL = {"I2C1": (0x40005400, 0x40, 21), "SPI1": (0x40013000, 0x44, 12), "SYSCFG": (0x40013800, 0x44, 14),
+           "EXTI": (0x40013C00, -1, 0)}         # base, RCC register, bit; -1: always clocked
+_APB2 = frozenset(("TIM1", "USART1", "USART6", "SPI1", "ADC1", "ADC2"))         # the others here are on APB1
 _ADC_IRQ = 18
 # Kilobyte of the address space: name, attribute with the units of its kind, RCC register, bit
 _BLOCKS = {0x40020000 + 0x400 * i >> 10: (name, "gpio", 0x30, i) for i, name in enumerate(_PORTS)} | \
@@ -120,18 +124,25 @@ class GPIOPort:
 
 
 class _Timer:
-    """General purpose up-counting timer, advanced lazily from the CPU cycle counter."""
+    """General purpose up-counting timer, advanced lazily from the CPU cycle counter.
+
+    `slow` is the CPU cycles per timer clock, which the prescaler of its APB decides."""
 
     def __init__(self) -> None:
         self.reset()
 
     def reset(self) -> None:
-        self.cr1 = self.dier = self.sr = self.ccer = self.cnt = self.psc = self._psc = 0
+        self.cr1 = self.dier = self.sr = self.ccer = self.cnt = self.psc = 0
+        self.slow, self._psc = 1, 0         # `_psc + 1` is the CPU cycles of a count
         self.arr = self._arr = 0xFFFFFFFF
         self.ccmr, self.ccr, self._ccr = [0, 0], [0] * 4, [0] * 4
         self.sync = self.rest = 0
         self.polled = False         # the program reads the flags, so their changes are events
         self.other: dict[int, int] = {}
+
+    def set_slow(self, slow: int) -> None:
+        self._psc = (self._psc + 1) // self.slow * slow - 1
+        self.slow = slow
 
     def advance(self, cycle: int) -> None:
         elapsed, self.sync = cycle - self.sync, cycle
@@ -155,7 +166,7 @@ class _Timer:
 
     def update(self, forced: bool = False) -> None:
         self.cnt = 0
-        self._psc, self._arr, self._ccr = self.psc, self.arr, list(self.ccr)
+        self._psc, self._arr, self._ccr = (self.psc + 1) * self.slow - 1, self.arr, list(self.ccr)
         if not self.cr1 & 2 and not (forced and self.cr1 & 4):
             self.sr |= 1
         if self.cr1 & 8 and not forced:     # one-pulse mode
@@ -230,6 +241,8 @@ class _Timer:
 
 
 class _Usart:
+    apb = 1
+
     def __init__(self) -> None:
         self.reset()
 
@@ -266,7 +279,8 @@ class CortexMCore(Translator):
     m3 = False                  # Cortex-M3: neither FPU nor DSP extension
     cpuid = 0x410FC241
     ccm_size = 64 << 10
-    rcc_base, rcc_reset = RCC_BASE, {0x00: 0x83, 0x04: 0x24003010}
+    rcc_base, rcc_reset = RCC_BASE, {0x00: 0x83, 0x04: 0x24003010, -1: 1}
+    CFGR, MUX = 0x08, "SYSCFG"  # the RCC register with the bus prescalers; the unit that selects the ports of EXTI
     units_map = _BLOCKS
     usart_irqs = {name: irq for name, (_, irq, _, _) in _USARTS.items()}
     timer_irqs = {name: (irq, irq) for name, (irq, _) in _TIMERS.items()}        # update, compare
@@ -306,7 +320,9 @@ class CortexMCore(Translator):
         self.gpio = {name: GPIOPort() for name in _PORTS}
         self.timers = {name: _Timer() for name in _TIMERS}
         self.usarts = {name: _Usart() for name in _USARTS}
-        self.serial = {"I2C1": I2cUnit(self), "SPI1": SpiUnit(self)}
+        for name, usart in self.usarts.items():
+            usart.apb = 2 if name in _APB2 else 1
+        self.serial = {"I2C1": I2cUnit(self), "SPI1": SpiUnit(self), "SYSCFG": _Mux(self), "EXTI": _Exti(self)}
 
     # --------------------------------------------------------------- lifecycle
     def reset(self) -> None:
@@ -439,7 +455,7 @@ class CortexMCore(Translator):
         self._bus_write(addr & ~3, value & _M)
 
     def _write_only(self, addr: int) -> bool:
-        return 0x40020000 <= addr < 0x40021400 and addr & 0x3FF == 0x18
+        return 0x40020000 <= addr < 0x40021400 and addr & 0x3FF == 0x18 or addr == 0x40013C14       # BSRR, EXTI_PR
 
     def waits(self, address: int) -> bool:
         """Whether a read of this register may wait for the circuit: GPIO inputs and the ADC."""
@@ -535,6 +551,11 @@ class CortexMCore(Translator):
 
     def _rcc_write(self, off: int, value: int) -> None:
         self.rcc[off] = value
+        if off == self.CFGR:                # a timer counts at twice the clock of a divided bus
+            for name, timer in self.timers.items():
+                divider = self.bus_divider(2 if name in _APB2 else 1)
+                timer.advance(self.cycles)
+                timer.set_slow(max(1, divider // 2))
 
     def note(self, text: str) -> None:
         if text not in self.warnings:
@@ -613,7 +634,11 @@ class CortexMCore(Translator):
 
     # USART -------------------------------------------------------------------
     def _bit_cycles(self, usart: _Usart) -> int:
-        return max(usart.brr & 0xFFFF, 8)
+        """CPU cycles per bit: BRR counts clocks of the bus."""
+        divider = usart.brr & 0xFFFF
+        if usart.cr1 & 0x8000:              # OVER8: three bits of fraction
+            divider = (divider >> 4 << 3) + (divider & 7)
+        return max(divider * self.bus_divider(usart.apb), 8)
 
     def send_uart(self, data: bytes, unit: str = "USART1") -> int:
         usart = self.usarts[unit]
@@ -674,6 +699,25 @@ class CortexMCore(Translator):
                 self._dirty = True
             if u.rx:
                 u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and not u.holding else 64)
+
+    # EXTI --------------------------------------------------------------------
+    def set_port_input(self, port_name: str, value: int) -> None:
+        """Levels the circuit puts on a port; edges that EXTI listens to become requests."""
+        port = self.gpio[port_name]
+        old = port.ext_in
+        if value == old:
+            return
+        port.ext_in = value
+        exti, mux = self.serial["EXTI"], self.serial[self.MUX]
+        if not self.cycles or not exti.rtsr | exti.ftsr:
+            return
+        index, lines = ord(port_name[-1]) - ord("A"), 0
+        for line in range(16):
+            if (old ^ value) >> line & 1 and mux.source(line) == index and (exti.rtsr if value >> line & 1 else exti.ftsr) >> line & 1:
+                lines |= 1 << line
+        if lines:
+            exti.pr |= lines
+            self._dirty = True
 
     # System control space ------------------------------------------------------
     def _run_systick(self) -> None:
@@ -845,6 +889,11 @@ class CortexMCore(Translator):
                 due = unit.end
         if self.link is not None:
             due = min(due, self.link.poll(now))
+            exti = self.serial["EXTI"]
+            if exti.pr & exti.cr2:                          # a device may have made an edge just now
+                for number, wanted in zip(exti.irq, exti.request()):
+                    if wanted:
+                        self._request(16 + number)
         self._dirty = False
         self._due = max(due, now + 1)
 

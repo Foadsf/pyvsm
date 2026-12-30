@@ -1,15 +1,16 @@
 """The STM32F103 (Cortex-M3) and the STM32F401, F405 and F411 (Cortex-M4F) on the core of `arm_cortex_m.py`.
 
 The CPU, the NVIC, SysTick and the units that work alike are those of `CortexMCore`; `stm32_chips.py` says what each
-chip has. Here are the peripherals of the F1 family (GPIO with CRL and CRH, AFIO with pin remapping, its ADC), EXTI,
-TIM1, clock dividers of the timers and baud rates, and notes about whatever a chip has and the simulation has not.
+chip has. Here are the peripherals of the F1 family (GPIO with CRL and CRH, AFIO with pin remapping, its ADC), TIM1,
+and notes about whatever a chip has and the simulation has not.
 """
 
 from __future__ import annotations
 
-from .arm_cortex_m import CortexMCore, GPIOPort, SRAM_BASE, _NEVER, _PWM_PINS, _SyncNeeded, _Timer, _Usart
+from .arm_cortex_m import CortexMCore, GPIOPort, SRAM_BASE, _APB2, _NEVER, _PWM_PINS, _SyncNeeded, _Timer, _Usart
 from .stm32_chips import ADC_CHANNELS, ADDRESSES, BLOCK_NAMES, CHIPS
-from .stm32_serial import I2cUnit, SpiUnit, _Unit
+from .stm32_exti import _Exti, _Mux, _Plain
+from .stm32_serial import I2cUnit, SpiUnit
 
 _PORTS = tuple(f"GPIO{letter}" for letter in "ABCDE")
 
@@ -25,21 +26,16 @@ def _ports(text: str) -> tuple:
 
 
 class _ChipTimer(_Timer):
-    """A timer with its counter width, the clock of its APB bus and, for TIM1, the repetition counter and MOE."""
+    """A timer with its counter width and, for TIM1, the repetition counter and MOE."""
 
     def __init__(self, width: int = 16, advanced: bool = False) -> None:
-        self.mask, self.advanced, self.slow = (1 << width) - 1, advanced, 1
+        self.mask, self.advanced = (1 << width) - 1, advanced
         super().__init__()
 
     def reset(self) -> None:
         super().reset()
         self.arr = self._arr = self.mask
         self.rcr = self.bdtr = self.repeats = 0
-        self._psc = self.slow - 1           # `_psc + 1` is the CPU cycles of a count
-
-    def set_slow(self, slow: int) -> None:
-        self._psc = (self._psc + 1) // self.slow * slow - 1
-        self.slow = slow
 
     def update(self, forced: bool = False) -> None:
         if self.repeats and not forced:     # TIM1: only every RCR+1 overflows are an update event
@@ -47,7 +43,6 @@ class _ChipTimer(_Timer):
             self.cnt = 0
             return
         super().update(forced)
-        self._psc = (self.psc + 1) * self.slow - 1
         self.repeats = self.rcr
 
     def output_on(self, ch: int) -> int:
@@ -72,70 +67,13 @@ class _ChipTimer(_Timer):
             super().write(off, val)
 
 
-class _Plain(_Unit):
-    """A block of registers that only stores: the interface of a serial unit, without events."""
-    irq: tuple = ()
-    level: dict = {}
-
-    def reset(self) -> None:
-        self.regs: dict[int, int] = {}
-        self.cr2, self.end = 0, _NEVER
-
-    def steady(self, off: int) -> bool:
-        return True
-
-    def run(self, now: int) -> None:
-        pass
-
-    def on(self) -> bool:
-        return False
-
-    def read(self, off: int, peek: bool) -> int:
-        return self.regs.get(off, 0)
+class _Afio(_Mux):
+    """AFIO of the F1: the sources of EXTI, and the remapping of pins."""
 
     def write(self, off: int, value: int) -> None:
-        self.regs[off] = value
-
-
-class _Mux(_Plain):
-    """AFIO of the F1, SYSCFG of the F4: which port each EXTI line listens to, and on the F1 the remapping of pins."""
-
-    def write(self, off: int, value: int) -> None:
-        self.regs[off] = value
-        if self.core.chip.family == "F1" and off == 0x04:
+        super().write(off, value)
+        if off == 0x04:
             self.core.remap()
-
-    def source(self, line: int) -> int:
-        return self.regs.get(0x08 + 4 * (line // 4), 0) >> 4 * (line % 4) & 15
-
-
-class _Exti(_Plain):
-    irq = (6, 7, 8, 9, 10, 23, 40)          # lines 0 to 4, 5 to 9, 10 to 15
-
-    def reset(self) -> None:
-        super().reset()
-        self.emr = self.rtsr = self.ftsr = self.swier = self.pr = 0
-
-    @property
-    def imr(self) -> int:
-        return self.cr2
-
-    def request(self) -> tuple:
-        pending = self.pr & self.cr2
-        return (*(pending >> i & 1 for i in range(5)), pending & 0x3E0, pending & 0xFC00)
-
-    def read(self, off: int, peek: bool) -> int:
-        return {0x00: self.cr2, 0x04: self.emr, 0x08: self.rtsr, 0x0C: self.ftsr, 0x10: self.swier, 0x14: self.pr}.get(off, 0)
-
-    def write(self, off: int, value: int) -> None:
-        if off == 0x14:                     # cleared by writing ones
-            self.pr &= ~value
-            self.swier &= ~value
-        elif off == 0x10:
-            self.pr |= value & ~self.swier
-            self.swier = value
-        elif off in (0x00, 0x04, 0x08, 0x0C):
-            setattr(self, {0x00: "cr2", 0x04: "emr", 0x08: "rtsr", 0x0C: "ftsr"}[off], value)
 
 
 class _Flash(_Plain):
@@ -291,7 +229,6 @@ _F4_CLOCKS = {**{name: (0x30, bit) for bit, name in enumerate(_PORTS)}, "TIM2": 
               "TIM5": (0x40, 3), "USART2": (0x40, 17), "USART3": (0x40, 18), "I2C1": (0x40, 21), "TIM1": (0x44, 0),
               "USART1": (0x44, 4), "USART6": (0x44, 5), "ADC1": (0x44, 8), "SPI1": (0x44, 12), "SYSCFG": (0x44, 14),
               "EXTI": (-1, 0), "FLASH": (-1, 0)}
-_APB2 = frozenset(("TIM1", "USART1", "USART6", "SPI1", "ADC1", "ADC2"))
 # update, capture and compare
 _TIMER_IRQS = {"TIM1": (25, 27), "TIM2": (28, 28), "TIM3": (29, 29), "TIM4": (30, 30), "TIM5": (50, 50)}
 _USART_IRQS = {"USART1": 37, "USART2": 38, "USART3": 39, "USART6": 71}
@@ -299,7 +236,6 @@ _USART_IRQS = {"USART1": 37, "USART2": 38, "USART3": 39, "USART6": 71}
 
 class _ChipCore(CortexMCore):
     CLOCKS: dict = {}
-    CFGR = 0x08
     size_register = 0                       # where the flash size in KiB can be read
 
     def __init__(self, name: str, clock_hz: float, strict_clock_gate: bool = True) -> None:
@@ -328,20 +264,9 @@ class _ChipCore(CortexMCore):
         self.outputs = frozenset(table[name] + off for name in self.gpio if name in self.chip.units for off in self.OUTPUTS)
 
     # Clocks --------------------------------------------------------------------
-    def _rcc_write(self, off: int, value: int) -> None:
-        self.rcc[off] = value
-        if off == self.CFGR:                # a timer counts at twice the clock of a divided bus
-            for name, timer in self.timers.items():
-                divider = self.bus_divider(2 if name in _APB2 else 1)
-                timer.advance(self.cycles)
-                timer.set_slow(max(1, divider // 2))
-
     def hclk(self) -> float | None:
         """HCLK that the RCC registers describe, None where it depends on a crystal that is not known."""
         raise NotImplementedError
-
-    def _bit_cycles(self, usart: _Usart) -> int:
-        return max((usart.brr & 0xFFFF) * self.bus_divider(usart.apb), 8)
 
     # Accesses ------------------------------------------------------------------
     def _write_only(self, addr: int) -> bool:
@@ -398,33 +323,7 @@ class _ChipCore(CortexMCore):
         if missing:
             self.note(f"{name}: {missing} are not simulated" if missing.endswith("s") else f"{name}: {missing} is not simulated")
 
-    # EXTI ----------------------------------------------------------------------
-    def set_port_input(self, port_name: str, value: int) -> None:
-        """Levels the circuit puts on a port; edges that EXTI listens to become requests."""
-        port = self.gpio[port_name]
-        old = port.ext_in
-        if value == old:
-            return
-        port.ext_in = value
-        exti, mux = self.serial["EXTI"], self.serial[self.MUX]
-        if not self.cycles or not exti.rtsr | exti.ftsr:
-            return
-        index, lines = ord(port_name[-1]) - ord("A"), 0
-        for line in range(16):
-            if (old ^ value) >> line & 1 and mux.source(line) == index and (exti.rtsr if value >> line & 1 else exti.ftsr) >> line & 1:
-                lines |= 1 << line
-        if lines:
-            exti.pr |= lines
-            self._dirty = True
-
-    def _refresh(self) -> None:
-        super()._refresh()
-        exti = self.serial["EXTI"]
-        if exti.pr & exti.cr2:              # a device may have made an edge just now
-            for number, wanted in zip(exti.irq, exti.request()):
-                if wanted:
-                    self._request(16 + number)
-
+    # Pins ----------------------------------------------------------------------
     def receiving(self, port_name: str, bit: int) -> str | None:
         """The USART whose receiver listens to this pin."""
         for name, pins in self.rx_pins.items():
@@ -476,7 +375,7 @@ class STM32F1Core(_ChipCore):
             "SPI1": SpiUnit(self, PINS=no_pins, pin_hint="an alternate function output"),
             "SPI2": SpiUnit(self, name="SPI2", PINS={"SCK": (("GPIOB", 13),), "MISO": (("GPIOB", 14),), "MOSI": (("GPIOB", 15),)},
                             irq=(36,), apb=1, pin_hint="an alternate function output"),
-            "ADC1": _F1Adc(self), "ADC2": _F1Adc(self, name="ADC2"), "AFIO": _Mux(self), "EXTI": _Exti(self), "FLASH": _Flash(self)}
+            "ADC1": _F1Adc(self), "ADC2": _F1Adc(self, name="ADC2"), "AFIO": _Afio(self), "EXTI": _Exti(self), "FLASH": _Flash(self)}
         self._map()
 
     def reset(self) -> None:
@@ -506,6 +405,9 @@ class STM32F1Core(_ChipCore):
     def bus_divider(self, apb: int) -> int:
         factor = self.rcc.get(0x04, 0) >> (8 if apb == 1 else 11) & 7
         return 1 if factor < 4 else 2 << factor - 4
+
+    def _bit_cycles(self, usart: _Usart) -> int:            # without OVER8
+        return max((usart.brr & 0xFFFF) * self.bus_divider(usart.apb), 8)
 
     def _rcc_read(self, off: int) -> int:
         value = self.rcc.get(off, 0)
@@ -586,11 +488,10 @@ class STM32F1Core(_ChipCore):
 
 
 class STM32F4Core(_ChipCore):
-    """F401, F405 and F411. GPIO, RCC and ADC are those of `CortexMCore`; they have EXTI, TIM1 and USART6 besides."""
-    CLOCKS, MUX = _F4_CLOCKS, "SYSCFG"
+    """F401, F405 and F411. GPIO, RCC and ADC are those of `CortexMCore`; they have TIM1 and USART6 besides."""
+    CLOCKS = _F4_CLOCKS
     OUTPUTS = (0x14, 0x18)
     size_register = 0x1FFF7A22
-    rcc_reset = {0x00: 0x83, 0x04: 0x24003010, -1: 1}
     write_only = frozenset((*(0x40020000 + 0x400 * i + 0x18 for i in range(5)), 0x40013C14))
 
     def __init__(self, name: str = "STM32F411CE", clock_hz: float = 16e6, strict_clock_gate: bool = True) -> None:
@@ -616,12 +517,6 @@ class STM32F4Core(_ChipCore):
         for name, moder, pupdr, ospeedr in (("GPIOA", 0xA8000000, 0x64000000, 0x0C000000), ("GPIOB", 0x280, 0x100, 0xC0)):
             port = self.gpio[name]          # the debug pins start in their alternate function
             port.moder, port.pupdr, port.ospeedr = moder, pupdr, ospeedr
-
-    def _bit_cycles(self, usart: _Usart) -> int:
-        divider = usart.brr & 0xFFFF
-        if usart.cr1 & 0x8000:              # OVER8
-            divider = (divider >> 4 << 3) + (divider & 7)
-        return max(divider * self.bus_divider(usart.apb), 8)
 
     def _rcc_read(self, off: int) -> int:
         if off in (0x70, 0x74):             # LSERDY, LSIRDY
