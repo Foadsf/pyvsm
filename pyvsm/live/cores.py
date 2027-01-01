@@ -443,8 +443,13 @@ class CortexLive(_CycleCore):
 
     def arrived(self, pin, value):
         usart = self.cpu.usarts[self._tx_unit]
+        usart.late = True                       # the frame took its time on the line already: IDLE waits longer
         self.cpu.send_uart([value | usart.parity_error(value) << 9], self._tx_unit)
         usart.rx_due = min(usart.rx_due, self.cpu.cycles)
+
+    def deliver(self, pin, value):
+        self.cpu.usarts[self._tx_unit].late = False
+        super().deliver(pin, value)
 
     def send_uart(self, data):
         self.cpu.send_uart(data, self._tx_unit)
@@ -528,12 +533,14 @@ class Stm32Live(CortexLive):
     def deliver(self, pin, value):
         name = self._usart(pin)
         if name:
+            self.cpu.usarts[name].late = False
             self.cpu.send_uart([value], name)
 
     def arrived(self, pin, value):
         name = self._usart(pin)
         if name:
             usart = self.cpu.usarts[name]
+            usart.late = True                   # as in CortexLive
             self.cpu.send_uart([value | usart.parity_error(value) << 9], name)
             usart.rx_due = min(usart.rx_due, self.cpu.cycles)
 

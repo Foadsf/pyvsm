@@ -9,6 +9,8 @@ import struct
 
 import pytest
 
+from board import Bench
+from pyvsm.model import ComponentKind as K
 from pyvsm.silicon.stm32_core import make_core
 
 SRAM = 0x20000000
@@ -287,3 +289,25 @@ def test_injected_channels_and_the_analog_watchdog():
     counts = [round(v / 3.3 * 4095) for v in (1.0, 2.0)]
     assert [core.read32(adc + 0x3C), core.read32(adc + 0x40)] == counts
     assert core.read32(adc) & 5 == 5                             # JEOC, and AWD for the second
+
+
+def test_idle_waits_longer_for_frames_of_another_controller():
+    """Such a frame is handed over when it has ended, so the next one of an unbroken stream is a frame behind."""
+    b = Bench()
+    b.supply(3.3)
+    mcu = b.part(K.STM32F103, {"VDD": "VCC", "VSS": "GND"}, chip="STM32F103C8", clock_hz="8meg")
+    with b.session(only_connected=True) as s:
+        live = s.cores[mcu]
+        core = live.cpu
+        core.write32(0x40021018, 1 << 14 | 1 << 2)
+        core.write32(0x40013808, 69)                                # 115200 baud
+        core.write32(0x4001380C, 0x2004)
+        frame = 10 * 69
+        for value in (0x41, 0x42, 0x43):
+            live.arrived("PA10", value)
+            core._run_usart("USART1", core.usarts["USART1"])
+            assert core.read32(0x40013804) == value
+            core.cycles += frame + 40
+            assert not core.read32(0x40013800) & 0x10
+        core.cycles += 2 * frame
+        assert core.read32(0x40013800) & 0x10
