@@ -11,3 +11,9 @@ for source in sorted(HERE.glob("*.c")):
                         "-Wno-unused-function", "-Wno-unused-const-variable", "-nostdlib", "-fuse-ld=lld", "-Wl,-z,max-page-size=16",
                         "-Wl,--strip-all", *(["-DF1"] if family == "f1" else []), "-T", LINK, source.name,
                         "-o", f"{source.stem}_{family}.elf"], check=True, cwd=HERE)
+
+for source in sorted((HERE / "avr").glob("*.c")):
+    elf = source.with_suffix(".elf")
+    subprocess.run(["avr-gcc", "-mmcu=atmega328p", "-DF_CPU=8000000UL", "-Os", "-Wall", "-o", elf.name, source.name], check=True, cwd=source.parent)
+    subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", elf.name, source.stem + ".hex"], check=True, cwd=source.parent)
+    elf.unlink()

@@ -270,6 +270,7 @@ class I2cUnit(_Unit):
         self.tra = self.gencall = self.dualf = False
         self.matched = False                                # addressed since the last start
         self.wait = None                                    # a received byte that found the data register full
+        self.owed = False                                   # a byte to receive that waits for the clock
         self.stopping = self.stretch_at = 0
 
     def steady(self, off: int) -> bool:
@@ -426,12 +427,21 @@ class I2cUnit(_Unit):
         if self.phase or not (self.wire.active or self.cr1 & 0x300):
             return
         half = self._half()
+        receive = self.wire.active and not self.sr1 & (self.SB | self.ADDR) and not self.last and not self.sending \
+            and self.reads >= 0 and not self.sr1 & self.BTF
+        if not (receive or self.owed or self.cr1 & 0x300 or self.sending and self.holding is not None):
+            return                                          # nothing was asked for
         free = self._free(at)
         if free is None:                                    # a target stretches the clock
+            self.owed = self.owed or receive and not self.cr1 & 0x300
             self.phase, self.end = "wait", max(at, self.core.cycles) + max(8, half // 2)
             return
         at = free
-        if self.cr1 & 0x200 and self.wire.active:           # stop
+        if self.owed:                                       # asked for before a stop or start was: that byte comes first
+            self.owed = False
+            self.shift, self.end = self.wire.read(at, half)
+            self.phase = "read"
+        elif self.cr1 & 0x200 and self.wire.active:         # stop
             self.free = self.wire.stop(at, half)
             self.cr1 &= ~0x200
             if self.sending:                                # received bytes stay

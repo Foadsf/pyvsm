@@ -201,7 +201,9 @@ class AvrTargets:
             return False
         if value & 0x80:                        # TWINT cleared: go on
             at = max(self.now, self._tw_at)
-            if value & 0x10:                    # TWSTO as a target only lets the lines go
+            if any(what == "tw" for _, what, _ in self._later.queue):
+                pass                            # SCL is held for the status that comes next, not for this one
+            elif value & 0x10:                    # TWSTO as a target only lets the lines go
                 self._tw_role = None
                 self._tw.idle()
                 self.drive("sda", 1, at)

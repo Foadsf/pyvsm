@@ -78,19 +78,23 @@ def test_firmware_moves_everything_by_dma(chip):
 
 
 def bus_pair(controller: str, target: str) -> tuple[Bench, str, str]:
-    """Two controllers wired pin to pin over I2C1 and SPI1, each with a terminal on USART1."""
+    """Two controllers wired pin to pin over I2C and SPI, each with a terminal on a transmitter."""
     b = Bench()
     b.supply(3.3)
-    refs = []
-    for number, (chip, program) in enumerate(((controller, "controller"), (target, "target"))):
-        family = "f1" if chip.startswith("STM32F1") else "f4"
-        refs.append(b.part(K.STM32F103 if family == "f1" else K.STM32F4,
-                           {"VDD": "VCC", "VSS": "GND", "PA4": "CS", "PA5": "SCK", "PA6": "MISO", "PA7": "MOSI", "PB6": "SCL",
-                            "PB7": "SDA", "PA9": f"TX{number}"}, chip=chip, firmware=str(FIRMWARE / f"{program}_{family}.elf"),
-                           clock_hz="8meg" if family == "f1" else "16meg"))
+    refs = [part(b, chip, program, f"TX{number}") for number, (chip, program) in enumerate(((controller, "controller"), (target, "target")))]
     b.resistor("SCL", "VCC", "2.2k")
     b.resistor("SDA", "VCC", "2.2k")
     return b, *refs
+
+
+def part(b: Bench, chip: str, program: str, tx: str) -> str:
+    if chip.startswith("ATmega"):
+        pins = {"VCC": "VCC", "GND": "GND", "PB2": "CS", "PB5": "SCK", "PB4": "MISO", "PB3": "MOSI", "PC5": "SCL", "PC4": "SDA", "PD1": tx}
+        return b.part(K.ATMEGA328P, pins, chip=chip, firmware=str(FIRMWARE / "avr" / f"avr_{program}.hex"), clock_hz="8meg")
+    family = "f1" if chip.startswith("STM32F1") else "f4"
+    pins = {"VDD": "VCC", "VSS": "GND", "PA4": "CS", "PA5": "SCK", "PA6": "MISO", "PA7": "MOSI", "PB6": "SCL", "PB7": "SDA", "PA9": tx}
+    return b.part(K.STM32F103 if family == "f1" else K.STM32F4, pins, chip=chip, firmware=str(FIRMWARE / f"{program}_{family}.elf"),
+                  clock_hz="8meg" if family == "f1" else "16meg")
 
 
 def expected_spi() -> list[str]:
@@ -105,8 +109,9 @@ def expected_spi() -> list[str]:
 
 
 @live
-@pytest.mark.parametrize(("controller", "target"), [("STM32F103C8", "STM32F405RG"), ("STM32F405RG", "STM32F103C8")])
-def test_two_stm32_talk_over_i2c_and_spi(controller, target):
+@pytest.mark.parametrize(("controller", "target"), [("STM32F103C8", "STM32F405RG"), ("STM32F405RG", "STM32F103C8"),
+                                                    ("STM32F103C8", "ATmega328P"), ("ATmega328P", "STM32F103C8")])
+def test_two_controllers_talk_over_i2c_and_spi(controller, target):
     b, one, two = bus_pair(controller, target)
     with b.session(only_connected=True) as s:
         text = run_until(s, one, b"done", 0.4, 2e-3)
@@ -115,5 +120,7 @@ def test_two_stm32_talk_over_i2c_and_spi(controller, target):
         assert lines[4:-1] == expected_spi()
         s.advance(0.02)
         answered = s.cores[two].uart_out.decode()
-        assert "memory A0 A1 11 22 33 A5" in answered and "stops 01 refused 02" in answered
+        # The TWI reports a repeated start as it does a stop; the STM32 reports only the stop of a write.
+        stops = "03" if target.startswith("ATmega") else "01"
+        assert "memory A0 A1 11 22 33 A5" in answered and f"stops {stops} refused 02" in answered
         assert s.cores[one].messages() == [] and s.cores[two].messages() == []
