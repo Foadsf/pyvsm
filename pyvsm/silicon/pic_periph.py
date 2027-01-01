@@ -96,6 +96,7 @@ class Peripherals:
         self.notes: dict[str, str] = {}
         self.watchdog_resets = self.interrupt_count = self.interrupt_depth = 0
         self.breakpoints: frozenset[int] = frozenset()
+        self.watch, self.skip = None, -1                    # of a debugger: asked before each instruction; passed once
         self.stopped = False
         self.reset_pin_low = self.supply_low = False
         self.state = [1, 0]                                 # something to work out; outputs the circuit has not seen
@@ -199,7 +200,7 @@ class Peripherals:
         self.due = NEVER
         self._pending_reset = None
         self.sleeping = self.defer = False
-        self.irq = 0
+        self.irq = self.interrupt_depth = 0
         self._reset_cpu(cause)
         chip = self.chip
         if cause != "power":
@@ -1654,7 +1655,8 @@ class Peripherals:
     # ------------------------------------------------------------------- run
     def run_until(self, target: int) -> int:
         """Run to cycle `target` (the instruction that reaches it is completed). It returns earlier, with the
-        program counter on the instruction, when a pin is read after an output changed (`lockstep`)."""
+        program counter on the instruction, when a pin is read after an output changed (`lockstep`), and at a
+        breakpoint or where `watch` says so (`stopped`)."""
         self.stopped = False
         state, code, mask = self.state, self._code, len(self.flash) - 1
         while True:
@@ -1674,21 +1676,20 @@ class Peripherals:
             if self.sleeping:
                 self.cycles = max(self.cycles + 1, math.ceil(min(target, self.due)))
                 continue
+            pc = self.pc
+            debugging = bool(self.breakpoints) or self.watch is not None
+            if debugging and pc != self.skip and (pc in self.breakpoints or self.watch is not None and self.watch(pc)):
+                self.skip, self.stopped = pc, True           # before `defer` is used up: nothing has changed
+                break
             limit = min(target, self.due)
             if self.defer:
                 self.defer, limit = False, self.cycles + 1
-            self.limit = 0 if self.breakpoints or not self.translate else limit
-            pc = self.pc
+            self.limit = 0 if debugging or not self.translate else limit
             try:
-                if self.breakpoints:
-                    first = True
-                    while self.cycles < limit and not state[0]:
-                        pc = self.pc
-                        if pc in self.breakpoints and not first:
-                            self.stopped = True
-                            return self.cycles
-                        first = False
-                        self._one(pc, code, mask)
+                if debugging:                               # one instruction, also of a waiting loop
+                    self._one(pc, code, mask)
+                    if pc == self.skip:
+                        self.skip = -1
                 else:
                     while self.cycles < limit and not state[0]:
                         pc = self.pc

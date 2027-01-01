@@ -461,7 +461,7 @@ class LiveSession:
         if ref not in self._debuggers:
             core = self.cores.get(ref)
             if core is None or not core.source_level:
-                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M, AVR, MSP430 and MCS-51 cores"
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M, AVR, MSP430, MCS-51 and PIC cores"
             else:
                 try:
                     path = core.firmware()

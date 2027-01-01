@@ -18,7 +18,7 @@ from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, 
 from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
-from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCS51_KINDS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
+from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCS51_KINDS, MCU_KINDS, PIC_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_complete_circuit, load_project,
                      parse_spice_value, save_project)
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
@@ -1662,9 +1662,11 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
         components = self.project_circuit().components.values()
         self.debugger.source.mcs51 = {comp.ref for comp in components if comp.kind in MCS51_KINDS}
+        self.debugger.source.pic = {comp.ref for comp in components if comp.kind in PIC_KINDS}
         for comp in components:
             if comp.kind in (ComponentKind.STM32F407, ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2553,
-                             ComponentKind.MSP430G2, *AVR_KINDS, *MCS51_KINDS) and comp.params.get("core") != "simavr":
+                             ComponentKind.MSP430G2, *AVR_KINDS, *MCS51_KINDS,
+                             *PIC_KINDS) and comp.params.get("core") not in ("simavr", "gpsim"):
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out
@@ -1778,7 +1780,7 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         if selected:
             self.debugger.update_registers(cores[selected]["registers"])
             if cores[selected]["memory"]:
-                self.debugger.load_raw_memory(cores[selected]["memory"], base_addr=0)
+                self.debugger.load_raw_memory(cores[selected]["memory"], base_addr=0, eeprom=cores[selected].get("eeprom", b""))
 
     def _on_live_error(self, text: str) -> None:
         self.sim_state = "stopped"
