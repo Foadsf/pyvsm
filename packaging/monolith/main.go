@@ -28,7 +28,7 @@ var payloadSHA256Raw string
 
 var (
 	appName    = "PyVSM"
-	appVersion = "0.6.0"
+	appVersion = "0.7.0"
 )
 
 func payloadHash() string {
