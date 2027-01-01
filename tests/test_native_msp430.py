@@ -289,7 +289,8 @@ def test_breakpoints_stop_at_the_same_cycles(seed):
     while scout.cycles < 12_000:
         if scout.cycles > 4000:                         # what is still run once the breakpoints are set
             visited.append(scout.regs[0])
-        scout.step()
+        scout.pin_events.clear()
+        scout.run_until(scout.cycles + 1)               # unlike `step`, this takes interrupts
     chosen = rng.sample(sorted(set(visited)), min(3, len(set(visited))))
     stops = []
     for core in program_pair(seed):
