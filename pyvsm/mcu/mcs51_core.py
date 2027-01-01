@@ -11,12 +11,16 @@ a circuit simulator can replay every edge at its exact time. With `lockstep` set
 a port after changing one in the same run stops the CPU *before* the read: the caller
 brings the circuit up to date and continues. A keypad scan therefore sees the columns of
 the row it has just selected, whatever the coupling interval.
+
+With the compiled library (`silicon/native/mcs51.c`) most instructions run there, with the same results.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from pathlib import Path
+
+from ..silicon.native import mcs51 as accelerated
 
 SFR_P0, SFR_SP, SFR_DPL, SFR_DPH, SFR_PCON = 0x80, 0x81, 0x82, 0x83, 0x87
 SFR_TCON, SFR_TMOD, SFR_TL0, SFR_TL1, SFR_TH0, SFR_TH1 = 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D
@@ -80,6 +84,14 @@ def parse_intel_hex(text: str) -> bytes:
 class MCS51Core:
     """Cycle-counted MCS-51 interpreter; one machine cycle is 12 oscillator periods."""
 
+    native = True               # use the compiled library, if there is one
+    _context = None             # what that library needs to know about this core; False without one
+    xram_there, noted_ports = True, 0       # what it may not do itself: MOVX, and writes to ports that are noted
+    # For a debugger, see CortexMCore
+    watch = None
+    skip, stopped = -1, False
+    _breakpoints: frozenset[int] = frozenset()
+
     def __init__(self, clock_hz: float = 12e6, iram_size: int = 128, timer2: bool = False) -> None:
         if iram_size not in (128, 256):
             raise ValueError("internal RAM must be 128 or 256 bytes")
@@ -142,9 +154,25 @@ class MCS51Core:
         self.load_binary(parse_intel_hex(text))
 
     def load_binary(self, code: bytes, origin: int = 0) -> None:
+        self._context = None
         self.rom[:] = bytes(65536)
         self.rom[origin:origin + len(code)] = code
         self.reset()
+
+    # ---------------------------------------------------------------- debugger
+    @property
+    def breakpoints(self) -> frozenset[int]:
+        """Addresses at which `run_until` stops before the instruction."""
+        return self._breakpoints
+
+    @breakpoints.setter
+    def breakpoints(self, addresses) -> None:
+        if addresses != self._breakpoints:
+            self._breakpoints, self._context = frozenset(addresses), None
+
+    @property
+    def interrupt_depth(self) -> int:
+        return len(self._in_service)
 
     # ------------------------------------------------------------------ timers
     def _t1_period(self) -> int:
@@ -294,6 +322,28 @@ class MCS51Core:
         if self.timer2 and ie & 0x20 and sfr[SFR_T2CON - 0x80] & (TR2 | CT2 | RCLK | TCLK) == TR2:
             value = sfr[SFR_TH2 - 0x80] << 8 | sfr[SFR_TL2 - 0x80]
             due = min(due, self.cycles + ((value - self._reload2() & 0xFFFF) + 1 if self._down2() else 65536 - value))
+        return due
+
+    def _flag_event(self) -> int:
+        """Cycle until which the counts as they were last computed set no flag, whether it interrupts or not."""
+        sfr, tcon, tmod = self.sfr, self.sfr[SFR_TCON - 0x80], self.sfr[SFR_TMOD - 0x80]
+        since, due = self._timer_sync, _NEVER
+
+        def left(tl: int, th: int, mode: int) -> int:
+            if mode == 0:
+                return 8192 - (sfr[th] << 5 | sfr[tl] & 0x1F)
+            return 65536 - (sfr[th] << 8 | sfr[tl]) if mode == 1 else 256 - sfr[tl]
+
+        if tcon & 0x10 and not tmod & 4 and not self._gated(0):
+            due = since + left(SFR_TL0 - 0x80, SFR_TH0 - 0x80, tmod & 3)
+        if tcon & 0x40:
+            if tmod & 3 == 3:
+                due = min(due, since + 256 - sfr[SFR_TH0 - 0x80])
+            elif tmod >> 4 & 3 != 3 and not tmod & 0x40 and not self._gated(1):
+                due = min(due, since + left(SFR_TL1 - 0x80, SFR_TH1 - 0x80, tmod >> 4 & 3))
+        if self.timer2 and sfr[SFR_T2CON - 0x80] & (TR2 | CT2 | RCLK | TCLK) == TR2:
+            value = sfr[SFR_TH2 - 0x80] << 8 | sfr[SFR_TL2 - 0x80]
+            due = min(due, since + ((value - self._reload2() & 0xFFFF) + 1 if self._down2() else 65536 - value))
         return due
 
     # ------------------------------------------------------------- pins and UART
@@ -864,7 +914,7 @@ class MCS51Core:
         self._irq_check = False
         self._sync_timers()
         sfr = self.sfr
-        ie, ip, tcon, scon = (sfr[a - 0x80] for a in (SFR_IE, SFR_IP, SFR_TCON, SFR_SCON))
+        ie, tcon = sfr[SFR_IE - 0x80], sfr[SFR_TCON - 0x80]
         for n in (0, 1):                                   # level triggered: IEn follows the pin
             if not tcon & (1 << 2 * n):
                 active = not self._ext_levels & (4 << n) or not sfr[SFR_P3 - 0x80] & (4 << n)
@@ -873,17 +923,17 @@ class MCS51Core:
         if not ie & 0x80:
             return
         pending = (tcon >> 1 & 1) | (tcon >> 5 & 1) << 1 | (tcon >> 3 & 1) << 2 | (tcon >> 7) << 3 | \
-                  (1 if scon & 3 else 0) << 4
+                  (1 if sfr[SFR_SCON - 0x80] & 3 else 0) << 4
         if self.timer2 and sfr[SFR_T2CON - 0x80] & (TF2 | EXF2) and not (
                 sfr[SFR_T2MOD - 0x80] & 1 and not sfr[SFR_T2CON - 0x80] & TF2):
             pending |= 0x20
         pending &= ie
         if not pending:
             return
-        current = self._in_service[-1] if self._in_service else -1
+        current, ip = self._in_service[-1] if self._in_service else -1, sfr[SFR_IP - 0x80]
         for level, mask in ((1, pending & ip), (0, pending & ~ip)):
             if mask and level > current:
-                source = next(n for n in range(6) if mask >> n & 1)
+                source = (mask & -mask).bit_length() - 1
                 break
         else:
             return
@@ -931,17 +981,65 @@ class MCS51Core:
         self._sync_timers()
         return self.cycles - start
 
+    # ------------------------------------------------------ the compiled library
+    def accelerator(self):
+        """The compiled core for this one, or None; `native = False` asks for the interpreter alone."""
+        if not self.native:
+            return None
+        context = self._context                     # code and memories are only ever changed in place
+        if context is None:
+            context = self._context = accelerated.context(self) or False
+        return context or None
+
+    def _run_native(self, context, limit: int) -> None:
+        """The inner loop of `run_until` with the compiled library, which hands back what it does not do."""
+        while self.cycles < limit:
+            context.store(self, limit)
+            why = context.go()
+            context.load(self)
+            if why == accelerated.LIMIT:
+                return
+            if why == accelerated.RETI:
+                if self._in_service:
+                    self._in_service.pop()
+                self._irq_check = self._irq_hold = True
+                return
+            pc = self.pc
+            if why == accelerated.BREAK:
+                self.skip, self.stopped = pc, True
+                return
+            self._step_raw()
+            if pc == self.skip:
+                self.skip = -1
+            if self._irq_check:
+                return
+
+    def _run_watched(self, limit: int) -> None:
+        """The inner loop with breakpoints or a step: both are looked at before every instruction."""
+        watch, stops, first = self.watch, self._breakpoints, True
+        while self.cycles < limit and (first or not self._irq_check):
+            pc = self.pc
+            if pc != self.skip and (pc in stops or watch is not None and watch(pc)):
+                self.skip, self.stopped = pc, True
+                return
+            first = False
+            self._step_raw()
+            if pc == self.skip:
+                self.skip = -1
+
     def run_until(self, target: int) -> int:
-        """Run to machine cycle `target`. Stops earlier only for lockstep; returns the cycle reached."""
+        """Run to machine cycle `target`. Stops earlier only for lockstep and a debugger; returns the cycle reached."""
         sfr = self.sfr
-        while self.cycles < target:
+        self.stopped = False
+        while self.cycles < target and not self.stopped:
             if self.halted or self.in_reset:                # power down: the oscillator stands still
                 self.cycles = self._timer_sync = target
                 break
             self._service_uart()
             if self._irq_check and not self._irq_hold:
                 self._service_interrupts()
-            if self._irq_hold:
+            held, before = self._irq_hold, self.cycles
+            if held:
                 limit = self.cycles + 1
                 self._irq_hold = False
             else:
@@ -956,21 +1054,32 @@ class MCS51Core:
                 self.cycles = max(limit, self.cycles + 1)
                 self._sync_timers()
                 continue
-            ops, rom = self._ops, self.rom
+            context = self.accelerator() if self.watch is None else None
             try:
-                first = True
-                while self.cycles < limit and (first or not self._irq_check):
-                    first = False
-                    pc = self.pc
-                    op = ops[rom[pc]]
-                    self.pc = pc + 1 & 0xFFFF
-                    if op is None:
-                        self.pc = pc
-                        raise MCS51Error(f"reserved MCS-51 opcode 0x{rom[pc]:02X} at 0x{pc:04X}")
-                    self.cycles += op()
+                if context is not None:
+                    self._run_native(context, limit)
+                elif self.watch is not None or self._breakpoints:
+                    self._run_watched(limit)
+                else:
+                    ops, rom = self._ops, self.rom
+                    first = True
+                    while self.cycles < limit and (first or not self._irq_check):
+                        first = False
+                        pc = self.pc
+                        op = ops[rom[pc]]
+                        self.pc = pc + 1 & 0xFFFF
+                        if op is None:
+                            self.pc = pc
+                            raise MCS51Error(f"reserved MCS-51 opcode 0x{rom[pc]:02X} at 0x{pc:04X}")
+                        try:
+                            self.cycles += op()
+                        except _SyncNeeded:
+                            self.pc = pc
+                            raise
             except _SyncNeeded:
-                self.pc = pc
                 break
+            if self.stopped and self.cycles == before:
+                self._irq_hold = held                       # the one instruction before an interrupt is still due
             if self.halted or sfr[SFR_IE - 0x80] & 0xAA > 0x80:
                 self._sync_timers()
         self._service_uart()

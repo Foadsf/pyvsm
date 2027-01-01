@@ -12,6 +12,8 @@ FLASH = {"AT89C2051": 2048, "AT89C4051": 4096}
 
 
 class AT89C2051Core(MCS51Core):
+    xram_there, noted_ports = False, 0b0101          # no MOVX; ports 0 and 2 are noted
+
     def __init__(self, clock_hz: float = 12e6, chip: str = "AT89C2051") -> None:
         self.chip, self.flash_size, self.comparator = chip, FLASH[chip], 0
         super().__init__(clock_hz, 128, False)
