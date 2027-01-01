@@ -1023,6 +1023,11 @@ class Port:
         held, freed = unit.board.held(unit, pin)
         return None if held else max(cycle, math.ceil(unit.cycle_of(freed) - 1e-6)) if freed else cycle
 
+    def shared(self, pin: str) -> bool:
+        """Whether another controller is on the net of this pin."""
+        net = self.unit.board.net_of.get((self.unit.ref, pin))
+        return net is not None and any(unit is not self.unit and not unit.is_device for unit, _, _ in net.pins)
+
     def edge_cycle(self) -> int:
         """The cycle of the change that the nets are handing on."""
         unit = self.unit

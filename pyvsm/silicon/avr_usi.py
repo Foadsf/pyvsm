@@ -142,5 +142,8 @@ def edges(core, base: int, changed: int, value: int) -> None:
         clock, at = core._place[sck]
         if m[clock] >> at & 1:                              # SDA moves while SCL is high: start or stop
             m[sr] |= 0x20 if value >> bit & 1 else 0x80
+            if getattr(core.link, "shared", None) and core.link.shared(core.names[sck]):
+                core.notes["USI I2C"] = ("the I2C units of another built-in controller read the acknowledge without waiting for this "
+                                         "program, so as a target the USI does not answer them")
             core.effects += 1
             core.state[1] = 1

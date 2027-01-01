@@ -161,3 +161,22 @@ def test_an_msp430_controls_an_stm32_target(bus):
         lines = run_until(s, msp, b"done", 0.4, 2e-3).splitlines()
         assert lines[:-1] == (TRANSFERS if bus == "i2c" else expected_spi())
         assert s.cores[msp].messages() == [] and s.cores[stm].messages() == []
+
+
+@live
+def test_an_attiny_with_a_usi_is_the_spi_target():
+    """The I2C transfers, which the controller does first, go to an ATmega328P beside it."""
+    b = Bench()
+    b.supply(3.3)
+    stm = part(b, "STM32F103C8", "controller", "TX")
+    mega = b.part(K.ATMEGA328P, {"VCC": "VCC", "GND": "GND", "PC5": "SCL", "PC4": "SDA"}, chip="ATmega328P",
+                  firmware=str(FIRMWARE / "avr" / "avr_target.hex"), clock_hz="8meg")
+    tiny = b.part(K.ATTINY85, {"VCC": "VCC", "GND": "GND", "PB0": "MOSI", "PB1": "MISO", "PB2": "SCK", "PB3": "CS"}, chip="ATtiny85",
+                  firmware=str(FIRMWARE / "avr" / "tiny_spi.hex"), clock_hz="8meg")
+    b.resistor("SCL", "VCC", "2.2k")
+    b.resistor("SDA", "VCC", "2.2k")
+    with b.session(only_connected=True) as s:
+        lines = run_until(s, stm, b"done", 0.4, 2e-3).splitlines()
+        assert lines[:4] == TRANSFERS
+        assert lines[4:-1] == expected_spi()
+        assert all(s.cores[ref].messages() == [] for ref in (stm, mega, tiny))

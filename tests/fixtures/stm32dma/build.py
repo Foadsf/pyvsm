@@ -17,10 +17,13 @@ for source in sorted(HERE.glob("*.c")):
                         "-Wl,--strip-all", *(["-DF1"] if family == "f1" else []), "-T", LINK, source.name,
                         "-o", f"{source.stem}_{family}.elf"], check=True, cwd=HERE)
 
-for source in sorted((HERE / "avr").glob("*.c")):
-    elf = source.with_suffix(".elf")
-    subprocess.run(["avr-gcc", "-mmcu=atmega328p", "-DF_CPU=8000000UL", "-Os", "-Wall", "-o", elf.name, source.name], check=True, cwd=source.parent)
-    subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", elf.name, source.stem + ".hex"], check=True, cwd=source.parent)
+AVR = [("avr_controller", "avr_controller", "atmega328p", "8000000UL", []), ("avr_target", "avr_target", "atmega328p", "8000000UL", []),
+       ("tiny_target", "tiny_spi", "attiny85", "8000000UL", [])]
+for source, name, mcu, clock, options in AVR:
+    elf = HERE / "avr" / f"{name}.elf"
+    subprocess.run(["avr-gcc", f"-mmcu={mcu}", f"-DF_CPU={clock}", "-Os", "-Wall", *options, "-o", elf.name, f"{source}.c"], check=True,
+                   cwd=elf.parent)
+    subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", elf.name, f"{name}.hex"], check=True, cwd=elf.parent)
     elf.unlink()
 
 import build as example   # noqa: E402  the MSP430 route: clang to LLVM IR, llc to the object (in WSL where clang lacks it)
