@@ -147,6 +147,29 @@ def lcd_thermometer() -> CircuitGraph:
     return s.done("Double-click the DS18B20 or the HC-SR04 while it runs and change the temperature or the distance.")
 
 
+def colour_mixer() -> CircuitGraph:
+    """Rotary encoder, ST7735 colour display and a strip of WS2812B LEDs."""
+    s = _Sheet("5")
+    cpu = s.part(K.ATMEGA328P, (16, 22), firmware=str(_FIRMWARE / "colour_mixer.hex"))
+    s.power(cpu)
+    for pin, name in (("PB0", "RST"), ("PB1", "DC"), ("PB2", "CS"), ("PB3", "MOSI"), ("PB5", "SCK")):
+        s.net(name, cpu[pin], -4)
+    for pin, name in (("PD2", "CLK"), ("PD3", "DT"), ("PD4", "SW"), ("PD6", "LEDS")):
+        s.net(name, cpu[pin], 3)
+    screen = s.part(K.ST7735, (46, 14))
+    s.power(screen)
+    for pin, name in (("CS", "CS"), ("RST", "RST"), ("DC", "DC"), ("SDA", "MOSI"), ("SCK", "SCK")):
+        s.net(name, screen[pin], -3)
+    knob = s.part(K.ROTARY_ENCODER, (46, 34))
+    s.power(knob)
+    for name in ("CLK", "DT", "SW"):
+        s.net(name, knob[name], -3)
+    strip = s.part(K.WS2812, (64, 34), count="16")
+    s.power(strip)
+    s.net("LEDS", strip["DIN"], -3)
+    return s.done("Run, then turn the mouse wheel over the encoder: display and LEDs take the colour. A click on it makes a rainbow.")
+
+
 def tiny85_fade() -> CircuitGraph:
     """ATtiny85: a PWM fades an LED, a potentiometer on the ADC sets the speed."""
     s = _Sheet("5")
@@ -209,9 +232,10 @@ PERIPHERAL_DEMOS = {
     "ATmega328P Weather Station (I2C: BME280, DS3231, OLED)": weather_station,
     "ATmega328P Signal Generator (SPI: MCP3008, AD9833, MAX7219)": signal_generator,
     "ATmega328P LCD Thermometer (HD44780, DS18B20, HC-SR04)": lcd_thermometer,
+    "ATmega328P Colour Mixer (ST7735 TFT, WS2812B, encoder)": colour_mixer,
     "ATtiny85 LED Fade (PWM, ADC)": tiny85_fade,
     "ATmega8 Voltmeter (ADC, USART, PWM)": mega8_voltmeter,
     "ATmega32U4 Fade (Timer3, USART1)": u4_fade,
 }
 
-__all__ = ["PERIPHERAL_DEMOS", "lcd_thermometer", "mega8_voltmeter", "signal_generator", "tiny85_fade", "u4_fade", "weather_station"]
+__all__ = ["PERIPHERAL_DEMOS", "colour_mixer", "lcd_thermometer", "mega8_voltmeter", "signal_generator", "tiny85_fade", "u4_fade", "weather_station"]

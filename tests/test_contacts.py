@@ -6,7 +6,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -199,3 +200,42 @@ def test_control_holds_a_button_until_the_next_click(sheet):
     assert pressed()
     QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, at)
     assert not pressed()
+
+
+def test_encoder_joystick_and_motion_sensor_under_the_mouse(sheet):
+    circuit, scene, view = sheet
+    knob, stick, motion = (circuit.add_component(kind, (16 * k, 0)) for k, kind in enumerate((K.ROTARY_ENCODER, K.JOYSTICK, K.PIR_SENSOR)))
+    scene.set_interactive(True)
+    view.fitInView(scene.itemsBoundingRect(), Qt.KeepAspectRatio)
+    of = lambda ref, *names: [circuit.components[ref].params[name] for name in names]
+    seen = []
+    circuit.add_listener(lambda: seen.append((*of(knob, "pressed"), *of(stick, "x", "y", "pressed"))))
+
+    def wheel(ref, notches):
+        at = view.viewport().mapToGlobal(spot(view, scene._items[ref]))
+        event = QWheelEvent(QPointF(spot(view, scene._items[ref])), QPointF(at), QPoint(), QPoint(0, 120 * notches), Qt.NoButton, Qt.NoModifier,
+                            Qt.NoScrollPhase, False)
+        QApplication.sendEvent(view.viewport(), event)
+    wheel(knob, 1), wheel(knob, 1), wheel(knob, -1), wheel(knob, -1), wheel(knob, -1)
+    assert of(knob, "position") == ["-1"]
+    sensor, scale = circuit.add_component(K.TMP36, (0, 16)), view.transform().m11()
+    wheel(sensor, 1)
+    assert [float(v) for v in of(sensor, "temp_c")] == [30] and view.transform().m11() == scale
+    scene.set_interactive(False)
+    wheel(knob, 1)
+    assert of(knob, "position") == ["-1"] and view.transform().m11() > scale        # while editing the wheel zooms, over a part as well
+    view.fitInView(scene.itemsBoundingRect(), Qt.KeepAspectRatio)
+    scene.set_interactive(True)
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, scene._items[knob]))
+    assert [pressed for pressed, *_ in seen][-2:] == [True, False]
+
+    item = scene._items[stick]
+    QTest.mousePress(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item))
+    QTest.mouseMove(view.viewport(), spot(view, item, 20, -60))
+    assert [int(v) for v in of(stick, "x", "y")] == pytest.approx([50, 100], abs=4)
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item, 20, -60))
+    assert of(stick, "x", "y", "pressed") == ["0", "0", False] and not any(entry[3] for entry in seen)
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item))
+    assert [entry[3] for entry in seen][-2:] == [True, False]
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, scene._items[motion]))
+    assert of(motion, "motion") == [True]

@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from board import Bench, run_until
-from pyvsm.catalog import DS1302, ILI9341, MPU6050, PCD8544, SPIEEPROM, ST7735, TMP102, WS2812
+from pyvsm.catalog import DS1302, ILI9341, MCP23S17, MPU6050, PCD8544, SPIEEPROM, ST7735, TMP102, WS2812
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.model import ComponentKind as K
 
@@ -368,3 +368,21 @@ def test_mpu6050_fifo_order_overflow_and_limits():
     assert len(imu.fifo) == 1024 and imu.regs[0x3A] & 0x10
     imu.i2c_write(bytes((0x72,)))
     assert imu.i2c_read(2) == b"\x04\x00"
+
+
+def test_mcp23s17_counts_its_address_pins_only_with_haen():
+    def transfer(chip, *data):
+        chip.begin()
+        for value in data:
+            chip.byte_in(value)
+        chip.end()
+    chip = MCP23S17(3)
+    transfer(chip, 0x46, 0x00, 0x11)                            # its own address, but HAEN is still off: not meant
+    assert chip.regs[0] == 0xFF
+    transfer(chip, 0x40, 0x00, 0x22)
+    assert chip.regs[0] == 0x22
+    transfer(chip, 0x40, 0x0A, 0x08)
+    transfer(chip, 0x40, 0x00, 0x33)
+    assert chip.regs[0] == 0x22
+    transfer(chip, 0x46, 0x00, 0x44)
+    assert chip.regs[0] == 0x44
