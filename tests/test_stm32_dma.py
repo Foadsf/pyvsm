@@ -8,7 +8,6 @@ import shutil
 import pytest
 
 from board import Bench, run_until
-from pyvsm.live.session import LiveSession
 from pyvsm.model import ComponentKind as K
 
 FIRMWARE = Path(__file__).parent / "fixtures" / "stm32dma"

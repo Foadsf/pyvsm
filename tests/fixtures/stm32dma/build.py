@@ -26,7 +26,7 @@ for source, name, mcu, clock, options in AVR:
     subprocess.run(["avr-objcopy", "-O", "ihex", "-R", ".eeprom", elf.name, f"{name}.hex"], check=True, cwd=elf.parent)
     elf.unlink()
 
-import build as example   # noqa: E402  the MSP430 route: clang to LLVM IR, llc to the object (in WSL where clang lacks it)
+import build as example   # the MSP430 route: clang to LLVM IR, llc to the object (in WSL where clang lacks it)
 
 llc = [shutil.which("llc")] if shutil.which("llc") else ["wsl", "-e", "llc"]
 linker = shutil.which("ld.lld") or str(Path(shutil.which("clang")).resolve().with_name("ld.lld.exe"))

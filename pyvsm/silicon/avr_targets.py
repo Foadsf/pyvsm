@@ -89,8 +89,6 @@ class AvrTargets:
                 self._tw.edge(self, role, level, cycle)
                 if role == "scl" and not level and m[self._twcr] & 0x80 and self._tw.state == "address" and not self._tw.count:
                     self._tw.hold(self, cycle)                      # the program has not answered the last event yet
-        if self._usi and m[self._usi[0]] & 0x38 > 0x08:       # a wire mode, clocked from outside
-            out += [self.names[self._usi[4]], self.names[self._usi[6]]]
         if self._spi_slave:
             level = moved(self._ss)
             if level is not None:
