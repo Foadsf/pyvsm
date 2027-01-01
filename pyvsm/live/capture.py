@@ -97,6 +97,11 @@ def capture_runner(circuit: CircuitGraph):
             return LiveCaptureRunner()
         if part.params.get("core") != "simavr" and not simavr_works():
             return LiveCaptureRunner("simavr is not available")
+    for part in circuit.components.values():
+        if part.kind == K.PIC12F629 and chip_name(part) != "PIC12F629":
+            return LiveCaptureRunner()
+        if part.kind in (K.PIC18F452, K.PIC16F84A) and chip_name(part) != part.kind.value:
+            return LiveCaptureRunner()
     if firmware:
         from ..mcu.circuit_runner import CircuitFirmwareRunner
         return CircuitFirmwareRunner()

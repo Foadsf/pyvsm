@@ -13,10 +13,13 @@ from .cli_transport import run_cli
 from .common import MCUError, CaptureCancelled
 from .circuit_runner import CircuitRunResult
 from .networks import stamp_gpio
+from ..model import chip_name
 
 
 def run_pic12(circuit, comp, source, clock, compiler, ext, duration, step,
               workdir, progress, cancelled):
+    if chip_name(comp) != "PIC12F629":
+        raise MCUError(f"{comp.ref}: batch captures model the PIC12F629 only; use Run for the {chip_name(comp)}")
     if source.suffix.lower() != ".hex":
         raise MCUError("PIC12F629 requires Intel HEX firmware")
     data = source.read_bytes()

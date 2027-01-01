@@ -56,9 +56,6 @@ class LiveError(SimulationError):
 
 def live_support(circuit: CircuitGraph) -> str:
     """Why a circuit cannot run live, or an empty string."""
-    for comp in circuit.for_simulation().components.values():
-        if comp.kind == K.PIC12F629:
-            return f"{comp.ref}: the PIC12F629 backend works in batch captures only"
     return ""
 
 

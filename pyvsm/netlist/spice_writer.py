@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from ..model import (AVR_KINDS, BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
+from ..model import (AVR_KINDS, PIC_KINDS, BUILT_IN_MCUS, DEVICE_KINDS, GATE_KINDS, LOGIC_KINDS, MCU_KINDS, SEGMENTS, CircuitGraph, ComponentKind as K,
                      parse_spice_value)
 from ..model import packages, parameters
 from ..model.part_numbers import parts_of
@@ -549,9 +549,10 @@ class NetlistCompiler:
                     if pin.name not in (supply, ground):    # the 8051 has weak pull-ups except on the comparator inputs
                         weak = kind == K.AT89C2051 and pin.name not in ("RST", "P1_0", "P1_1")
                         lines.append(f"R{ref}_{pin.name} {node(pin.name)} " + (f"{node(supply)} 30k" if weak else f"{node(ground)} 10Meg"))
-            elif kind in AVR_KINDS - {K.ATMEGA328P}:        # after a reset every pin is an input
-                lines.append(f"R{ref}_pwr {node('VCC')} {node('GND')} 500")
-                lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in ("VCC", "GND")]
+            elif kind in (AVR_KINDS | PIC_KINDS) - MCU_KINDS:   # after a reset every pin is an input
+                supply = ("VDD", "VSS") if kind in PIC_KINDS else ("VCC", "GND")
+                lines.append(f"R{ref}_pwr {node(supply[0])} {node(supply[1])} 500")
+                lines += [f"R{ref}_{pin.name} {node(pin.name)} 0 10Meg" for pin in comp.pins if pin.name not in supply]
             elif kind in DEVICE_KINDS:                      # as after power-on; only a live simulation runs the model
                 from ..live.devices import make_device
                 bare = replace(comp, params={**p, "image": ""}) if "image" in p else comp   # the contents do not matter here
