@@ -84,8 +84,8 @@ int main(void) {
 
     /* ST7735: order of the usual start-up; then a picture in two orientations */
     tft = 6;
-    command(0x01); _delay_ms(6);
-    command(0x11); _delay_ms(6);
+    command(0x01); _delay_ms(120);
+    command(0x11); _delay_ms(120);
     command(0x3A); data(0x05);
     orient(0xC0);
     fill(0, 0, 128, 160, 0x0010);

@@ -124,22 +124,27 @@ class TFT(SPIDevice):
     BGR = True                          # the colour order of the glass
     PIXELS = 0x66                       # COLMOD after a reset
     ANSWERS: dict[int, bytes] = {}
-    SETTLE_S = 5e-3                     # no command so soon after a reset or the end of the sleep
+    SETTLE_S = 5e-3                     # no command so soon after the reset line has risen
+    LOAD_S = 5e-3                       # nor after a software reset, or the beginning or end of the sleep
 
     def __init__(self) -> None:
         self.ram = array("H", bytes(2 * self.COLUMNS * self.ROWS))
         self.dc = False
         self.reset()
 
-    def reset(self) -> None:
-        self.asleep, self.on, self.inverted = True, False, False
-        self.madctl, self.pixels = 0, self.PIXELS
+    def reset(self, software: bool = False) -> None:
+        """A software reset keeps the orientation and the colour format; both kinds keep the picture."""
+        self.asleep, self.on, self.inverted, self._slow = True, False, False, False
+        if not software:
+            self.madctl, self.pixels = 0, self.PIXELS
         self.scroll = (0, self.ROWS, 0)                     # fixed lines on top, lines that scroll, first line of these
         self._command, self._arguments = 0, bytearray()
         self._pixel = bytearray()
         self._reply: list[int] = []
-        self.settled, self.early = (self.now or 0.0) + self.SETTLE_S, False
+        self.settled, self.early = (self.now or 0.0) + (self.LOAD_S if software else self.SETTLE_S), 0.0
         self._window_x, self._window_y = (0, self.COLUMNS - 1), (0, self.ROWS - 1)
+        if self.madctl & 0x20:
+            self._window_x, self._window_y = self._window_y, self._window_x
         self.x = self.y = 0
 
     # The bytes ------------------------------------------------------------------
@@ -176,14 +181,15 @@ class TFT(SPIDevice):
 
     def _begin(self, command: int) -> None:
         if self.now is not None and self.now < self.settled - 1e-9:
-            self.early = True
+            self.early = self.LOAD_S if self._slow else self.SETTLE_S
         self._arguments, self._reply = bytearray(), []
         self._command = command
         if command == 0x01:
-            self.reset()
+            self.reset(software=True)
+            self._slow = True
         elif command in (0x10, 0x11):
             self.asleep = command == 0x10
-            self.settled = (self.now or 0.0) + self.SETTLE_S
+            self.settled, self._slow = (self.now or 0.0) + self.LOAD_S, True
         elif command in (0x20, 0x21):
             self.inverted = command == 0x21
         elif command in (0x28, 0x29):
@@ -306,6 +312,7 @@ class ST7735(TFT):
     """Sitronix ST7735R/S on a 128x160 module. `offset` is that of modules whose memory is larger than the glass."""
     COLUMNS, ROWS, GLASS = 128, 160, (128, 160)
     UPSIDE_DOWN, BGR, PIXELS = True, False, 0x06
+    LOAD_S = 0.12
 
     def __init__(self, offset: tuple[int, int] = (0, 0)) -> None:
         self.COLUMNS, self.ROWS = 128 + 2 * offset[0], 160 + 2 * offset[1]

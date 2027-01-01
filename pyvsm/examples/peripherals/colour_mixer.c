@@ -66,7 +66,7 @@ int main(void) {
     spi_begin(0, 1);
     _delay_ms(6);
     PORTB &= ~4;                                            /* the display is alone on the bus */
-    command(0x11); _delay_ms(6);
+    command(0x11); _delay_ms(120);
     command(0x3A); spi(0x05);
     command(0x36); spi(0xC0);
     fill(0, 0, 128, 160, 0);

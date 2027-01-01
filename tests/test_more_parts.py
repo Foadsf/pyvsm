@@ -248,12 +248,23 @@ def test_twelve_bit_pixels_and_early_commands():
     send(tft, 0x01)
     tft.now = 1.004
     send(tft, 0x11)
-    assert tft.early
+    assert tft.early == 0.12
     awake(tft)
     send(tft, 0x36, 0xC0)
     send(tft, 0x3A, 0x03)
     send(tft, 0x2C, 0xF0, 0x0F, 0x0F)                       # F00 and F0F
     assert tft.image()[:6] == bytes((255, 0, 0, 255, 0, 255))
+
+
+def test_a_software_reset_keeps_orientation_and_colour_format():
+    """ST7735R V0.2, 9.15 Reset Table; ILI9341 V1.11, 8.2.7 and 8.2.8."""
+    for model in (ST7735, ILI9341):
+        tft = awake(model())
+        send(tft, 0x36, 0x60), send(tft, 0x3A, 0x55), send(tft, 0x01)
+        assert (tft.madctl, tft.pixels, tft.asleep, tft.on) == (0x60, 0x55, True, False)
+        assert (tft._window_x, tft._window_y) == ((0, tft.ROWS - 1), (0, tft.COLUMNS - 1))
+        tft.reset()
+        assert (tft.madctl, tft.pixels) == (0, tft.PIXELS)
 
 
 def test_offset_modules_have_their_glass_in_the_middle_of_the_memory():

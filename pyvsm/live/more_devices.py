@@ -100,7 +100,8 @@ class SpiDisplayPart(_Picture, SPIPart):
     def input_moved(self, pin, level, time):
         if pin == self.command:
             self.model.dc = level
-        elif pin == self.reset and not level:
+        elif pin == self.reset:
+            self.model.now = time                           # a TFT needs some time after the end of the reset
             self.model.reset()
             self.changed()
 
@@ -191,7 +192,7 @@ class TftPart(SpiDisplayPart):
 
     def display(self):
         if self.model.early:
-            self.notes["early"] = "a command came within 5 ms after a reset or the end of the sleep; a real display may miss it"
+            self.notes["early"] = f"a command came within {1000 * self.model.early:g} ms after a reset, or after sleep began or ended; a real display may miss it"
         return super().display()
 
     def status(self):
