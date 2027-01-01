@@ -54,12 +54,12 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | AT89C51, AT89C52, AT89S51, AT89S52 | built in | complete MCS-51 instruction set, interrupts, timers 0/1, UART. The 52 types also have 256 bytes of RAM and timer 2 (reload, capture, up and down, counter, baud rate; not its clock output). One part has all ports and the reset pin, a smaller AT89C51 symbol has P1.0 to P1.5 and P3. External memory works as data only, without bus signals on P0 and P2. The watchdog, second data pointer and SPI programming of the S types are missing |
 | AT89C2051, AT89C4051 | built in | the same CPU, timers and UART on ports 1 and 3, 2 or 4 KB of program, and the comparator on P1.0 and P1.1 (no pull-ups there) read as P3.6. No external data memory |
 | STM32F407 | built in | complete Cortex-M4F instruction set with floating-point unit and DSP instructions, NVIC, SysTick, GPIO, EXTI, USART1/2, TIM2-5, ADC1, SPI1 and I2C1 as the only controller of a bus. Analog inputs are PA0-7, PB0 and PB1; the symbol does not have PC0-5, channels 10 to 15. No DMA. FPSCR does not report inexact results and underflow, and arithmetic always rounds to nearest |
-| STM32F103C8, CB, RB | built in | Cortex-M3: floating-point and DSP instructions fault. NVIC, SysTick, GPIO on the port pins, AFIO with remapping, EXTI, USART1-3, TIM1-4, ADC1 and ADC2, SPI1/2 and I2C1/2 as the only controller of a bus. See [STM32 port pins](#stm32-port-pins) |
-| STM32F401CC, F401RE, F405RG, F411CE, F411RE | built in | the Cortex-M4F of the STM32F407 with the memories and port pins of each chip; GPIO, EXTI, USART1, 2, 6 (F405 also 3), TIM1-5, ADC1, SPI1 and I2C1. See [STM32 port pins](#stm32-port-pins) |
+| STM32F103C8, CB, RB | built in | Cortex-M3: floating-point and DSP instructions fault. NVIC, SysTick, GPIO on the port pins, AFIO with remapping, EXTI, USART1-3, TIM1-4, ADC1 and ADC2, SPI1/2 and I2C1/2 as controllers and targets, DMA1, CRC, IWDG, WWDG, RTC, backup registers. See [STM32 port pins](#stm32-port-pins) and [STM32 units](#stm32-units) |
+| STM32F401CC, F401RE, F405RG, F411CE, F411RE | built in | the Cortex-M4F of the STM32F407 with the memories and port pins of each chip; GPIO, EXTI, the chip's USARTs, timers, SPI and I2C units (controllers and targets), ADC1, DMA1 and DMA2, DAC (F405), CRC, IWDG, WWDG, RTC. See [STM32 port pins](#stm32-port-pins) and [STM32 units](#stm32-units) |
 | MSP430G2553 | built in | complete instruction set, low-power modes, Timer_A, ADC10, USCI as UART, SPI and I2C controller, watchdog |
 | MSP430G2211, G2231, G2452, G2253, G2353, G2453, G2513 | built in | the same CPU with the memories, pins (14 or 20 pin package), timers, USCI and ADC10 that each chip has; the UART is on P1.1 and P1.2. The USI (G2231, G2452) and the comparator are not simulated |
 | PyBoard | built in | a Python script, called every simulated millisecond |
-| ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as the only controller of a bus. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
+| ATmega48, 88, 168, 328P; 164P, 324P, 644P, 1284P; 640, 1280, 2560 | built in | complete instruction set, all interrupts, timers 0/1/2 with every PWM mode, input capture, ADC, analog comparator, USART, external and pin-change interrupts, EEPROM, watchdog, sleep modes. Reads Intel HEX and ELF. SPI and TWI as controllers and targets. No asynchronous Timer 2, synchronous USART or clock prescaler (CLKPR) |
 | ATmega8, 16, 32 | built in | the classic registers (UBRRH and UCSRC at one address, MCUCR, GICR, TIMSK), timers 0/1/2 as these chips have them (Timer0 of the ATmega8 only counts), ADC, analog comparator, USART, SPI, TWI, EEPROM, watchdog, sleep. Same limits as above |
 | ATmega32U4 | built in | as the large ATmega chips, with timers 0, 1 and 3 and USART1. **No USB**, and no Timer4; a program that uses them gets a message |
 | ATtiny13, 25, 45, 85, 24, 44, 84, 2313, 4313 | built in | the instructions these chips have, their vectors, timers (Timer1 of the ATtiny25/45/85 with PWM, complementary outputs and the PLL clock), ADC, analog comparator, external and pin-change interrupts, EEPROM, watchdog, sleep; USI for SPI and I2C, USART on the ATtiny2313/4313. See [the ATtiny chips and the classic ATmega](#the-attiny-chips-and-the-classic-atmega) |
@@ -99,13 +99,30 @@ The STM32F103 and the F401, F405 and F411 parts have the pins of their packages:
 
 The part parameter *Clock* is the CPU clock that the firmware sets up; if the RCC registers say otherwise (F103: assuming the usual 8 MHz crystal) the part says so. Timer clocks and baud rates follow the APB prescalers, on the STM32F407VG too.
 
-What the firmware uses and the simulation does not have is reported: a unit of the chip that is missing (for example DMA, RTC, watchdogs, CAN, USB, TIM9-11, SPI2 and I2C2 of the F4, or flash programming), a unit the chip does not have, and within the simulated units DMA requests, input capture, slave and encoder modes of the timers, complementary outputs of TIM1, and ADC triggers other than software. Injected ADC channels are not simulated. The peripherals of these chips were written after the reference manuals and were not compared with a real chip or another simulator.
+What the firmware uses and the simulation does not have is reported: a unit of the chip that is missing (for example CAN, USB, SDIO, RNG or flash programming), a unit the chip does not have, and within the simulated units what is listed under [STM32 units](#stm32-units). The peripherals of these chips were written after the reference manuals and were not compared with a real chip. QEMU 10.2 has no model of their DMA, CRC, I2C, DAC or watchdogs, so there was nothing to compare these with either.
 
 Sample: **Samples > STM32F103 Blue Pill (LED, ADC, UART)** blinks the LED on PC13, measures a potentiometer on PA0 and sends the value to a terminal; its source is `pyvsm/examples/source_debug/bluepill.c`.
+
+### STM32 units
+
+These belong to the parts with a chip choice (STM32F103, STM32F4), not to the older *STM32F407VG*, which has no DMA and no target modes.
+
+- DMA: the channels of the F1 and the streams of the F4 with their fixed request maps, circular mode, half, complete and error flags with their interrupts, widths and increments, memory to memory, and the F4 double buffer. Requests come from USART, SPI, I2C, ADC, the timers and the DAC. A transfer takes no time, the F4 FIFO only packs and bursts are ignored. With DMA and nobody asking after each conversion, ADC results reach the memory in groups at most 100 us late. The F401 and F411 use the request map of the F405.
+- ADC: scan, continuous and injected conversions, triggers from timers, analog watchdog, overrun on the F4. No discontinuous or dual mode.
+- Timers: input capture, encoder modes, reset, gated, trigger and external clock slave modes from their own pins, complementary outputs of TIM1 and TIM8. No counting down or centre-aligned counting, dead times, input filters, ETR, connections between timers or DMA bursts.
+- Also: CRC, IWDG and WWDG (they reset the chip), RTC (F1 counter, F4 calendar with alarm A and wake-up), backup registers, DAC on PA4 and PA5 with triggers and DMA, unique ID, flash size and debug ID registers, the idle-line flag of the USARTs.
 
 ### Controllers that talk to each other
 
 Join TX of one controller to RX of another. The receiver reads the simulated voltage of its net at its own baud rate, so a wrong rate, a missing ground or a level that is too low gives wrong characters, as on the bench. Seven to nine data bits and parity work; a wrong parity sets the error flag of the receiver, and frames without a stop bit give a message. This works between all built-in cores, and any other part can send too.
+
+I2C and SPI work between two controllers too, one of them as the target: the I2C1/2/3 and SPI units of the STM32 parts, TWI and SPI of the ATmega chips, USCI of the MSP430G2x3 chips (B0 as I2C or SPI target, A0 as SPI target), and the USI of the ATtiny chips as an SPI target. Wire them pin to pin; I2C needs its pull-ups. A target that holds SCL makes the controller wait. While a controller is a target, the controllers run in turns of 2 us, which costs speed only then.
+
+Tested (`tests/test_stm32_dma.py`): writes, reads after a repeated start, an address nobody has, and clock stretching over I2C, and SPI modes 0 and 3, between STM32F103 and STM32F405 both ways, STM32F103 with ATmega328P and with MSP430G2553 both ways, and an ATtiny85 as SPI target. I2C was run at 100 kHz, and at about 380 kHz from an STM32 to an STM32 or ATmega328P target. SPI was run up to 8 MHz between the STM32s and 4 MHz to an ATmega328P, with pauses between the bytes; real chips allow a target less than that, which the simulation does not check.
+
+- A target sees the edges of a whole byte at once and its program runs up to 2 us behind or ahead of them, so flags are only as exact as that. It has to load its reply before the controller starts the next byte.
+- A USI cannot be the I2C target of the I2C unit of another controller: that unit reads the acknowledge before the program of the ATtiny can drive it. The part says so.
+- Two controllers on one I2C bus as controllers (arbitration between them) is not supported.
 
 ### The samples with firmware
 

@@ -31,7 +31,7 @@
 | MSP430G2553 | USCI_B0 on P1.6, P1.7 | USCI_B0 on P1.5, P1.6, P1.7; USCI_A0 on P1.4, P1.1, P1.2 |
 | AT89C51 | by software | by software |
 
-Every core can also move the bits by software. All cores work as the only controller (master) of a bus: no target modes, no arbitration between several controllers, no DMA. The parts need a built-in core; simavr and gpsim exchange their pins every few milliseconds, too late for an answer, and the window says so.
+Every core can also move the bits by software. A controller can also be the target of another one, see [LIVE_SIMULATION.md](LIVE_SIMULATION.md#controllers-that-talk-to-each-other); there is no arbitration between several controllers of one bus. The STM32F103 and STM32F4 parts move data by DMA as well. The parts need a built-in core; simavr and gpsim exchange their pins every few milliseconds, too late for an answer, and the window says so.
 
 ## How it works
 
