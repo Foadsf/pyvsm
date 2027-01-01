@@ -1,4 +1,4 @@
-"""DMA of the STM32 parts: firmware that moves everything by DMA, and the registers one by one (RM0008, RM0090)."""
+"""DMA of the STM32 parts: firmware that moves everything by DMA, and two controllers on one bus."""
 
 from __future__ import annotations
 
@@ -179,3 +179,39 @@ def test_an_attiny_with_a_usi_is_the_spi_target():
         assert lines[:4] == TRANSFERS
         assert lines[4:-1] == expected_spi()
         assert all(s.cores[ref].messages() == [] for ref in (stm, mega, tiny))
+
+
+@live
+def test_a_target_does_not_spoil_the_pins_of_another_program():
+    """While a controller is a target, all take short turns. A program that drives a pin and reads it back through
+    the circuit still has to see the new level."""
+    b = Bench()
+    b.supply(5)
+    one = b.part(K.ATMEGA328P, {"VCC": "VCC", "GND": "GND", "PB0": "LOOP", "PB1": "LOOP", "PC5": "SCL", "PC4": "SDA"}, chip="ATmega328P",
+                 firmware=str(FIRMWARE / "avr" / "loopback.hex"), clock_hz="8meg")
+    two = b.part(K.ATMEGA328P, {"VCC": "VCC", "GND": "GND", "PC5": "SCL", "PC4": "SDA"}, chip="ATmega328P",
+                 firmware=str(FIRMWARE / "avr" / "avr_target.hex"), clock_hz="8meg")
+    b.resistor("SCL", "VCC", "2.2k")
+    b.resistor("SDA", "VCC", "2.2k")
+    b.resistor("LOOP", "GND", "100k")
+    with b.session(only_connected=True) as s:
+        assert run_until(s, one, b"\n", 0.2, 1e-3).strip() == "bad 0000"
+        assert s._targets() == [two]
+
+
+@live
+@pytest.mark.parametrize("pin", ["PB6", "PA5"])
+def test_a_net_breakpoint_within_a_transfer_changes_nothing(pin):
+    b, one, two = bus_pair("STM32F103C8", "STM32F405RG")
+    with b.session(only_connected=True) as s:
+        assert not s.set_breakpoints([], [(f"{one}.{pin}", "falling", 3.3)])
+        hits = []
+        while len(hits) < 2 and s.time < 0.1:
+            s.advance(1e-3)
+            if s.halt:
+                hits.append(s.time)
+        assert len(hits) == 2
+        s.set_breakpoints([], [])
+        lines = run_until(s, one, b"done", 0.4, 2e-3).splitlines()
+        assert lines[:4] == ["write 1", "read A1 11 22 33 A5", "absent 0", "again 11 22 33"]
+        assert lines[4:-1] == expected_spi()

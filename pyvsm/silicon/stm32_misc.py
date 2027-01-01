@@ -1,6 +1,6 @@
 """Smaller units of the STM32 parts: CRC, the two watchdogs, PWR, backup registers, RTC and DAC.
 
-After RM0008 (F103) and RM0090 (F405); what is not modelled says so.
+After RM0041 (F1) and RM0368 (F4); what is not modelled says so.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ def _decimal(value: int) -> int:
 
 
 class Crc(_Plain):
-    """CRC-32 with polynomial 0x04C11DB7 over whole words, most significant bit first (RM0090 chapter 4)."""
+    """CRC-32 with polynomial 0x04C11DB7 over whole words, most significant bit first (RM0368 chapter 4)."""
     name = "CRC"
 
     def reset(self) -> None:
@@ -94,6 +94,7 @@ class Wwdg(_Plain):
     def reset(self) -> None:
         super().reset()
         self.cr, self.cfr, self.flag, self.sync = 0x7F, 0x7F, 0, 0
+        self.warned = False                 # the counter has reached 0x40 since it was last written
 
     def _step(self) -> int:
         """CPU cycles of one count: PCLK1 / 4096 / 2^WDGTB."""
@@ -106,7 +107,7 @@ class Wwdg(_Plain):
         if not self.cr & 0x80:
             self.end = NEVER
             return
-        target = 0x40 if self.cfr & 0x200 and not self.flag else 0x3F
+        target = 0x3F if self.warned else 0x40                  # the flag goes up with its interrupt off, too
         self.end = self.sync + max(1, (self.cr & 0x7F) - target) * self._step()
         self.core.event_at(self.end)
 
@@ -120,8 +121,8 @@ class Wwdg(_Plain):
             self.end = NEVER
             self.core.watchdog_reset("WWDG", 1 << 30)
             return
-        self.flag = 1
-        self.cr2 = 1
+        self.flag, self.warned = 1, True
+        self.cr2 = self.cfr >> 9 & 1
         self.core._dirty = True
         self._plan()
 
@@ -139,7 +140,7 @@ class Wwdg(_Plain):
         now = self.core.cycles
         if off == 0x00:
             early = self.cr & 0x80 and self._counter(now) > self.cfr & 0x7F
-            self.cr, self.sync = self.cr & 0x80 | value & 0xFF, now
+            self.cr, self.sync, self.warned = self.cr & 0x80 | value & 0xFF, now, value & 0x7F <= 0x40
             if self.cr & 0x80 and (early or not value & 0x40):
                 self.core.watchdog_reset("WWDG", 1 << 30)
                 return
@@ -157,7 +158,8 @@ class Pwr(_Plain):
 
     def reset(self) -> None:
         super().reset()
-        self.regs[0] = 0x4000 if self.core.chip.family == "F4" else 0
+        name = self.core.chip.name                  # the voltage scale: RM0368 for the F401, the F411 is taken to be the same
+        self.regs[0] = 0 if self.core.chip.family != "F4" else 0x4000 if name.startswith("STM32F405") else 0x8000
 
     def read(self, off: int, peek: bool) -> int:
         if off == 0x04:
@@ -209,7 +211,7 @@ class _Clocked(_Plain):
 
 
 class F1Rtc(_Clocked):
-    """A 32-bit counter of seconds, or of whatever the prescaler makes (RM0008 chapter 18)."""
+    """A 32-bit counter of seconds, or of whatever the prescaler makes (after RM0041)."""
     irq = (3, 41)               # RTC, RTCAlarm (EXTI line 17)
 
     def reset(self) -> None:
@@ -306,7 +308,7 @@ class F1Rtc(_Clocked):
 
 
 class F4Rtc(_Clocked):
-    """Calendar, alarm A, wake-up timer and backup registers (RM0090 chapter 26)."""
+    """Calendar, alarm A, wake-up timer and backup registers (after RM0368)."""
     irq = (41, 3)               # Alarm (EXTI line 17), WKUP (EXTI line 22)
 
     def reset(self) -> None:
@@ -484,7 +486,7 @@ class F4Rtc(_Clocked):
 
 
 class Dac(_Plain):
-    """The two 12-bit converters of the F405 on PA4 and PA5 (RM0090 chapter 14)."""
+    """The two 12-bit converters of the F405 on PA4 and PA5 (after the DAC of RM0041)."""
     name = "DAC"
     irq = (54,)
     TRIGGERS = ("TIM6_TRGO", "TIM8_TRGO", "TIM7_TRGO", "TIM5_TRGO", "TIM2_TRGO", "TIM4_TRGO", "EXTI9", "")

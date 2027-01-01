@@ -1,4 +1,4 @@
-"""The timers of the STM32 parts beyond up-counting and PWM (RM0090 chapters 17 to 20, RM0008 chapters 14 and 15).
+"""The timers of the STM32 parts beyond up-counting and PWM (after RM0368 chapters 12 to 14 and RM0041).
 
 Input capture, encoder and external clock modes, the reset, gated and trigger slave modes, the complementary outputs
 of TIM1 and TIM8, and the events that start ADC, DAC and DMA. Not modelled: counting down and centre-aligned
@@ -64,7 +64,7 @@ class ChipTimer(_Timer):
             self._fire("UP", 0)
             # The trigger output: the update event, or a reference that rises here (PWM mode 1)
             master = self.other.get(0x04, 0) >> 4 & 7
-            if self.listened and (master == 2 or master >= 4 and self.mode(master - 4) == 6):
+            if self.listened and (master == 2 or master == 0 and forced or master >= 4 and self.mode(master - 4) == 6):
                 self.core.trigger(f"{self.name}_TRGO")
 
     def mode(self, ch: int) -> int:
@@ -93,7 +93,7 @@ class ChipTimer(_Timer):
         for ch in range(4):
             if seen & 2 << ch and not self.selection(ch):
                 self._fire(f"CC{ch + 1}", ch + 1)
-                if self.listened and master - 4 == ch and self.mode(ch) != 6:
+                if self.listened and (master - 4 == ch and self.mode(ch) != 6 or master == 3 and not ch):
                     self.core.trigger(f"{self.name}_TRGO")
 
     def next_event(self, cycle: int, pwm: bool) -> int:
@@ -111,7 +111,9 @@ class ChipTimer(_Timer):
     def pwm_level(self, ch: int) -> int | None:
         if not self.output_on(ch):
             return None
-        own, negated = (ch - 4, 1) if ch >= 4 else (ch, 0)
+        own = ch - 4 if ch >= 4 else ch
+        inverted = self.ccer >> 4 * own + (3 if ch >= 4 else 1) & 1
+        negated = ch >= 4 and self.ccer >> 4 * own & 1          # alone, CHxN follows the reference (RM0368 12.3.11)
         mode = self.mode(own)
         if mode in (6, 7):
             active = (self.cnt < self._ccr[own]) == (mode == 6)
@@ -119,7 +121,7 @@ class ChipTimer(_Timer):
             active = mode == 5
         else:
             return None
-        return int(active) ^ negated ^ (self.ccer >> 4 * own + (3 if negated else 1) & 1)
+        return int(active) ^ negated ^ inverted
 
     # Inputs --------------------------------------------------------------------------
     def inputs(self) -> set[int]:
@@ -168,6 +170,10 @@ class ChipTimer(_Timer):
         trigger = self.smcr >> 4 & 7
         if not mode or not (ti == 0 and trigger in (4, 5) or ti == 1 and trigger == 6):
             return
+        if mode == 5:                                   # gated: the counter has just started or stopped
+            if self.cr1 & 1:
+                self.sr |= 0x40
+            return
         if trigger != 4 and not self._active(ti, level):
             return
         if mode == 4:                                   # reset
@@ -185,7 +191,7 @@ class ChipTimer(_Timer):
         a, b = self.levels[0] ^ self.ccer >> 1 & 1, self.levels[1] ^ self.ccer >> 5 & 1
         if not self.cr1 & 1:
             return
-        # Up when TI1 leads TI2 (RM0090 table "counting direction versus encoder signals")
+        # Up when TI1 leads TI2 (RM0368 table "counting direction versus encoder signals")
         up = a != b if ti == 0 else a == b
         self._count(1 if up else -1)
 
@@ -212,6 +218,8 @@ class ChipTimer(_Timer):
         self.ccr[ch] = self._ccr[ch] = self.cnt
         self.sr |= 2 << ch
         self._fire(f"CC{ch + 1}", ch + 1)
+        if not ch and self.listened and self.other.get(0x04, 0) >> 4 & 7 == 3:
+            self.core.trigger(f"{self.name}_TRGO")
 
     # Registers -------------------------------------------------------------------------
     def read(self, off: int) -> int:
@@ -239,7 +247,10 @@ class ChipTimer(_Timer):
             if off == 0x0C:
                 # A request that was switched off is forgotten.
                 self.dma &= (val >> 8 & 0x1F)
+            starts = off == 0x00 and val & 1 and not self.cr1 & 1
             super().write(off, val)
+            if starts and self.listened and self.other.get(0x04, 0) >> 4 & 7 == 1:      # the trigger output is CNT_EN
+                self.core.trigger(f"{self.name}_TRGO")
         if off in (0x04, 0x0C, 0x20):
             self.hook()
 

@@ -1,6 +1,7 @@
 """The STM32 chips of `stm32_core.py`: memories, bonded pins, units and where each unit is.
 
-Facts from the data sheets and reference manuals RM0008 (F103), RM0090 (F405), RM0368 (F401) and RM0383 (F411).
+Facts from the data sheets, RM0368 (F401) and RM0041 (F100, for what the F103 shares with it), and for the addresses of
+the F103, F405 and F411 from ST's device headers.
 """
 
 from __future__ import annotations

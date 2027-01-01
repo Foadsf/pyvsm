@@ -225,7 +225,7 @@ class AvrTargets:
         if self._sp.count:
             m[self._spsr] |= 0x40               # write collision: a word is on its way
             return
-        m[self._spdr] = self._spi_shift = value
+        self._spi_shift = value                 # reading still gives the last byte received
         m[self._spsr] &= 0x3F
         self._sp.out = None
         self._sp.refill(self, self.now)

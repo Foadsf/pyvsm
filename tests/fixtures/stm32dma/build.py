@@ -18,7 +18,7 @@ for source in sorted(HERE.glob("*.c")):
                         "-o", f"{source.stem}_{family}.elf"], check=True, cwd=HERE)
 
 AVR = [("avr_controller", "avr_controller", "atmega328p", "8000000UL", []), ("avr_target", "avr_target", "atmega328p", "8000000UL", []),
-       ("tiny_target", "tiny_spi", "attiny85", "8000000UL", [])]
+       ("loopback", "loopback", "atmega328p", "8000000UL", []), ("tiny_target", "tiny_spi", "attiny85", "8000000UL", [])]
 for source, name, mcu, clock, options in AVR:
     elf = HERE / "avr" / f"{name}.elf"
     subprocess.run(["avr-gcc", f"-mmcu={mcu}", f"-DF_CPU={clock}", "-Os", "-Wall", *options, "-o", elf.name, f"{source}.c"], check=True,

@@ -1,7 +1,9 @@
-"""The DMA controllers of the STM32F1 (channels, RM0008 chapter 13) and F4 (streams, RM0090 chapter 10).
+"""The DMA controllers of the STM32F1 (channels) and F4 (streams).
 
 A peripheral asks for a transfer with one of its flags or, for the timers, with an event; the controller moves one
-item at once, which takes no time here. The request maps are the fixed ones of the manuals. The F4 FIFO is not
+item at once, which takes no time here. The request maps are fixed in the chips. Where they come from: F1 from RM0041
+table 54 (the F100, whose DMA1 is the same), F401 from RM0368 tables 28 and 29, F405 from AN4031 tables 1 and 2 (the F427,
+whose units it has in part), and what the F411 has beyond those from stm32-data, which is made from ST's own files. The F4 FIFO is not
 timed: it only packs the items, so memory gets the same bytes as on the chip. Bursts only change the order on the
 bus and are ignored.
 """
@@ -10,12 +12,12 @@ from __future__ import annotations
 
 from .stm32_exti import _Plain
 
-# F1: the requests of each channel of DMA1 (RM0008 table 78)
+# F1: the requests of each channel of DMA1
 F1_REQUESTS = ("ADC1 TIM2_CH3 TIM4_CH1", "SPI1_RX USART3_TX TIM1_CH1 TIM2_UP TIM3_CH3", "SPI1_TX USART3_RX TIM1_CH2 TIM3_CH4 TIM3_UP",
                "SPI2_RX USART1_TX I2C2_TX TIM1_CH4 TIM4_CH2", "SPI2_TX USART1_RX I2C2_RX TIM1_UP TIM2_CH1 TIM4_CH3",
                "USART2_RX I2C1_TX TIM1_CH3 TIM3_CH1", "USART2_TX I2C1_RX TIM2_CH2 TIM2_CH4 TIM4_UP")
 
-# F4: for each channel, "stream:request[,request]" (RM0090 tables 42 and 43)
+# F4: for each channel, "stream:request[,request]"
 _F4_DMA1 = ("0:SPI3_RX 2:SPI3_RX 3:SPI2_RX 4:SPI2_TX 5:SPI3_TX 7:SPI3_TX",
             "0:I2C1_RX 2:TIM7_UP 4:TIM7_UP 5:I2C1_RX 6:I2C1_TX 7:I2C1_TX",
             "0:TIM4_CH1 3:TIM4_CH2 6:TIM4_UP 7:TIM4_CH3",
@@ -40,6 +42,11 @@ def _f4_map(table) -> dict[tuple[int, int], tuple[str, ...]]:
 
 
 F4_REQUESTS = {"DMA1": _f4_map(_F4_DMA1), "DMA2": _f4_map(_F4_DMA2)}
+# What the later chips have in addition: (stream, channel) -> request
+_LATER = {"DMA1": {(1, 1): ("I2C3_RX",), (5, 6): ("I2C3_TX",)}, "DMA2": {}}
+MORE_REQUESTS = {"STM32F401": _LATER,
+                 "STM32F411": {"DMA1": {**_LATER["DMA1"], (1, 0): ("I2C1_TX",), (7, 6): ("USART2_RX",)},
+                               "DMA2": {(2, 2): ("SPI1_TX",), (4, 4): ("SPI4_RX",), (5, 7): ("SPI5_RX",), (6, 7): ("SPI5_TX",)}}}
 
 TE, HT, TC = 1, 2, 4            # the flags of a stream, as kept here
 
@@ -303,7 +310,9 @@ class F4Dma(_Dma):
     FLAG_AT = (0, 6, 16, 22)
 
     def requests(self, index: int, stream: Stream) -> tuple:
-        return F4_REQUESTS[self.name].get((index, stream.cr >> 25 & 7), ())
+        place = index, stream.cr >> 25 & 7
+        more = MORE_REQUESTS.get(self.core.chip.name[:9])
+        return F4_REQUESTS[self.name].get(place) or more and more[self.name].get(place) or ()
 
     def to_memory_only(self, stream: Stream) -> bool:
         return stream.cr >> 6 & 3 == 2
@@ -324,7 +333,7 @@ class F4Dma(_Dma):
         return psize, psize if cr >> 6 & 3 == 0 else msize, pstep, 0, cr >> 6 & 3 == 1
 
     def reaches(self, address: int) -> bool:
-        """DMA1 has no path to the AHB peripherals, such as the GPIO ports (RM0090 2.1)."""
+        """DMA1 has no path to the AHB peripherals, such as the GPIO ports (RM0368 9.3, as in all of the family)."""
         return 0x40000000 <= address < (0x40020000 if self.name == "DMA1" else 0x60000000)
 
     def round_over(self, stream: Stream) -> None:
@@ -372,7 +381,7 @@ class F4Dma(_Dma):
             if old & 1:             # while it runs only EN, the interrupts and, for a double buffer, little else change
                 stream.cr = old & ~0x1F | value & 0x1F
                 if not value & 1:
-                    stream.flags |= TC              # switched off: what was moved is complete (RM0090 10.3.13)
+                    stream.flags |= TC              # switched off: what was moved is complete
                     self.cr2 = 1
                     self.core.dma_changed()
                 return

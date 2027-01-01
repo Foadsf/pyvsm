@@ -1,4 +1,4 @@
-"""ADC1 of the STM32F1 (RM0008 chapter 11) and F4 (RM0090 chapter 13): sequences, injected channels, triggers, DMA.
+"""ADC1 of the STM32F1 (after RM0041 chapter 10) and F4 (after RM0368 chapter 11): sequences, injected channels, triggers, DMA.
 
 Conversions take their sampling and conversion time. The voltages are those of the last look at the circuit.
 With DMA, nobody being asked after every conversion, they are moved in groups at most 100 us apart.
@@ -17,7 +17,7 @@ class Adc(_Plain):
     name = "ADC1"
     # Typical values of the data sheets: temperature sensor at 25 degrees and the reference
     INTERNAL: dict = {}
-    temperature_channel = 16
+    temperature_channels: tuple[int, ...] = (16,)
 
     def reset(self) -> None:
         super().reset()
@@ -64,14 +64,18 @@ class Adc(_Plain):
 
     def volts(self, channel: int) -> float:
         core = self.core
-        if channel >= 16 and channel in (self.temperature_channel, 17):
+        if channel == 18 and self.vbat_on():
+            return core.vref / self.VBAT_DIVIDER
+        if channel == 17 or channel in self.temperature_channels:
             return self.INTERNAL[channel] if self.reference_on() else 0.0
         if channel == 18:
-            return self.vbat_volts()
+            return 0.0
         return core.adc_inputs.get(channel, core.adc_volts)
 
-    def vbat_volts(self) -> float:
-        return 0.0
+    VBAT_DIVIDER = 2
+
+    def vbat_on(self) -> bool:
+        return False
 
     def value(self, channel: int) -> int:
         full = self.full_scale()
@@ -171,6 +175,8 @@ class Adc(_Plain):
             value = self.value(channel)
             self._watch(channel, value, True)
             result = self.align(value - (self.regs.get(0x14 + 4 * i, 0) & 0xFFF))
+            if self.cr2 & 0x800:                # left-aligned, the sign takes the place above the value
+                result >>= 1
             self.injected[i] = result & 0xFFFF
         self.sr |= 4
         self.core._dirty = True
@@ -256,7 +262,7 @@ class F1Adc(Adc):
     """ADC1 or ADC2 of the F103."""
     SAMPLE = (1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5)
     INTERNAL = {16: 1.43, 17: 1.20}
-    # RM0008 table 67; an event of a timer is named as the timer reports it
+    # RM0041 tables 59 and 60; an event of a timer is named as the timer reports it
     REGULAR = ("TIM1_CC1", "TIM1_CC2", "TIM1_CC3", "TIM2_CC2", "TIM3_TRGO", "TIM4_CC4", "EXTI11", "")
     INJECTED = ("TIM1_TRGO", "TIM1_CC4", "TIM2_TRGO", "TIM2_CC1", "TIM3_CC4", "TIM4_TRGO", "EXTI15", "")
 
@@ -336,8 +342,14 @@ class F4Adc(Adc):
         self.transferred = False            # the DMA has finished: with DDS = 0 no more requests
 
     @property
-    def temperature_channel(self) -> int:
-        return 16 if self.core.chip.name.startswith("STM32F40") else 18
+    def temperature_channels(self) -> tuple[int, ...]:
+        """RM0368 names both 16 and 18 for the F401."""
+        return {"STM32F405": (16,), "STM32F401": (16, 18)}.get(self.core.chip.name[:9], (18,))
+
+    @property
+    def VBAT_DIVIDER(self) -> int:
+        """RM0368 11.10 for the F401; the F411 is taken to be the same."""
+        return 2 if self.core.chip.name.startswith("STM32F405") else 4
 
     def clock_divider(self) -> int:
         return 2 * ((self.regs.get(0x304, 0) >> 16 & 3) + 1) * self.core.bus_divider(2)
@@ -351,7 +363,7 @@ class F4Adc(Adc):
     def align(self, value: int) -> int:
         if not self.cr2 & 0x800:
             return value
-        return value << 2 if self.bits() == 6 else value << 16 - self.bits()       # RM0090 13.5
+        return value << 2 if self.bits() == 6 else value << 16 - self.bits()       # RM0368 11.4
 
     def conversion_cycles(self, channel: int) -> int:
         register, shift = (0x10, 3 * channel) if channel < 10 else (0x0C, 3 * (channel - 10))
@@ -360,13 +372,12 @@ class F4Adc(Adc):
     def reference_on(self) -> bool:
         return bool(self.regs.get(0x304, 0) & 1 << 23)
 
-    def vbat_volts(self) -> float:
-        # VBAT through its divider takes the channel of the sensor or channel 18 (RM0090 13.11)
-        return self.core.vref / 2 if self.regs.get(0x304, 0) & 1 << 22 else self.INTERNAL[18] if self.reference_on() else 0.0
+    def vbat_on(self) -> bool:
+        return bool(self.regs.get(0x304, 0) & 1 << 22)
 
     def _converted(self, last: bool, unread: bool) -> None:
         if unread and (self.cr2 & 0x200 or self.cr2 & 0x400) and not self.transferred:
-            self.sr |= 0x20                     # OVR: no more requests until it is cleared (RM0090 13.8)
+            self.sr |= 0x20                     # OVR: no more requests until it is cleared
         if last or self.cr2 & 0x400:
             self.sr |= 2
         if self.cr2 & 0x100 and not self.sr & 0x20 and not self.transferred:

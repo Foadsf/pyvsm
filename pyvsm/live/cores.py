@@ -98,8 +98,12 @@ class LiveCore:
         raise MCUError(f"{self.ref}: firmware file not found: {raw}")
 
     # Interface -----------------------------------------------------------------
+    takes_turns = False     # can go a few microseconds at a time, without a new solution of the circuit
+
     def advance(self, start: float, end: float, volts: dict[str, float], vdd: float):
-        """Run from `start` towards `end`; returns (time reached, [(time, {pin: PinState})])."""
+        """Run from `start` towards `end`; returns (time reached, [(time, {pin: PinState})]).
+
+        One that takes turns has a fifth argument: False if the circuit has not been solved since the last call."""
         raise NotImplementedError
 
     def pins(self) -> dict[str, PinState]:
@@ -178,6 +182,7 @@ class _Recorder(list):
 
 class _CycleCore(LiveCore):
     """A built-in CPU with `cycles`, `run_until`, `lockstep` and an event list."""
+    takes_turns = True
     event_list = "pin_events"
     # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
     constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops", "fp",
@@ -272,11 +277,12 @@ class _CycleCore(LiveCore):
     def set_inputs(self, volts: dict[str, float], vdd: float) -> None:
         raise NotImplementedError
 
-    def advance(self, start, end, volts, vdd):
+    def advance(self, start, end, volts, vdd, solved=True):
         cpu = self.cpu
         if self._origin is None:
             self._origin = start - cpu.cycles / self.cycle_hz
-        getattr(cpu, self.event_list).clear()           # the circuit has caught up
+        if solved:
+            getattr(cpu, self.event_list).clear()       # the circuit has caught up
         self.set_inputs(volts, vdd)
         target = round((end - self._origin) * self.cycle_hz)
         cpu.run_until(target)
@@ -315,6 +321,8 @@ class _CycleCore(LiveCore):
         cpu, sent, self._last, self._origin = state
         for name, value in cpu.items():
             setattr(self.cpu, name, _put_back(getattr(self.cpu, name), value))
+        if "_watchers" in vars(self.cpu):                   # refers to the units that have just been replaced
+            self.cpu._watchers = None
         del self.uart_out[sent:]
         self._changes = []
 
@@ -845,12 +853,13 @@ class AvrLive(_CycleCore):
             cpu.set_input(port, values[base])
         cpu.set_comparator(volts.get(chip.comparator[0], 0.0) > volts.get(chip.comparator[1], 0.0))
 
-    def advance(self, start, end, volts, vdd):
+    def advance(self, start, end, volts, vdd, solved=True):
         cpu, hz = self.cpu, self.cycle_hz
         if self._origin is None:
             self._origin = start - cpu.cycles / hz
         origin = self._origin
-        cpu.synchronised()
+        if solved:
+            cpu.synchronised()
         self.set_inputs(volts, vdd)
         target = round((end - origin) * hz)
         cpu.run_until(target)

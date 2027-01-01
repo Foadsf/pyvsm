@@ -1,4 +1,4 @@
-"""The further units of the STM32 parts, register by register, after RM0008 (F1) and RM0090 (F4).
+"""The further units of the STM32 parts, register by register, after RM0041 (F1) and RM0368 (F4).
 
 There is no independent reference for them here; the expected values follow from the manuals.
 """
@@ -311,3 +311,95 @@ def test_idle_waits_longer_for_frames_of_another_controller():
             assert not core.read32(0x40013800) & 0x10
         core.cycles += 2 * frame
         assert core.read32(0x40013800) & 0x10
+
+
+@pytest.mark.parametrize(("ccer", "high"), [(0x4, 1), (0x5, 0), (0xC, 0), (0xD, 1)])
+def test_a_complementary_output_alone_follows_the_reference(ccer, high):
+    """RM0368 12.3.11: CH1N is complemented only while CH1 is on, too; CC1NP inverts it."""
+    core = stopped("STM32F405RG", 16e6)
+    for offset, value in ((0x2C, 999), (0x34, 500), (0x18, 0x60), (0x44, 0x8000), (0x20, ccer), (0x00, 1)):
+        core.write32(0x40010000 + offset, value)
+    assert core.timers["TIM1"].cnt < 500 and core.timers["TIM1"].pwm_level(4) == high
+
+
+def test_gated_mode_flags_the_start_and_the_stop():
+    core = stopped("STM32F405RG", 16e6)
+    tim3 = 0x40000400
+    for offset, value in ((0x2C, 0xFFFF), (0x18, 1), (0x08, 0x55), (0x00, 1)):          # gated by TI1
+        core.write32(tim3 + offset, value)
+    timer = core.timers["TIM3"]
+    for level in (1, 0):
+        core.write32(tim3 + 0x10, 0)
+        timer.input(0, level, core.cycles)
+        assert core.read32(tim3 + 0x10) & 0x40, level
+    core.write32(tim3, 0)
+    core.write32(tim3 + 0x10, 0)
+    timer.input(0, 1, core.cycles)                  # the counter is off and does not start
+    assert not core.read32(tim3 + 0x10) & 0x40
+
+
+def test_the_early_warning_of_the_window_watchdog_needs_no_interrupt():
+    core = stopped("STM32F405RG", 16e6)
+    core.write32(0x40002C04, 0x7F)
+    core.write32(0x40002C00, 0x80 | 0x42)
+    run(core, cycles=4096)
+    assert core.read32(0x40002C08) == 0
+    run(core, cycles=4200)
+    assert core.read32(0x40002C00) & 0x7F == 0x40 and core.read32(0x40002C08) == 1
+    core.write32(0x40002C08, 0)
+    run(core, cycles=100)
+    assert core.read32(0x40002C08) == 0             # once for each time that the counter comes by
+    core.write32(0x40002C00, 0x80 | 0x42)
+    run(core, cycles=8400)
+    assert core.read32(0x40002C08) == 1
+
+
+@pytest.mark.parametrize(("name", "channels", "divider"), [("STM32F405RG", (16,), 2), ("STM32F401CC", (16, 18), 4), ("STM32F411CE", (18,), 4)])
+def test_temperature_and_battery_channels(name, channels, divider):
+    core = stopped(name, 16e6)
+    adc, common = core.serial["ADC1"], 0x40012304
+    sensor = round(0.76 / core.vref * 4095)
+    core.write32(common, 1 << 23)
+    assert all(abs(adc.value(channel) - sensor) < 2 for channel in channels)
+    for both in (1 << 22, 3 << 22):                 # the battery wins
+        core.write32(common, both)
+        assert adc.value(18) == round(4095 / divider)
+    core.write32(common, 0)
+    assert adc.value(16) == adc.value(18) == 0
+
+
+@pytest.mark.parametrize("name", ["STM32F103C8", "STM32F401CC"])
+def test_left_aligned_injected_results_leave_room_for_the_sign(name):
+    core = stopped(name)
+    adc = core.serial["ADC1"]
+    adc.cr2, core.adc_inputs[0] = 0x801, core.vref
+    adc._finish_injected()
+    assert adc.injected[0] == 0x7FF8
+    core.adc_inputs[0], adc.regs[0x14] = 0.0, 1     # one below zero
+    adc._finish_injected()
+    assert adc.injected[0] == 0xFFF8
+
+
+@pytest.mark.parametrize(("name", "request_of"), [
+    ("STM32F405RG", {}), ("STM32F401CC", {("DMA1", 1, 1): "I2C3_RX", ("DMA1", 5, 6): "I2C3_TX"}),
+    ("STM32F411CE", {("DMA1", 1, 1): "I2C3_RX", ("DMA1", 5, 6): "I2C3_TX", ("DMA2", 2, 2): "SPI1_TX"})])
+def test_requests_that_only_the_later_chips_have(name, request_of):
+    core = stopped(name, 16e6)
+    for unit, stream, channel in (("DMA1", 1, 1), ("DMA1", 5, 6), ("DMA2", 2, 2)):
+        part = type("Stream", (), {"cr": channel << 25})()
+        wanted = request_of.get((unit, stream, channel))
+        assert core.serial[unit].requests(stream, part) == ((wanted,) if wanted else ())
+    assert core.read32(0x40007000) == (0x4000 if name.startswith("STM32F405") else 0x8000)
+
+
+def test_a_compare_pulse_starts_the_converter():
+    """MMS = 011: the trigger output is a pulse whenever CC1IF is set."""
+    core = stopped("STM32F405RG", 16e6)
+    adc, tim3 = core.serial["ADC1"], 0x40000400
+    core.write32(0x40012008, 1 | 1 << 28 | 8 << 24)                         # ADON, rising edge, TIM3_TRGO
+    for offset, value in ((0x04, 3 << 4), (0x2C, 9999), (0x34, 5000), (0x00, 1)):
+        core.write32(tim3 + offset, value)
+    run(core, cycles=4900)
+    assert not adc.sr & 0x10
+    run(core, cycles=300)
+    assert adc.sr & 0x10

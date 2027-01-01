@@ -1,4 +1,4 @@
-"""I2C and SPI units of the STM32F4 and F1, as controllers and targets (masters and slaves), after RM0090 and RM0008.
+"""I2C and SPI units of the STM32F4 and F1, as controllers and targets (masters and slaves), after RM0368 and RM0041.
 
 Not modelled: I2S, CRC, SMBus and 10-bit addresses.
 """

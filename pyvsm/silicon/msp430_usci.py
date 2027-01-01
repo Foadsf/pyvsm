@@ -296,6 +296,8 @@ class UsciB0(UsciSpi):
 
     def i2c_started(self, cycle: int) -> None:
         self.matched = False
+        if self.core.mem[self.STAT] & 0x20:
+            self.later.add(cycle, "start")
 
     def i2c_stopped(self, cycle: int) -> None:
         if self.matched:
@@ -338,7 +340,7 @@ class UsciB0(UsciSpi):
     def _apply(self, what: str, value: int) -> None:
         mem = self.core.mem
         if what == "addr":
-            mem[self.STAT] = mem[self.STAT] & ~4 | 2        # UCSTTIFG
+            mem[self.STAT] = mem[self.STAT] & ~0x24 | 2 | (not value) << 5      # UCSTTIFG, and UCGC for address 0
             if value & 1:
                 mem[self.CTL1] |= self.TR
                 mem[IFG2] |= self.TXIFG                     # SCL stays low until TXBUF is written
@@ -347,11 +349,16 @@ class UsciB0(UsciSpi):
                 mem[IFG2] &= ~self.TXIFG
                 self.target.release(self, self.core.cycles)
         elif what == "byte":
-            if mem[IFG2] & self.RXIFG:
+            if mem[IFG2] & self.RXIFG and mem[self.CTL1] & 8:       # not stalled then: the byte before is lost
+                mem[self.RXBUF] = value
+                self.target.release(self, self.core.cycles)
+            elif mem[IFG2] & self.RXIFG:
                 self.waiting = value
             else:
                 self._received(value)
                 self.target.release(self, self.core.cycles)
+        elif what == "start":
+            mem[self.STAT] &= ~0x20
         elif what == "stop":
             mem[self.STAT] = mem[self.STAT] & ~2 | 4        # UCSTPIFG
             mem[IFG2] &= ~self.TXIFG
@@ -405,6 +412,11 @@ class UsciB0(UsciSpi):
                 mem[IFG2] &= ~self.TXIFG
                 self.holding = value
                 self._feed()
+            elif address == self.CTL1 and value & 8 and self.waiting is not None:
+                # UCTXNACK lets the clock go. The byte that waits has had its acknowledge here, so the next one is refused.
+                mem[self.RXBUF], self.waiting = self.waiting, None
+                mem[IFG2] |= self.RXIFG
+                self.target.release(self, self.core.cycles)
             return True
         if address in (self.CTL0, self.CTL1) and mem[self.CTL1] & 1:
             self.later.queue.clear()

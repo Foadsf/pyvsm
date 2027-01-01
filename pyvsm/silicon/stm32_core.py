@@ -364,9 +364,9 @@ class _ChipCore(CortexMCore):
         old = port.ext_in
         if value == old:
             return
-        super().set_port_input(port_name, value)
-        if self._watchers is None:
+        if self._watchers is None:                          # before the level changes, or this edge goes unheard
             self._watch()
+        super().set_port_input(port_name, value)
         changed = old ^ value
         for bit, unit, role in self._watchers.get(port_name, ()):
             if changed >> bit & 1:

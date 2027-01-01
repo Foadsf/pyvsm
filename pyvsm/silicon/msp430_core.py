@@ -4,7 +4,7 @@ CPU: the complete MSP430 instruction set (27 core instructions, all addressing m
 the cycle counts of the MSP430x2xx family guide, interrupts and the low-power modes.
 Peripherals: ports P1/P2 with interrupts, Timer0_A3 and Timer1_A3 (up, continuous, up/down;
 compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD or as SPI, USCI_B0 as I2C or
-SPI (`msp430_usci.py`; both as controllers only), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
+SPI (`msp430_usci.py`; both also as targets), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
 
 MCLK = SMCLK = `clock_hz`; ACLK is 32768 Hz. The DCO registers do not change the clock.
 
