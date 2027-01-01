@@ -205,7 +205,7 @@ class Adc(_Plain):
                     or self.sr & 0x20 and self.cr1 & 0x4000000)
 
     def steady(self, off: int) -> bool:
-        return off != 0x4C and self.next == NEVER
+        return off != 0x4C                   # a poll of SR has planned the end of the conversion as an event
 
     # Registers -----------------------------------------------------------------------
     def read(self, off: int, peek: bool) -> int:

@@ -61,7 +61,7 @@ class _Dma(_Plain):
 
     def reset(self) -> None:
         super().reset()
-        self.cr2 = 1                        # the interrupts of the streams are looked at in every refresh
+        self.cr2 = 0                        # 1 while a flag is up: then the refresh asks for the interrupts
         self.streams = [Stream() for _ in range(self.count)]
 
     # Registers shared by name -------------------------------------------------
@@ -70,6 +70,9 @@ class _Dma(_Plain):
 
     def request(self) -> tuple:
         te, ht, tc = self.IE
+        if not any([s.flags for s in self.streams]):
+            self.cr2 = 0
+            return ()
         return tuple(bool(s.flags & TE and s.cr & te or s.flags & HT and s.cr & ht or s.flags & TC and s.cr & tc) for s in self.streams)
 
     def _begin(self, stream: Stream) -> None:
@@ -123,6 +126,7 @@ class _Dma(_Plain):
 
     def fail(self, stream: Stream) -> None:
         stream.flags |= TE
+        self.cr2 = 1
         stream.cr &= ~1
         self.core.dma_changed()
 
@@ -132,8 +136,10 @@ class _Dma(_Plain):
         stream.ndtr -= items
         if stream.done >= (stream.total + 1) // 2 > stream.done - items:
             stream.flags |= HT
+            self.cr2 = 1
         if not stream.ndtr:
             stream.flags |= TC
+            self.cr2 = 1
             self.round_over(stream)
 
     def round_over(self, stream: Stream) -> None:
@@ -190,6 +196,7 @@ class _Dma(_Plain):
             skip = (items - stream.total) // stream.total * stream.total
             items -= skip
             stream.flags |= HT | TC
+            self.cr2 = 1
         start = len(values) * times - items
         data = [v & (1 << 8 * size) - 1 for v in values]
         k = 0
@@ -366,6 +373,7 @@ class F4Dma(_Dma):
                 stream.cr = old & ~0x1F | value & 0x1F
                 if not value & 1:
                     stream.flags |= TC              # switched off: what was moved is complete (RM0090 10.3.13)
+                    self.cr2 = 1
                     self.core.dma_changed()
                 return
             stream.cr = value & 0x0FEFFFFF
