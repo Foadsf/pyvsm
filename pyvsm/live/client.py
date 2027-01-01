@@ -45,7 +45,8 @@ class LiveClient:
 
     def __init__(self, circuit, base_dir=".", run: bool = True, speed: float = 1.0,
                  max_step: float | None = None, breakpoints: tuple = ((), ()), source: bool = False,
-                 only_connected: bool = False, gdb: bool = False) -> None:
+                 only_connected: bool = False, gdb: bool = False, contact_s: float = 0.0) -> None:
+        """`contact_s`: shortest simulated time that a button or key stays in a position, for clicks of a hand."""
         self.error: str | None = None
         self.details = ""
         self._extracted = None
@@ -57,7 +58,7 @@ class LiveClient:
         for target in (self._read, self._read_errors):
             threading.Thread(target=target, daemon=True).start()
         self._send("start", circuit.to_dict(), str(base_dir), {
-            "run": run, "speed": speed, "max_step": max_step, "source": source, "only_connected": only_connected, "gdb": gdb,
+            "run": run, "speed": speed, "max_step": max_step, "source": source, "only_connected": only_connected, "gdb": gdb, "contact_s": contact_s,
             "breakpoints": (list(breakpoints[0]), list(breakpoints[1]))})
 
     # ---------------------------------------------------------------- transport

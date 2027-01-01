@@ -23,7 +23,7 @@ from ..model.routing import Obstacles, body
 from .buses import BUS, SHEET, SchematicTools, entry_route
 from .device_symbols import symbol_rect
 from .drawing import DEFAULT_STYLE, DrawingItem, refresh_drawings
-from .graphics_items import (GRID, ComponentItem, JunctionDot, ProbeItem, WireItem,
+from .graphics_items import (GRID, OPERATED, ComponentItem, JunctionDot, ProbeItem, WireItem,
                              led_level_from_current, lit_segments, to_px, voltage_color)
 from .themes import readable, theme_color
 
@@ -968,6 +968,9 @@ class CircuitScene(SchematicTools, QGraphicsScene):
         if isinstance(item, ProbeItem) and self.placing is None and self._wire_start is None:
             self.edit_probe_requested.emit(item.probe_id)
             ev.accept()
+            return
+        if isinstance(item, ComponentItem) and self.interactive and item.comp.kind in OPERATED:
+            super().mouseDoubleClickEvent(ev)       # two quick clicks operate the part twice
             return
         if isinstance(item, ComponentItem) and self.placing is None and self._wire_start is None:
             signal = self.child_requested if item.comp.kind == K.SHEET_SYMBOL else self.edit_properties_requested

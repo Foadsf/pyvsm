@@ -349,7 +349,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                   (ParamSpec("r_coil", "20", "value", "Coil resistance (ohm)"),
                    ParamSpec("l_coil", "5m", "value", "Coil inductance (H)")),
                   category="Electromechanical"),
-    ComponentSpec(K.KEYPAD_4X4, "KP", "4x4 Matrix Keypad (click keys live)",
+    ComponentSpec(K.KEYPAD_4X4, "KP", "4x4 Matrix Keypad (press the keys live)",
                   (Pin("R0", (-6, -3)), Pin("R1", (-6, -1)), Pin("R2", (-6, 1)), Pin("R3", (-6, 3)),
                    Pin("C0", (-3, 6)), Pin("C1", (-1, 6)), Pin("C2", (1, 6)), Pin("C3", (3, 6))),
                   (ParamSpec("pressed_key", "NONE", "choice", "Active key",

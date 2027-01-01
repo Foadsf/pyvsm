@@ -22,6 +22,8 @@ from .sheet_symbol import draw_sheet_symbol, values_text
 from .themes import THEMES, readable, theme_color, tint
 
 GRID = 20
+# Parts that the mouse operates during a run.
+OPERATED = frozenset((K.SWITCH, K.PUSHBUTTON, K.LOGIC_STATE, K.POTENTIOMETER, K.KEYPAD_4X4, K.DIP_SWITCH_4))
 _LABEL_WIDTH = 232          # of the 240 in `ComponentItem._label_area`
 INK, BODY, ACCENT, LABEL, WIRE_IDLE = (QColor(getattr(THEMES["Modern Light"], name))       # see apply_canvas_palette
                                        for name in ("ink", "body", "accent", "label", "wire_idle"))
@@ -273,6 +275,7 @@ class ComponentItem(QGraphicsObject):
             self._rect = drawn_rect(comp)
         self._outline = self._measure()
         self._drag_pot = False
+        self._release = None                # what letting go of the mouse button sets
 
     def adopt(self, comp: ComponentInstance) -> None:
         """Show another state of the same part: moved, or with other values."""
@@ -1529,8 +1532,10 @@ class ComponentItem(QGraphicsObject):
                 sc.circuit.set_param(self.ref, "closed", not self.comp.params["closed"], record=False)
                 ev.accept()
                 return
+            stays = bool(ev.modifiers() & Qt.ControlModifier)       # for two keys at once, or hands that are needed elsewhere
             if self.comp.kind == K.PUSHBUTTON:
-                sc.circuit.set_param(self.ref, "pressed", True, record=False)
+                sc.circuit.set_param(self.ref, "pressed", not self.comp.params["pressed"] if stays else True, record=False)
+                self._release = None if stays else ("pressed", False)
                 ev.accept()
                 return
             if self.comp.kind == K.LOGIC_STATE:
@@ -1548,8 +1553,9 @@ class ComponentItem(QGraphicsObject):
                 row_i = int((ly + 66) // 39)
                 if 0 <= row_i < 4 and 0 <= col_i < 4:
                     k = self._KEYPAD_KEYS[row_i][col_i]
-                    cur = str(self.comp.params.get("pressed_key", "NONE"))
-                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if cur == k else k, record=False)
+                    held = str(self.comp.params.get("pressed_key", "NONE")) == k
+                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if stays and held else k, record=False)
+                    self._release = None if stays else ("pressed_key", "NONE")
                     ev.accept()
                     return
             if self.comp.kind == K.DIP_SWITCH_4:
@@ -1571,8 +1577,9 @@ class ComponentItem(QGraphicsObject):
 
     def mouseReleaseEvent(self, ev):
         self._drag_pot = False
-        if self._scene_ref.interactive and self.comp.kind == K.PUSHBUTTON and self.comp.params.get("pressed"):
-            self._scene_ref.circuit.set_param(self.ref, "pressed", False, record=False)
+        released, self._release = self._release, None
+        if released:                                # also when the run has ended meanwhile
+            self._scene_ref.circuit.set_param(self.ref, *released, record=False)
         super().mouseReleaseEvent(ev)
 
     def wheelEvent(self, ev):
@@ -1627,5 +1634,5 @@ def lit_segments(comp: ComponentInstance, pin_to_node: dict[str, str], volts: di
     return {s: sign * (level(s) - common) > SEGMENT_ON_V for s in SEGMENTS}
 
 
-__all__ = ["GRID", "to_px", "voltage_color", "WireItem", "JunctionDot", "ProbeItem", "ComponentItem",
+__all__ = ["GRID", "OPERATED", "to_px", "voltage_color", "WireItem", "JunctionDot", "ProbeItem", "ComponentItem",
            "led_level_from_current", "lit_segments", "SEGMENT_ON_V", "math"]
