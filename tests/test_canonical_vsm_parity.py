@@ -316,7 +316,7 @@ def test_protocol_decoders_uart_spi_i2c_and_terminal_debugger(qapp, tmp_path):
 
     la = LogicAnalyserDock()
     la.set_capture("LA1", t_i2c, {"D0": scl, "D1": sda})
-    la.protocol_box.setCurrentText("I2C (D0=SCL, D1=SDA)")
+    la.protocol_box.setCurrentText("I2C")
     assert "0x40:W:ACK" in la.readout.text() and "0x5A:ACK" in la.readout.text()
     la.close()
 

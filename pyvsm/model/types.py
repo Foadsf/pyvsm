@@ -38,6 +38,12 @@ class ComponentKind(str, Enum):
     ATMEGA328P = "ATMEGA328P"
     PIC18F452 = "PIC18F452"
     PIC16F84A = "PIC16F84A"
+    PIC16F628A = "PIC16F628A"               # 18 pins with RA0 to RA7; the parameter "chip" says which one, as for the next five
+    PIC16F676 = "PIC16F676"                 # 14 pins
+    PIC16F690 = "PIC16F690"                 # 20 pins
+    PIC16F876A = "PIC16F876A"               # 28 pins
+    PIC16F877A = "PIC16F877A"               # 40 pins
+    PIC18F2550 = "PIC18F2550"               # 28 pins
     OSCILLOSCOPE = "OSCILLOSCOPE"
     LOGIC_ANALYSER = "LOGIC_ANALYSER"
     VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
@@ -138,6 +144,24 @@ class ComponentKind(str, Enum):
     RFID = "RFID"
     DMX512 = "DMX512"
     MCP2515 = "MCP2515"
+    KS0108 = "KS0108"
+    PCD8544 = "PCD8544"
+    ST7735 = "ST7735"
+    ILI9341 = "ILI9341"
+    WS2812 = "WS2812"
+    MCP23S17 = "MCP23S17"
+    MCP23008 = "MCP23008"
+    PCF8575 = "PCF8575"
+    EEPROM_25LC = "EEPROM_25LC"
+    SRAM_23LC1024 = "SRAM_23LC1024"
+    DS1302 = "DS1302"
+    PCF8591 = "PCF8591"
+    TMP102 = "TMP102"
+    BH1750 = "BH1750"
+    MPU6050 = "MPU6050"
+    ROTARY_ENCODER = "ROTARY_ENCODER"
+    PIR_SENSOR = "PIR_SENSOR"
+    JOYSTICK = "JOYSTICK"
     SHEET_SYMBOL = "SHEET_SYMBOL"      # a child sheet (`hierarchy.py`)
     LOGIC_IC = "LOGIC_IC"                   # a 74 or 4000 series package, chosen by the parameter "device"
     # Analog parts chosen by part number (`part_numbers.py`, `netlist/analog_library.py`)
@@ -182,8 +206,15 @@ MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
 BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
                            ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85, ComponentKind.ATTINY84,
                            ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4, ComponentKind.AT89S52,
-                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051))
+                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051,
+                           ComponentKind.PIC16F628A, ComponentKind.PIC16F676, ComponentKind.PIC16F690,
+                           ComponentKind.PIC16F876A, ComponentKind.PIC16F877A, ComponentKind.PIC18F2550))
+# The PIC parts, all on the built-in core (those of PIC16F84A and PIC18F452 can also use gpsim).
+PIC_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.PIC16F84A, ComponentKind.PIC18F452, ComponentKind.PIC16F628A,
+                       ComponentKind.PIC16F676, ComponentKind.PIC16F690, ComponentKind.PIC16F876A, ComponentKind.PIC16F877A,
+                       ComponentKind.PIC18F2550))
 # The AVR parts, all on the built-in core (the ATmega328P part can also use libsimavr).
+MCS51_KINDS = frozenset((ComponentKind.AT89C51, ComponentKind.AT89S52, ComponentKind.AT89C2051))
 AVR_KINDS = frozenset((ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85,
                        ComponentKind.ATTINY84, ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4))
 

@@ -74,9 +74,10 @@ def test_editable_symbols_and_clock_validation(win, kind, count, clock):
     assert component.kind == kind
     assert len(component.pins) == count
     assert len(set(component.world_pins().values())) == count
-    choices = {"core": "built-in", "pwm": "exact", "chip": "ATmega328P"} if kind == K.ATMEGA328P else {}
+    choices = {K.ATMEGA328P: {"core": "built-in", "pwm": "exact", "chip": "ATmega328P"}, K.PIC12F629: {"chip": "PIC12F629"},
+               K.PIC18F452: {"chip": "PIC18F452", "core": "built-in"}}[kind]
     assert component.params == {"firmware": "", "clock_hz": clock, **choices}
-    assert win.act_step.isEnabled() == (kind != K.PIC12F629)
+    assert win.act_step.isEnabled()
     assert not win.act_pause.isEnabled()
     for invalid in ("0", "-1", "nan", "inf"):
         with pytest.raises(ValueError):
@@ -133,7 +134,7 @@ def test_worker_snapshot_and_stop_event(win, app, monkeypatch):
     monkeypatch.setattr(CircuitFirmwareRunner, "run", run)
     win.circuit.add_component(K.PIC12F629, (10, 10))
     before = win.circuit.to_dict()
-    win.act_play.trigger()
+    win.act_capture.trigger()
     assert entered.wait(2)
     assert not win.view.isEnabled() and not win.act_delete.isEnabled()
     assert not win.act_pause.isEnabled() and win.act_stop.isEnabled()
@@ -179,7 +180,7 @@ def test_real_pic12_viewport_run_and_invalid_firmware(win, app, tmp_path):
     firmware = Path("C:/dev/scripts/ngspice_cosim/build/tester.hex")
     assert firmware.is_file(), "installed PIC12 fixture is required"
     build_pic12_by_viewport(win, firmware)
-    win.act_play.trigger()
+    win.act_capture.trigger()            # Run is live on the built-in core; Capture is the gpsim batch
     wait_capture(win, app)
     assert win.last_capture is not None, win.statusBar().currentMessage()
     assert "xspice" in win.last_capture.backend.lower()
@@ -191,11 +192,11 @@ def test_real_pic12_viewport_run_and_invalid_firmware(win, app, tmp_path):
     assert win.scene._results is not None
     assert "MCU transient capture" in win.sim_label.text()
     assert "ROOT SHEET" in win.sheet_header.text()
-    assert not win.act_step.isEnabled()
+    assert win.act_step.isEnabled()
     save_render(win, "schematic_pic12_capture.png")
     win.circuit.set_param("U1", "firmware", str(tmp_path / "missing.hex"))
     assert win.last_capture is None and not win.graph._traces
-    win.act_play.trigger()
+    win.act_capture.trigger()            # Run is live on the built-in core; Capture is the gpsim batch
     wait_capture(win, app)
     assert win.last_capture is None and "FAILED" in win.sim_label.text()
     assert "existing firmware" in win.statusBar().currentMessage().lower()

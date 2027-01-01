@@ -447,3 +447,211 @@ class CAP1188(I2CDevice):
         out = bytes(self.regs[self.ptr + i & 0xFF] for i in range(count))
         self.ptr = self.ptr + count & 0xFF
         return out
+
+
+class TMP102(ReplyDevice):
+    """Texas Instruments TMP102 temperature sensor, 0.0625 C steps, with its alert output. The fault queue is not modelled."""
+
+    DEFAULT_ADDR = 0x48
+
+    def __init__(self, temp_c: float = 25.0) -> None:
+        self.temp_c = temp_c
+        self.ptr, self.config = 0, 0x60A0
+        self.limits = {2: 0x4B00, 3: 0x5000}                # 75 C and 80 C
+        self.alarm = False
+        self.held = self._raw()                             # the last result, which shutdown keeps
+
+    def _raw(self) -> int:
+        """In extended mode 13 bits and a one behind them, otherwise 12 bits up to 127.94 C."""
+        steps = round(max(-55.0, min(150.0, self.temp_c)) / 0.0625)
+        if self.config & 0x10:
+            return steps << 3 & 0xFFF8 | 1
+        return min(steps, 0x7FF) << 4 & 0xFFF0
+
+    def _degrees(self, limit: int) -> float:
+        value = struct.unpack(">h", limit.to_bytes(2, "big"))[0]
+        return (value >> 3 if self.config & 0x10 else value >> 4) * 0.0625
+
+    def compare(self) -> bool:
+        """State of the alert, before its polarity."""
+        if not self.config & 0x100:
+            self.held = self._raw()
+            low, high = self._degrees(self.limits[2]), self._degrees(self.limits[3])
+            if self.temp_c >= high:
+                self.alarm = True
+            elif self.temp_c < low:
+                self.alarm = False
+        return self.alarm
+
+    def i2c_write(self, data: bytes) -> None:
+        if not data:
+            return
+        self.ptr = data[0] & 3
+        if len(data) >= 3:
+            value = data[1] << 8 | data[2]
+            if self.ptr == 1:
+                once = value & 0x8100 == 0x8100             # one conversion while it is shut down
+                self.config = value & 0x1FD0 | 0x6000
+                if once:
+                    self.held = self._raw()
+            elif self.ptr >= 2:
+                self.limits[self.ptr] = value & 0xFFF8
+        self.compare()
+
+    def reply(self) -> bytes:
+        self.compare()
+        if self.ptr == 1:                                   # AL shows the alert as the pin does
+            value = self.config | (self.alarm == bool(self.config & 0x400)) << 5 | (self.config >> 8 & 1) << 15
+        else:
+            value = self.held if self.ptr == 0 else self.limits[self.ptr]
+        return value.to_bytes(2, "big")
+
+
+class BH1750(ReplyDevice):
+    """Rohm BH1750FVI light sensor. A result is there when its measuring time is over."""
+
+    DEFAULT_ADDR = 0x23
+
+    def __init__(self, lux: float = 100.0) -> None:
+        self.lux = lux
+        self.on, self.mode, self.time_reg = False, 0, 69
+        self.data, self.due = 0, None
+
+    def _measure(self) -> None:
+        fine = self.mode & 3
+        seconds = (0.016 if fine == 3 else 0.120) * self.time_reg / 69
+        self.due = (self.now or 0.0) + seconds
+
+    def update(self) -> None:
+        if self.due is None or self.now is not None and self.now < self.due - 1e-9:
+            return
+        fine = self.mode & 3
+        counts = max(0.0, self.lux) * 1.2 * self.time_reg / 69 * (2 if fine == 1 else 1)
+        self.data = int(min(0xFFFF, counts)) & (0xFFFC if fine == 3 else 0xFFFF)
+        if self.mode & 0x20:                                # one measurement, then off
+            self.on, self.due = False, None
+
+    def i2c_write(self, data: bytes) -> None:
+        for code in data:
+            self.update()
+            if code == 0:
+                self.on, self.due = False, None
+            elif code == 1:
+                self.on = True
+            elif code == 7:
+                if self.on:
+                    self.data = 0
+            elif code in (0x10, 0x11, 0x13, 0x20, 0x21, 0x23):
+                self.on, self.mode = True, code
+                self._measure()
+            elif code & 0xF8 == 0x40:
+                self.time_reg = self.time_reg & 0x1F | (code & 7) << 5
+            elif code & 0xE0 == 0x60:
+                self.time_reg = self.time_reg & 0xE0 | code & 0x1F
+
+    def reply(self) -> bytes:
+        self.update()
+        return self.data.to_bytes(2, "big")
+
+
+class MPU6050(I2CDevice):
+    """InvenSense MPU-6050 accelerometer and gyroscope: data registers, ranges, sample rate, FIFO and data-ready interrupt.
+
+    Its motion processor, the auxiliary bus, the self-test and the motion interrupts are not modelled."""
+
+    DEFAULT_ADDR = 0x68
+    FIFO_SIZE = 1024
+    _READ_ONLY = {*range(0x3A, 0x61), 0x72, 0x73, 0x75}
+
+    def __init__(self) -> None:
+        self.accel, self.gyro, self.temp_c = [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 25.0
+        self.reset()
+
+    def reset(self) -> None:
+        self.regs = bytearray(128)
+        self.regs[0x6B], self.regs[0x75] = 0x40, 0x68       # asleep
+        self.ptr, self.fifo = 0, bytearray()
+        self.unmodelled = False
+
+    @property
+    def asleep(self) -> bool:
+        return bool(self.regs[0x6B] & 0x40)
+
+    @property
+    def sample_hz(self) -> float:
+        base = 8000.0 if self.regs[0x1A] & 7 in (0, 7) else 1000.0
+        return base / (1 + self.regs[0x19])
+
+    def _word(self, value: float) -> bytes:
+        return struct.pack(">h", round(max(-32768, min(32767, value))))
+
+    def sample(self) -> None:
+        """Convert once: data registers, FIFO, data-ready flag."""
+        if self.asleep:
+            return
+        r, off = self.regs, self.regs[0x6C]
+        a_scale, g_scale = 16384 >> (r[0x1C] >> 3 & 3), 131.072 / (1 << (r[0x1B] >> 3 & 3))
+        for k in range(3):                                  # PWR_MGMT_2 switches single axes off
+            if not off >> 5 - k & 1:
+                r[0x3B + 2 * k:0x3D + 2 * k] = self._word(self.accel[k] * a_scale)
+            if not off >> 2 - k & 1:
+                r[0x43 + 2 * k:0x45 + 2 * k] = self._word(self.gyro[k] * g_scale)
+        if not r[0x6B] & 8:
+            r[0x41:0x43] = self._word((self.temp_c - 36.53) * 340)
+        r[0x3A] |= 1
+        chosen = r[0x23]
+        if r[0x6A] & 0x40 and chosen & 0xF8:
+            for bit, at, size in ((0x08, 0x3B, 6), (0x80, 0x41, 2), (0x40, 0x43, 2), (0x20, 0x45, 2), (0x10, 0x47, 2)):
+                if chosen & bit:
+                    self.fifo += r[at:at + size]
+            if len(self.fifo) > self.FIFO_SIZE:             # the oldest bytes are lost
+                del self.fifo[:len(self.fifo) - self.FIFO_SIZE]
+                r[0x3A] |= 0x10
+
+    def i2c_write(self, data: bytes) -> None:
+        if not data:
+            return
+        self.ptr = data[0] & 0x7F
+        for value in data[1:]:
+            self._store(self.ptr, value)
+            self._next()
+
+    def _next(self) -> None:
+        if self.ptr != 0x74:                                # the FIFO stays at its register
+            self.ptr = self.ptr + 1 & 0x7F
+
+    def _store(self, at: int, value: int) -> None:
+        if at == 0x6B and value & 0x80:
+            self.reset()
+        elif at == 0x74:
+            self.fifo.append(value)
+        elif at not in self._READ_ONLY:
+            if at == 0x6A:
+                if value & 4:
+                    self.fifo.clear()
+                self.unmodelled |= bool(value & 0xA0)
+                value &= ~0x07
+            elif at in (0x6D, 0x6E, 0x6F, 0x70):
+                self.unmodelled = True
+            self.regs[at] = value
+
+    def i2c_read(self, count: int) -> bytes:
+        out = bytearray()
+        for _ in range(count):
+            at, r = self.ptr, self.regs
+            if at == 0x72:
+                out.append(len(self.fifo) >> 8)
+            elif at == 0x73:
+                out.append(len(self.fifo) & 0xFF)
+            elif at == 0x74:
+                out.append(self.fifo.pop(0) if self.fifo else 0)
+            else:
+                out.append(r[at])
+            if at == 0x3A or r[0x37] & 0x10:                # INT_STATUS is cleared by its reading, or by any
+                r[0x3A] = 0
+            self._next()
+        return bytes(out)
+
+    @property
+    def interrupt(self) -> bool:
+        return bool(self.regs[0x3A] & self.regs[0x38])

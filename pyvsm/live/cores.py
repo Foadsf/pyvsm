@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from ..model import AVR_KINDS, ComponentKind as K, chip_name, parse_spice_value
+from ..model import AVR_KINDS, PIC_KINDS, ComponentKind as K, chip_name, parse_spice_value
 from ..mcu.common import Drive, MCUError
 
 R_DRIVE, R_PULL, R_OFF = 100.0, 20e3, 1e9
@@ -98,8 +98,12 @@ class LiveCore:
         raise MCUError(f"{self.ref}: firmware file not found: {raw}")
 
     # Interface -----------------------------------------------------------------
+    takes_turns = False     # can go a few microseconds at a time, without a new solution of the circuit
+
     def advance(self, start: float, end: float, volts: dict[str, float], vdd: float):
-        """Run from `start` towards `end`; returns (time reached, [(time, {pin: PinState})])."""
+        """Run from `start` towards `end`; returns (time reached, [(time, {pin: PinState})]).
+
+        One that takes turns has a fifth argument: False if the circuit has not been solved since the last call."""
         raise NotImplementedError
 
     def pins(self) -> dict[str, PinState]:
@@ -112,10 +116,19 @@ class LiveCore:
         """The CPU as `CoreDebugger` uses it, where `source_level` is set."""
         return self.cpu
 
+    def load_program(self, path):
+        """The debug information of the firmware, where `source_level` is set."""
+        from ..debug.program import Program
+        return Program(path)
+
     def registers(self) -> dict[str, int]:
         return {}
 
     def memory(self) -> bytes:
+        return b""
+
+    def eeprom(self) -> bytes:
+        """The data EEPROM, where the controller shows it."""
         return b""
 
     def messages(self) -> list[str]:
@@ -169,10 +182,12 @@ class _Recorder(list):
 
 class _CycleCore(LiveCore):
     """A built-in CPU with `cycles`, `run_until`, `lockstep` and an event list."""
+    takes_turns = True
     event_list = "pin_events"
     # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
     constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops", "fp",
-                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints", "_context"}
+                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints", "_context",
+                "_watchers"}
 
     def __init__(self, comp, base_dir: Path, cpu, cycle_hz: float) -> None:
         super().__init__(comp, base_dir)
@@ -262,12 +277,12 @@ class _CycleCore(LiveCore):
     def set_inputs(self, volts: dict[str, float], vdd: float) -> None:
         raise NotImplementedError
 
-    def advance(self, start, end, volts, vdd):
+    def advance(self, start, end, volts, vdd, solved=True):
         cpu = self.cpu
         if self._origin is None:
             self._origin = start - cpu.cycles / self.cycle_hz
-        getattr(cpu, self.event_list).clear()           # the circuit has caught up
-        self._changes.clear()
+        if solved:
+            getattr(cpu, self.event_list).clear()       # the circuit has caught up
         self.set_inputs(volts, vdd)
         target = round((end - self._origin) * self.cycle_hz)
         cpu.run_until(target)
@@ -279,7 +294,17 @@ class _CycleCore(LiveCore):
         when = lambda cycle: max(start, self._origin + cycle / self.cycle_hz if cycle > cpu.cycles else
                                  min(end, self._origin + cycle / self.cycle_hz))
         reached = end if cpu.cycles >= target and not self.stopped else when(cpu.cycles)
-        return reached, [(when(cycle), delta) for cycle, delta in self._changes]
+        changes, self._changes[:] = [(when(cycle), delta) for cycle, delta in self._changes], []
+        return reached, changes
+
+    def drain(self) -> list:
+        """Changes made since the last `advance`, by a target that answered while another controller ran."""
+        changes, self._changes[:] = [(self.time_of(cycle), delta) for cycle, delta in self._changes], []
+        return changes
+
+    def targets(self) -> bool:
+        """Whether a unit is set up as an I2C or SPI target on a net that another part drives."""
+        return False
 
     def send_uart(self, data):
         self.cpu.send_uart(data)
@@ -296,13 +321,25 @@ class _CycleCore(LiveCore):
         cpu, sent, self._last, self._origin = state
         for name, value in cpu.items():
             setattr(self.cpu, name, _put_back(getattr(self.cpu, name), value))
+        if "_watchers" in vars(self.cpu):                   # refers to the units that have just been replaced
+            self.cpu._watchers = None
         del self.uart_out[sent:]
+        self._changes = []
 
 
 class Mcs51Live(_CycleCore):
     label = "built-in MCS-51"
     receivers = ("P3_0",)
     event_list = "port_events"
+    source_level = True
+
+    def debugged(self):
+        from .debugger import Mcs51View
+        return Mcs51View(self.cpu)
+
+    def load_program(self, path):
+        from ..debug.mcs51_program import Mcs51Program
+        return Mcs51Program(path)
 
     def __init__(self, comp, base_dir):
         from ..mcu.mcs51_core import MCS51Core
@@ -432,8 +469,13 @@ class CortexLive(_CycleCore):
 
     def arrived(self, pin, value):
         usart = self.cpu.usarts[self._tx_unit]
+        usart.late = True                       # the frame took its time on the line already: IDLE waits longer
         self.cpu.send_uart([value | usart.parity_error(value) << 9], self._tx_unit)
         usart.rx_due = min(usart.rx_due, self.cpu.cycles)
+
+    def deliver(self, pin, value):
+        self.cpu.usarts[self._tx_unit].late = False
+        super().deliver(pin, value)
 
     def send_uart(self, data):
         self.cpu.send_uart(data, self._tx_unit)
@@ -467,6 +509,24 @@ class Stm32Live(CortexLive):
             self.receivers = tuple(pin for pin in self.io_pins if pin in places)
         self.attach()
 
+    def input_moved(self, pin, volts):
+        self.cpu.edge_cycle = self.port.edge_cycle()
+        try:
+            super().input_moved(pin, volts)
+        finally:
+            self.cpu.edge_cycle = None
+
+    def targets(self):
+        return any(f"P{port[-1]}{bit}" in self.port.linked for port, bit in self.cpu.targets())
+
+    def pin_state(self, pin):
+        analog = self.cpu.analog_drive(f"GPIO{pin[1]}", int(pin[2:]))
+        if analog is None:
+            return super().pin_state(pin)
+        # A divider between the supplies with the output resistance of the DAC: buffered, or about 15 kohm without.
+        fraction, ohms = min(max(analog[0], 1e-4), 1 - 1e-4), 100.0 if analog[1] else 15e3
+        return PinState(high=ohms / fraction, low=ohms / (1 - fraction))
+
     def set_inputs(self, volts, vdd):
         from ..silicon.stm32_chips import ADC_CHANNELS
         cpu = self.cpu
@@ -499,12 +559,14 @@ class Stm32Live(CortexLive):
     def deliver(self, pin, value):
         name = self._usart(pin)
         if name:
+            self.cpu.usarts[name].late = False
             self.cpu.send_uart([value], name)
 
     def arrived(self, pin, value):
         name = self._usart(pin)
         if name:
             usart = self.cpu.usarts[name]
+            usart.late = True                   # as in CortexLive
             self.cpu.send_uart([value | usart.parity_error(value) << 9], name)
             usart.rx_due = min(usart.rx_due, self.cpu.cycles)
 
@@ -551,6 +613,7 @@ class Msp430Live(_CycleCore):
                 if port == 1:
                     self.cpu.adc_inputs[bit] = v
             self.cpu.set_port_input(f"P{port}", value)
+        self._follow(self.cpu.cycles)
 
     def pins(self):
         return {pin: drive_state(self.cpu.txd) if pin == "TXD" else FLOATING if pin == "RXD"
@@ -565,6 +628,15 @@ class Msp430Live(_CycleCore):
             value = old | mask if volts - self.vss > (self.vdd - self.vss) / 2 else old & ~mask
             if value != old:
                 self.cpu.set_port_input(pin[:2], value)
+                self._follow(self.port.edge_cycle())
+
+    def _follow(self, cycle):
+        """Let the units that are a target see the edges."""
+        for unit in self.cpu.usci.values():
+            unit.follow(cycle)
+
+    def targets(self):
+        return any(pin in self.port.linked for unit in self.cpu.usci.values() for pin in unit.target_pins())
 
     def receiver_baud(self, pin):
         mem = self.cpu.mem                                  # UCA0CTL1 (reset), UCA0CTL0 (synchronous)
@@ -617,6 +689,7 @@ class Msp430G2Live(Msp430Live):
                 if port == 1:
                     self.cpu.adc_inputs[bit] = v
             self.cpu.set_port_input(f"P{port}", value)
+        self._follow(self.cpu.cycles)
 
     def pins(self):
         return {pin: self.pin_state(pin) for pin in self.io_pins}
@@ -626,6 +699,7 @@ class Msp430G2Live(Msp430Live):
         value = old | mask if volts - self.vss > (self.vdd - self.vss) / 2 else old & ~mask
         if value != old:
             self.cpu.set_port_input(pin[:2], value)
+            self._follow(self.port.edge_cycle())
 
     def receiver_baud(self, pin):
         mem = self.cpu.mem                          # P1.1 is UCA0RXD with its bits in P1SEL and P1SEL2
@@ -721,7 +795,18 @@ class AvrLive(_CycleCore):
         old = cpu.external[base]
         level = volts - self.vss > (0.4 if old >> bit & 1 else 0.6) * (self.vdd - self.vss)
         if level != old >> bit & 1:
-            cpu.set_input(pin[1], old ^ 1 << bit)
+            cpu.edge_cycle = self.port.edge_cycle()
+            try:
+                cpu.set_input(pin[1], old ^ 1 << bit)
+            finally:
+                cpu.edge_cycle = None
+
+    def targets(self):
+        return any(pin in self.port.linked for pin in self.cpu.target_pins())
+
+    def drain(self):
+        """What the target has answered since the last `advance`, while its controller ran."""
+        return [(self.time_of(cycle), {self.names[pin]: self.state_of(code)}) for cycle, pin, code in self.cpu.take_events()]
 
     def wake(self):
         self.cpu.state[1] = 1
@@ -768,12 +853,13 @@ class AvrLive(_CycleCore):
             cpu.set_input(port, values[base])
         cpu.set_comparator(volts.get(chip.comparator[0], 0.0) > volts.get(chip.comparator[1], 0.0))
 
-    def advance(self, start, end, volts, vdd):
+    def advance(self, start, end, volts, vdd, solved=True):
         cpu, hz = self.cpu, self.cycle_hz
         if self._origin is None:
             self._origin = start - cpu.cycles / hz
         origin = self._origin
-        cpu.synchronised()
+        if solved:
+            cpu.synchronised()
         self.set_inputs(volts, vdd)
         target = round((end - origin) * hz)
         cpu.run_until(target)
@@ -786,7 +872,8 @@ class AvrLive(_CycleCore):
         changes = []
         for cycle, pin, code in cpu.take_events():
             at = origin + cycle / hz
-            changes.append((start if at < start else end if at > end and cycle <= cpu.cycles else at, {names[pin]: states(code)}))
+            if names[pin] in self.digital_pins:
+                changes.append((start if at < start else end if at > end and cycle <= cpu.cycles else at, {names[pin]: states(code)}))
         return (end if cpu.cycles >= target and not self.stopped else max(start, min(end, origin + cpu.cycles / hz))), changes
 
     def snapshot(self):
@@ -813,6 +900,147 @@ class AvrLive(_CycleCore):
         count = self.cpu.watchdog_resets
         notes = [*self.cpu.notes.values(), *([self.baud_note] if self.baud_note else [])]
         return notes + ([f"the watchdog reset the CPU {count} times"] if count else [])
+
+
+class PicLive(AvrLive):
+    """The PIC12, PIC16 and PIC18 parts on the built-in cores (`silicon/pic_core.py`); a cycle is Fosc / 4."""
+    supply = ("VDD", "VSS")
+
+    def __init__(self, comp, base_dir):
+        from ..silicon.pic_core import make_core
+        clock, name = parse_spice_value(comp.params["clock_hz"]), chip_name(comp)
+        _CycleCore.__init__(self, comp, base_dir, make_core(name, clock), clock / 4)
+        cpu, self.clock = self.cpu, clock
+        self.constant = _CycleCore.constant | cpu.CONSTANT
+        self.label = f"built-in {name}"
+        # The 8-pin parts call the bits of port A GP0 to GP5.
+        names = tuple(f"GP{pin[2]}" if f"GP{pin[2]}" in self.io_pins and pin[1] == "A" else pin for pin in cpu.names)
+        cpu.names = self.names = names
+        self.digital_pins = tuple(pin for pin in names if pin in self.io_pins)     # a package may lack pins of the chip
+        reset = cpu.chip.pins.get("MCLR")
+        self.mclr = "MCLR" if "MCLR" in self.io_pins else f"GP{reset[1]}" if reset and f"GP{reset[1]}" in names else \
+            f"R{reset}" if reset and f"R{reset}" in names else None
+        self.dedicated = self.mclr == "MCLR" and not reset or cpu.chip.config in ("f877", "f77", "f452")
+        firmware = self.firmware()
+        if firmware is None:
+            raise MCUError(f"{self.ref}: no firmware file is set (double-click the part to choose one)")
+        cpu.load_file(firmware)
+        rx = cpu.chip.pins.get("RX")
+        self.receivers = (names[cpu._pin("RX")],) if rx and cpu._pin("RX") >= 0 else ()
+        self._places = dict(zip(names, cpu._where))
+        cpu.take_events()
+
+    def debugged(self):
+        from .debugger import PicView
+        return PicView(self.cpu)
+
+    def load_program(self, path):
+        from ..debug.pic_program import PicProgram
+        return PicProgram(path)
+
+    def registers(self):
+        out, cpu = self.cpu.registers(), self.cpu
+        scale = 2 if cpu.chip.family == "pic18" else 1      # return addresses as the listing prints them, newest first
+        out.update({f"STACK{k}": entry * scale for k, entry in enumerate(reversed(cpu.stack))})
+        return out
+
+    def eeprom(self):
+        return bytes(self.cpu.eeprom)
+
+    def link_up(self):
+        cpu, names = self.cpu, self.names
+        cpu.link = self.port if self.port.linked else None
+        cpu.linked, cpu.prompt = (frozenset(names.index(pin) for pin in pins if pin in names)
+                                  for pins in (self.port.linked, self.port.prompt))
+
+    def set_inputs(self, volts, vdd):
+        cpu = self.cpu
+        if vdd > 6:
+            raise MCUError(f"{self.ref}: the supply must be within 1.8..5.5 V, measured {vdd:.3g} V")
+        low = vdd < 1.8                                     # power-on and brown-out reset
+        if low and not cpu.supply_low:
+            cpu.reset("power")
+        cpu.supply_low = low
+        if self.mclr:
+            level = volts.get(self.mclr, vdd)
+            if self.dedicated:
+                cpu.mclr_pin = True
+            cpu.hold_reset(level < 0.2 * vdd)
+        cpu.set_analog([volts.get(pin, 0.0) for pin in self.names], vdd)
+        values = dict(cpu.external)
+        for name, level in volts.items():
+            if name in self._places:
+                letter, bit = self._places[name]
+                values[letter] = values[letter] | 1 << bit if level > 0.6 * vdd else \
+                    values[letter] & ~(1 << bit) if level < 0.4 * vdd else values[letter]
+        for letter, value in values.items():
+            cpu.set_input(letter, value)
+
+    def input_moved(self, pin, volts):
+        if pin not in self._places:
+            return
+        letter, bit = self._places[pin]
+        old = self.cpu.external[letter]
+        level = volts - self.vss > (0.4 if old >> bit & 1 else 0.6) * (self.vdd - self.vss)
+        if level != old >> bit & 1:
+            self.cpu.set_input(letter, old ^ 1 << bit)
+
+    def wake(self):
+        self.cpu.state[0] = 1
+
+    def receiver_baud(self, pin):
+        return self.cpu.uart_baud() if pin in self.receivers else 0.0
+
+    def receiver_bits(self, pin):
+        return 9 if self.cpu._get("RCSTA") & 0x40 else 8
+
+    def deliver(self, pin, value):
+        self.cpu.send_uart([value])
+
+    def arrived(self, pin, value):
+        cpu = self.cpu
+        cpu.send_uart([value])
+        if cpu.uart_baud():                                 # the frame has taken its time already
+            cpu.at(("rx",), cpu.cycles)
+
+    def send_uart(self, data):
+        if "RCSTA" not in self.cpu.R:
+            raise MCUError(f"{self.ref}: the {self.cpu.chip.name} has no UART")
+        self.cpu.send_uart(data)
+
+    def snapshot(self):
+        return _CycleCore.snapshot(self)
+
+    def restore(self, state):
+        _CycleCore.restore(self, state)
+
+    def pins(self):
+        chip = {name: self.state_of(code) for name, code in zip(self.names, self.cpu.pin_codes)}
+        # The part's pins only: a reset input of its own, and pins that this chip of the package does not have.
+        return {pin: chip.get(pin, PULL_UP if pin == "MCLR" else FLOATING) for pin in self.io_pins}
+
+    def memory(self):
+        return bytes(self.cpu.mem[self.cpu.chip.ram[0][0]:self.cpu.size])
+
+    def messages(self):
+        cpu = self.cpu
+        notes = [*cpu.notes.values(), *([self.baud_note] if self.baud_note else [])]
+        if cpu.supply_low:
+            notes.append(f"{self.ref} is held in reset: its supply is below 1.8 V")
+        if cpu.watchdog_resets:
+            notes.append(f"the watchdog reset the CPU {cpu.watchdog_resets} times")
+        clock, wanted = self.clock, 0.0
+        if cpu.cycles > self.cycle_hz / 100:                # the program has set OSCCON by now
+            wanted = cpu.firmware_hz()
+        if wanted and abs(wanted / clock - 1) > 0.01:
+            notes.append(f"the firmware selects the internal oscillator at {wanted / 1e6:g} MHz, the part is set to "
+                         f"{clock / 1e6:g} MHz: delays, timers and baud rates differ by that factor; set Clock of the part")
+        elif cpu.pll and cpu.cpu_divider and abs(96e6 / cpu.cpu_divider / clock - 1) > 0.01:
+            notes.append(f"the configuration runs the CPU from the USB PLL at {96 / cpu.cpu_divider:g} MHz, the part is set to "
+                         f"{clock / 1e6:g} MHz; set Clock of the part")
+        elif cpu.pll and not cpu.cpu_divider and not cpu.internal_osc and clock < 16e6:
+            notes.append("the configuration selects the 4x PLL: Clock of the part must be the frequency after the PLL")
+        return notes
 
 
 class PyBoardLive(LiveCore):
@@ -852,7 +1080,7 @@ class PyBoardLive(LiveCore):
 
 
 class ExternalLive(LiveCore):
-    """ATmega328P through libsimavr (parameter `core` = simavr), PIC18F452 and PIC16F84A through gpsim.
+    """ATmega328P through libsimavr (parameter `core` = simavr), PIC18F452 and PIC16F84A through gpsim (`core` = gpsim).
 
     These simulators report levels at the end of an exchange and the share of time each pad was
     high. A pad that switched within the exchange is replayed as one pulse of that length.
@@ -963,6 +1191,24 @@ class Port:
         """A serial unit changed this output, or will do so at `cycle`."""
         self.unit.emitted(pin, cycle)
 
+    def line_free(self, pin: str, cycle: int) -> int | None:
+        """The cycle from which nobody else holds the line low, `cycle` at the earliest; None while one does."""
+        unit = self.unit
+        if pin not in self.linked:
+            return cycle
+        held, freed = unit.board.held(unit, pin)
+        return None if held else max(cycle, math.ceil(unit.cycle_of(freed) - 1e-6)) if freed else cycle
+
+    def shared(self, pin: str) -> bool:
+        """Whether another controller is on the net of this pin."""
+        net = self.unit.board.net_of.get((self.unit.ref, pin))
+        return net is not None and any(unit is not self.unit and not unit.is_device for unit, _, _ in net.pins)
+
+    def edge_cycle(self) -> int:
+        """The cycle of the change that the nets are handing on."""
+        unit = self.unit
+        return unit.cpu.cycles if unit._origin is None else round(unit.cycle_of(unit.board.now))
+
     def level(self, pin: str) -> bool | None:
         """Level of an input at present; None if the pin is on no net."""
         volts = unit_volts(self.unit, pin)
@@ -1004,6 +1250,22 @@ class Port:
             out &= answer
         return out
 
+    def spi_stream(self, pins: tuple[str, str, str], polarity: int, phase: int):
+        """(what every byte receives, function that takes many bytes and their cycles), or None if a device answers."""
+        from .devices import SPIPart
+        parts = self.unit.board.partners(self.unit, SPIPart, *pins)
+        if parts is None or any(part.always for part in parts):
+            return None
+        listening = [part for part in parts if part.selected and part.powered]
+        if any((part.model.clock_mode == 0) != (polarity == phase) or not part.only_listens() for part in listening):
+            return None
+
+        def deliver(data: bytes, begin) -> None:
+            when = lambda k: self.unit.time_of(begin[k])
+            for part in listening:
+                part.bytes_shifted(data, when)
+        return 0xFF if self.level(pins[2]) else 0, deliver
+
     def poll(self, cycle: int) -> float:
         """Do what devices have planned up to `cycle`; returns the cycle of their next plan."""
         unit = self.unit
@@ -1021,12 +1283,16 @@ def unit_volts(unit, pin: str) -> float | None:
 
 CORES = {K.AT89C51: Mcs51Live, K.AT89S52: Mcs51Live, K.STM32F407: CortexLive, K.MSP430G2553: Msp430Live, K.PYBOARD: PyBoardLive,
          K.STM32F103: Stm32Live, K.STM32F4: Stm32Live, K.MSP430G2: Msp430G2Live, K.AT89C2051: At89C2051Live,
-         **dict.fromkeys(AVR_KINDS, AvrLive), K.PIC18F452: ExternalLive, K.PIC16F84A: ExternalLive}
+         **dict.fromkeys(AVR_KINDS, AvrLive), **dict.fromkeys(PIC_KINDS, PicLive)}
 
 
 def make_core(comp, base_dir: Path) -> LiveCore:
     if comp.kind == K.ATMEGA328P and comp.params.get("core") == "simavr":
         if chip_name(comp) != "ATmega328P":
             raise MCUError(f"{comp.ref}: simavr is used for the ATmega328P only; choose the built-in core for the {chip_name(comp)}")
+        return ExternalLive(comp, base_dir)
+    if comp.kind in (K.PIC18F452, K.PIC16F84A) and comp.params.get("core") == "gpsim":
+        if chip_name(comp) not in ("PIC18F452", "PIC16F84A"):
+            raise MCUError(f"{comp.ref}: gpsim is used for the PIC18F452 and PIC16F84A only; choose the built-in core for the {chip_name(comp)}")
         return ExternalLive(comp, base_dir)
     return CORES[comp.kind](comp, base_dir)

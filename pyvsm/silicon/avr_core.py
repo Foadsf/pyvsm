@@ -3,7 +3,7 @@
 CPU: every instruction, interrupts, sleep modes, self-programming.
 Peripherals: ports with external and pin-change interrupts, all timers with all
 waveform modes, input capture, USARTs with real bit timing on TXD, ADC with auto trigger, analog
-comparator, EEPROM, watchdog, reset pin, SPI and TWI as controllers (not as targets), and the USI of the tiny
+comparator, EEPROM, watchdog, reset pin, SPI and TWI as controllers and targets (`avr_targets.py`), and the USI of the tiny
 chips. Not modelled: asynchronous Timer2, synchronous USART modes, the clock prescaler CLKPR, differential ADC
 channels, the interface for external memory, JTAG, USB and Timer4 of the ATmega32U4, dead time of the ATtiny85.
 What a program uses of these is reported in `notes`.
@@ -26,6 +26,7 @@ import struct
 
 from .avr_chips import ATMEGA328P, CHIPS, Chip
 from . import avr_usi
+from .avr_targets import AvrTargets
 from .avr_decode import ILLEGAL, decode, is_two_words
 from .avr_timer import NEVER, Timer, Timer1x5
 from .native import avr as accelerated
@@ -116,7 +117,7 @@ def load_image(path: str | Path, chip: Chip = ATMEGA328P) -> tuple[bytearray, di
     return flash, eeprom
 
 
-class AvrCore:
+class AvrCore(AvrTargets):
     translate = True        # False: interpreter only
     hot = 30                # visits of a jump target before it is translated
     native = True           # use the compiled library where there is one
@@ -326,9 +327,11 @@ class AvrCore:
         self._capture_temp = 0
         self._spi_out = {}
         self._spi_in = 0xFF
+        self._streaming, self._deliver = False, None
         self._twi_state, self._twi_free = 0xF8, 0              # status after the action; end of a stop condition
         self._twi_out: dict[int, int] = {}
         self._twi = I2CController(self._emit_twi, self._sample, *self.chip.twi, self._bus) if self.chip.twi else None
+        self.reset_targets()
         self._spm_buffer = bytearray(b"\xFF" * self.chip.page)
         self.wdt_from = self.now
         if cause == 8 and not self.chip.wdt_classic:
@@ -378,6 +381,8 @@ class AvrCore:
         mask = 1 << bit
         if pin in self._twi_out and not self._twi_out[pin]:
             return DRIVE_LOW
+        if self._spi_slave and pin in self._spi_pins:
+            return self._drive_target(pin, base, mask)
         if pin in self._twi_out or pin == self._miso and m[self._spcr] & 0x50 == 0x50:      # released, or an input
             return PULL_UP if m[base + 2] & mask and not m[self._pud] & self._pud_bit else FLOATING
         if pin in self._usi_pins:
@@ -517,7 +522,8 @@ class AvrCore:
                 if pin in self.averaged:
                     timer, channel = self._timer_of_pin[pin][0]
                     value |= timer.level[channel] << bit
-                elif pin is not None and pin in self._usi_open and self.pin_codes[pin] == FLOATING:
+                elif pin is not None and (pin in self._usi_open and self.pin_codes[pin] == FLOATING
+                                          or pin in self._twi_out and self.pin_codes[pin] != DRIVE_LOW):
                     value |= self.external[base] & 1 << bit             # released: the net decides
                 else:
                     value |= (pin is not None and self.pin_codes[pin] > 0) << bit
@@ -552,6 +558,8 @@ class AvrCore:
                 self._capture(timer, bool(value >> bit & 1))
         if self._usi:
             avr_usi.edges(self, base, changed, value)
+        if self._target_on:
+            self.target_edges(base, changed, value)
 
     def _capture(self, timer: Timer, rising: bool) -> None:
         m, icr = self.mem, timer.icr
@@ -1101,6 +1109,9 @@ class AvrCore:
             value = m[status] & 0xC0 | value & 1
         if address == self._spdr:
             self._changed()
+            if self._spi_slave:
+                self.spi_target_write(value)
+                return
             if m[control] & 0x50 != 0x50:
                 m[address] = value
                 return
@@ -1113,6 +1124,7 @@ class AvrCore:
                                         direct=self._spi_direct)
             m[status] &= 0x3F
             self._spi_done = self.now + 16 * half
+            self._streaming = True                          # worth asking whether the next ones can go together
             return
         if m[address] != value:
             m[address] = value
@@ -1121,6 +1133,7 @@ class AvrCore:
                 self._spi_out = {self._sck: value >> 3 & 1, self._mosi: 1} if value & 0x50 == 0x50 else {}
                 for pin in (self._sck, self._mosi, self._miso):
                     self.drive_changed(pin, self.now)
+                self.setup_targets()
 
     def _emit_spi(self, name: str, level: int, cycle: int) -> None:
         pin = self._sck if name == self.chip.spi[0] else self._mosi
@@ -1160,12 +1173,15 @@ class AvrCore:
         self.effects += 1
 
     def _write_twi(self, address: int, value: int) -> None:
-        """The two-wire interface as a controller. As a target it does not answer."""
+        """The two-wire interface: the controller here, the target in `avr_targets.py`."""
         m, twi, control, status = self.mem, self._twi, self._twcr, self._twsr
         self._changed()
         old, m[control] = m[control], value & 0x75 | m[control] & 0x80 & ~value
         if not value & 4:                                   # TWEN off: the pins belong to the port again
             twi.active, self._twi_done, m[status] = False, NEVER, m[status] & 3 | 0xF8
+            self._tw.reset()
+            self._tw_role = self._twi_retry = None
+            self.setup_targets()
             if self._twi_out:
                 self._twi_out = {}
                 for pin in (self._scl, self._sda):
@@ -1175,6 +1191,9 @@ class AvrCore:
             self._twi_out = {self._scl: 1, self._sda: 1}
             for pin in (self._scl, self._sda):
                 self.drive_changed(pin, self.now)
+        self.setup_targets()
+        if self.twi_target_write(value):
+            return
         if not value & 0x80 or self._twi_done != NEVER:
             return
         half = max(1, (16 + 2 * m[self._twbr] * 4 ** (m[status] & 3)) // 2)
@@ -1185,6 +1204,10 @@ class AvrCore:
             if twi.active:
                 at = self._twi_free = twi.stop(at, half)
             if not value & 0x20:
+                return
+        if value & 0x20 or state in (0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x40, 0x50):
+            at = self.twi_wait(value, at, half)             # a target may stretch the clock
+            if at is None:
                 return
         if value & 0x20:
             again = twi.active
@@ -1225,6 +1248,11 @@ class AvrCore:
             self.cycles += self.stall
             self.stall = 0
         now = self.now = self.cycles
+        if self._later.queue:
+            self.target_events(now)
+        if self._twi_retry is not None and self._twi_retry[0] <= now:
+            value, self._twi_retry = self._twi_retry[1], None
+            self._write_twi(self._twcr, value)
         for timer in self.timers:
             if timer.due <= now:
                 timer.run(now)
@@ -1274,6 +1302,8 @@ class AvrCore:
             self.effects += 1
         due = min(self._adc_done, self._ee_done, self._spi_done, self._twi_done, self._spm_done, *self._tx_done, *self._rx_at,
                   *[timer.due for timer in self.timers])
+        if self._later.queue or self._twi_retry is not None:
+            due = min(due, self._later.end, self._twi_retry[0] if self._twi_retry else NEVER)
         control = m[self._wdtcsr]
         if control & 0x48:
             end = self.wdt_from + self._wdt_period()
@@ -1522,6 +1552,8 @@ class AvrCore:
                 writers[a], masks[a] = accelerated.SAME, chip.extra.get(a, 0xFF)
         for a, kind in ((SPL, accelerated.STACK_LOW), (SPH, accelerated.STACK_HIGH), (SREG, accelerated.STATUS)):
             readers[a] = writers[a] = kind
+        if self._spdr >= 0:
+            readers[self._spdr] = writers[self._spdr] = accelerated.SPI_DATA
         return readers, writers, masks
 
     def run_native(self, context, limit: int, first: bool) -> None:
@@ -1533,8 +1565,13 @@ class AvrCore:
         if state[DIRTY]:                                    # events are waiting: one instruction, as the interpreter does
             limit = min(limit, self.cycles + 1)
         context.store(self, limit, first)
+        self._stream(context)
         while True:
             why = go()
+            if self._deliver is not None and why != accelerated.DECODE:
+                limit = self._streamed(context, limit, why)
+                if why == accelerated.QUEUE and not state[DIRTY]:
+                    continue
             if why == accelerated.STORE or why == accelerated.LOAD:
                 effects, value = self.effects, 0
                 self.cycles = context.cycles()
@@ -1556,7 +1593,7 @@ class AvrCore:
                 context.decode(self)
             else:
                 context.load(self)
-                if why == accelerated.LIMIT:
+                if why == accelerated.LIMIT or why == accelerated.QUEUE:
                     return
                 if why == accelerated.BREAK:
                     self.stopped_at = self.pc * 2
@@ -1565,6 +1602,31 @@ class AvrCore:
                 if state[DIRTY] or self.sleeping or self.cycles >= limit:
                     return
                 context.store(self, limit, False)
+
+    def _stream(self, context) -> None:
+        """Let the library queue the bytes of the SPI, if the devices that get them only listen."""
+        if not self._streaming or self._spi_done != NEVER:
+            return
+        m, offer = self.mem, getattr(self.link, "spi_stream", None)
+        control = m[self._spcr]
+        found = offer and control & 0xF0 == 0x50 and offer(self.chip.spi, control >> 3 & 1, control >> 2 & 1)
+        self._streaming = bool(found)
+        if found:
+            self._spi_in, self._deliver = found
+            context.stream(self, 16 * ((2, 8, 32, 64)[control & 3] // (2 if m[self._spsr] & 1 else 1)), self._spi_in)
+
+    def _streamed(self, context, limit: int, why: int) -> int:
+        """Hand over what was queued, before anything else happens. Returns the limit of the run."""
+        data, begin = context.queued()
+        if data:
+            self.cycles = self.now = context.cycles()
+            self._deliver(data, begin)
+        if why != accelerated.QUEUE or self.state[DIRTY]:
+            self._deliver = None
+            self._spi_done = context.end_stream(limit)
+            self.due = min(self.due, self._spi_done)
+            limit = min(limit, self._spi_done)
+        return limit
 
     def step(self) -> int:
         """Execute one instruction or enter one interrupt; returns the cycles it took."""

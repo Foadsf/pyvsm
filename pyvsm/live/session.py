@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from ..debug import DwarfError, Program
+from ..debug import DwarfError
 from ..debug.dwarf import DAMAGED
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
@@ -56,9 +56,6 @@ class LiveError(SimulationError):
 
 def live_support(circuit: CircuitGraph) -> str:
     """Why a circuit cannot run live, or an empty string."""
-    for comp in circuit.for_simulation().components.values():
-        if comp.kind == K.PIC12F629:
-            return f"{comp.ref}: the PIC12F629 backend works in batch captures only"
     return ""
 
 
@@ -126,6 +123,7 @@ _Synchronise = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ct
                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
 _TIME_EPS = 1e-11       # two moments that are the same
 _EDGE = 1e-8            # an edge is recorded as two samples this far apart
+TURN = 2e-6             # controllers that share a bus with a target run in turns this long
 
 
 class LiveSession:
@@ -464,13 +462,13 @@ class LiveSession:
         if ref not in self._debuggers:
             core = self.cores.get(ref)
             if core is None or not core.source_level:
-                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4, AVR and MSP430 cores"
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M, AVR, MSP430, MCS-51 and PIC cores"
             else:
                 try:
                     path = core.firmware()
                     if path is None:
                         raise DwarfError("no firmware file is set")
-                    self._debuggers[ref] = CoreDebugger(core.debugged(), Program(path))
+                    self._debuggers[ref] = CoreDebugger(core.debugged(), core.load_program(path))
                 except (DwarfError, OSError) as exc:
                     self._debuggers[ref] = f"{ref}: {exc}"
         found = self._debuggers[ref]
@@ -906,11 +904,11 @@ class LiveSession:
         while end - self.time > 1e-12 and not self.halt:
             start = self.time
             horizon = min(end, start + self.interval)
-            changes, reached, stopped, given = self._late, horizon, "", {}
+            changes, given = self._late, {}
             before = self._save_devices() if self._conditions else None
             self._late = []
             volts = self._start_volts = {**self._volts, **self._hidden_volts()}
-            if self.devices:
+            if self.board.nets:
                 self.board.observe(volts, self._currents, start)
             for ref, core in self.cores.items():
                 vdd_node, vss_node = (self.ext.pin_to_node[f"{ref}.{n}"] for n in core.supply)
@@ -919,14 +917,8 @@ class LiveSession:
                 inputs = {pin: volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
                 inputs.update({pin: unit_volts(core, pin) for pin in core.port.linked})
                 given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
-                stop, events = core.advance(start, reached, inputs, vdd)
-                if core.stopped:                        # earlier than the one before: controllers never pass `reached`
-                    if stopped:
-                        self._debuggers[stopped].postpone()
-                    stopped = ref
-                reached = min(reached, stop)
-                changes = changes + [(at, ref, delta) for at, delta in events]
-            changes = changes + self._run_devices(reached)
+            reached, stopped, made = self._run_cores(start, horizon, given)
+            changes = changes + made + self._run_devices(reached)
             changes.sort(key=lambda item: item[0])
             # A controller may be ahead of the one that stopped, and the edges of a serial byte are planned ahead.
             self._late = [item for item in changes if item[0] > reached + 1e-10]
@@ -942,6 +934,58 @@ class LiveSession:
             if any(device.rewire for device in self.devices.values()):
                 self._rewire()
         return self.time
+
+    def _run_cores(self, start: float, end: float, given: dict, least: dict[str, float] | None = None) -> tuple[float, str, list]:
+        """Run the controllers from `start` towards `end`: (time reached, the one at a breakpoint, pin changes).
+
+        While one of them is a target, they take short turns, targets first: their program then is at least as far as
+        the edges that they hear. The circuit is not solved between turns, so a program that reads an input after it
+        has changed an output ends the run here as it does without turns. `least` repeats an earlier run, in which
+        nobody stops before `end`, and each controller goes on up to its own time."""
+        targets = self._targets() if len(self.cores) > 1 else []
+        order, changes, stopped, until = [ref for ref in self.cores if ref in given], [], "", end
+
+        def run(ref: str, begin: float, to: float, first: bool) -> float:
+            nonlocal stopped, changes
+            core, (_, inputs, vdd) = self.cores[ref], given[ref]
+            if first:
+                stop, events = core.advance(begin, to, inputs, vdd)
+            else:
+                stop, events = core.advance(begin, to, {**inputs, **{pin: unit_volts(core, pin) for pin in core.port.linked}}, vdd, False)
+            if core.stopped:                            # earlier than the one before: controllers never pass `reached`
+                if stopped or least is not None:
+                    self._debuggers[ref if least is not None else stopped].postpone()
+                stopped = ref
+            changes += [(at, ref, delta) for at, delta in events]
+            return min(to, stop) if least is None else to
+
+        if targets:
+            for ref in order:
+                if not self.cores[ref].takes_turns:
+                    until = run(ref, start, until, True)
+            order = [ref for ref in (*targets, *(ref for ref in order if ref not in targets)) if ref in given and self.cores[ref].takes_turns]
+        reached = until
+        turns = max(1, math.ceil((reached - start) / TURN)) if targets else 1
+        span = (reached - start) / turns
+        for turn in range(turns):
+            begin, goal = start + turn * span, reached if turn == turns - 1 else start + (turn + 1) * span
+            until = goal
+            for ref in order:
+                until = run(ref, begin, until, not turn)
+            if stopped and least is None or until < goal - 1e-12:
+                break
+            until = goal
+        for ref, to in (least or {}).items():           # the circuit has pin changes of these up to a later time
+            if to > until and ref in given:
+                run(ref, until, to, False)
+        for ref in targets:
+            if ref in given:
+                changes += [(at, ref, delta) for at, delta in self.cores[ref].drain()]
+        return until, stopped, changes
+
+    def _targets(self) -> list[str]:
+        """Controllers that are an I2C or SPI target at present."""
+        return [ref for ref, core in self.cores.items() if getattr(core, "targets", None) and core.targets()]
 
     def _listen(self) -> None:
         """Hardware receivers get the bytes that the waveform of their line carries: from another controller, through
@@ -1031,20 +1075,14 @@ class LiveSession:
         self.board.restore(board)
         for ref, state in devices.items():
             self.devices[ref].restore(state)
-        if self.devices:
+        if self.board.nets:
             self.board.observe({**self._start_volts}, self._currents, start)
-        again = []
-        for ref, (state, inputs, vdd) in given.items():
-            core = self.cores[ref]
-            if state is None:
-                continue
-            core.restore(state)
-            # The circuit already has the pin changes up to `done`: the instruction that made the last one is over.
-            _, events = core.advance(start, max(self.time, done.get(ref, start) + 1 / core.cycle_hz), inputs, vdd)
-            again += [(at, ref, delta) for at, delta in events]
-            if core.stopped:
-                self._debuggers[ref].postpone()
-        again += self._run_devices(self.time)
+        given = {ref: item for ref, item in given.items() if item[0] is not None}
+        for ref, (state, _, _) in given.items():
+            self.cores[ref].restore(state)
+        # The circuit already has the pin changes up to `done`: the instruction that made the last one is over.
+        least = {ref: done.get(ref, start) + 1 / self.cores[ref].cycle_hz for ref in given}
+        again = self._run_cores(start, self.time, given, least)[2] + self._run_devices(self.time)
         for at, ref, delta in sorted(again, key=lambda item: item[0]):
             if at > self.time + 1e-10 and at > done.get(ref, start):
                 self._late.append((at, ref, delta))

@@ -9,7 +9,7 @@ skipped silently.
 Peripherals: RCC with clock gating and the APB prescalers, GPIOA-E, EXTI with SYSCFG
 (`stm32_exti.py`), USART1/2 with real bit timing on TX, TIM2-TIM5 with update/compare interrupts
 and PWM outputs, ADC1 with channel selection, I2C1 and SPI1 as controllers (`stm32_serial.py`),
-SysTick, NVIC. DMA is not modelled.
+SysTick, NVIC. DMA and the further units of the STM32 parts are in `stm32_core.py`.
 
 Code that runs often becomes Python functions (`thumb_translate.py`) with the same results. With the compiled
 library of `native/` most instructions run in C instead, again with the same results.
@@ -255,9 +255,11 @@ class _Usart:
         self.edges: deque[tuple[int, int]] = deque()
         self.rx: deque[int] = deque()
         self.rx_due = _NEVER
+        self.idle, self.idle_due = False, _NEVER        # the line has been quiet for a frame after a byte
+        self.idle_read = self.late = False
 
     def status(self) -> int:
-        return self.txe << 7 | self.tc << 6 | self.rxne << 5 | self.wrong
+        return self.txe << 7 | self.tc << 6 | self.rxne << 5 | self.idle << 4 | self.wrong
 
     def frame_bits(self) -> int:
         return 2 + self.data_bits() + (self.cr2 >> 13 & 1)
@@ -521,7 +523,11 @@ class CortexMCore(Translator):
             self._run_usart(name, obj)
             if off == 0x04 and not peek:
                 obj.rxne = obj.wrong = False
+                if obj.idle_read:                           # reading SR, then DR clears IDLE
+                    obj.idle = obj.idle_read = False
                 self._dirty = True
+            elif off == 0x00 and not peek:
+                obj.idle_read = obj.idle
             return {0x00: obj.status(), 0x04: obj.dr, 0x08: obj.brr, 0x0C: obj.cr1, 0x10: obj.cr2,
                     0x14: obj.cr3}.get(off, 0)
         if obj is not None:
@@ -696,9 +702,15 @@ class CortexMCore(Translator):
             if u.rx and not u.rxne:
                 value = u.rx.popleft()
                 u.dr, u.wrong, u.rxne = value & 0x1FF, bool(value >> 9), True
+                # A byte decoded from the waveform of another controller arrives late: wait a frame longer.
+                u.idle_due = now + u.frame_bits() * self._bit_cycles(u) * (2 if u.late else 1)
                 self._dirty = True
             if u.rx:
-                u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and not u.holding else 64)
+                u.rx_due = now + (u.frame_bits() * self._bit_cycles(u) if u.rxne and (not u.holding or u.cr3 & 0x40) else 64)
+        if u.idle_due <= now:
+            u.idle_due = _NEVER
+            if not u.rx:
+                u.idle, self._dirty = True, True
 
     # EXTI --------------------------------------------------------------------
     def set_port_input(self, port_name: str, value: int) -> None:
@@ -840,6 +852,8 @@ class CortexMCore(Translator):
             level = min(level, 0)
         return min(level, -1) if self.faultmask else level
 
+    ticking: tuple = ()         # names of the serial units with events or interrupts, where not all of them have
+
     def _refresh(self) -> None:
         """Bring the peripherals to the current cycle, collect requests, find the next event."""
         self._dirty = False
@@ -871,13 +885,16 @@ class CortexMCore(Translator):
                         pwm |= self._drive_alternate(self.pwm_pins.get((name, ch), ()), timer.pwm_level(ch), now)
                 due = min(due, timer.next_event(now, pwm))
         for name, usart in self.usarts.items():
-            if usart.shift_end <= now or usart.rx_due <= now or usart.edges and usart.edges[0][0] <= now:
+            if usart.shift_end <= now or usart.rx_due <= now or usart.idle_due <= now or usart.edges and usart.edges[0][0] <= now:
                 self._run_usart(name, usart)
             if usart.cr1 or usart.shift_end != _NEVER:
-                if usart.cr1 & 0x20 and usart.rxne or usart.cr1 & 0x80 and usart.txe or usart.cr1 & 0x40 and usart.tc:
+                if usart.cr1 & 0x20 and usart.rxne or usart.cr1 & 0x80 and usart.txe or usart.cr1 & 0x40 and usart.tc \
+                        or usart.cr1 & 0x10 and usart.idle:
                     self._request(16 + self.usart_irqs[name])
-                due = min(due, usart.shift_end, usart.rx_due, usart.edges[0][0] if usart.edges else _NEVER)
-        for unit in self.serial.values():
+                due = min(due, usart.shift_end, usart.rx_due, usart.idle_due, usart.edges[0][0] if usart.edges else _NEVER)
+        serial = self.serial
+        for name in self.ticking or serial:
+            unit = serial[name]
             if unit.end <= now:
                 unit.run(now)
             if unit.cr2:

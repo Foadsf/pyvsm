@@ -7,6 +7,7 @@ The peer is always the parent process, connected through anonymous pipes.
 
 from __future__ import annotations
 
+import math
 import os
 import pickle
 import queue
@@ -56,6 +57,8 @@ class Worker:
         self.halt: dict | None = None       # the breakpoint that caused the pause, for the next frame
         self.gdb = None                     # the ports for other debuggers, see `pyvsm.debug.gdb_server`
         self.held: list[str] = []           # the controllers that such a debugger holds
+        self.contacts = None                # buttons under a hand, see `contacts.Contacts`
+        self.wanted = None                  # the circuit last accepted, with the contacts as they are now
         self._set_clock()
         threading.Thread(target=self._read, args=(stdin,), daemon=True).start()
 
@@ -102,7 +105,13 @@ class Worker:
         elif name == "step":
             self.session.cancel_steps()
             self.session.leave_breakpoints()
-            self.session.advance(float(args[0]))
+            end = self.session.time + float(args[0])
+            while (left := end - self.session.time) > 1e-12:
+                before = self.session.time
+                self.session.advance(min(left, self.until_contact()))
+                self.move_contacts()
+                if self.session.halt or self.session.time == before:
+                    break
             self.steps_done += 1
             self.dirty = True
             self.check_halt()
@@ -193,9 +202,19 @@ class Worker:
             self._set_clock()                       # time stands still meanwhile, there is nothing to catch up
         return not self.held
 
+    def until_contact(self) -> float:
+        """Simulated time until a button or key has to move."""
+        return max(self.contacts.due() - self.session.time, 1e-6) if self.contacts else math.inf
+
+    def move_contacts(self) -> None:
+        if self.contacts and self.contacts.due() <= self.session.time + 1e-9:
+            self.contacts.move(self.wanted, self.session.time)
+            self.adopt(self.wanted)
+
     def advance(self, duration: float) -> None:
         try:
-            self.session.advance_wall(duration, BUDGET_S)
+            self.session.advance_wall(min(duration, self.until_contact()), BUDGET_S)
+            self.move_contacts()
         except Exception as exc:
             if self.session.failed or not (self.gdb and self.gdb.clients):
                 raise
@@ -214,11 +233,16 @@ class Worker:
 
     def start(self, circuit_dict: dict, base_dir: str, options: dict) -> None:
         from ..model import CircuitGraph
+        from .contacts import Contacts
         from .session import LiveSession
         circuit = CircuitGraph()
         circuit.load_dict(circuit_dict)
         self.session = LiveSession(circuit, base_dir, coupling_s=options.get("coupling_s"), max_step=options.get("max_step"),
                                    only_connected=options.get("only_connected", False))
+        self.wanted = circuit
+        if options.get("contact_s"):
+            self.contacts = Contacts(options["contact_s"])
+            self.contacts.adopt(circuit, self.session.time)
         self.speed = float(options.get("speed", 1.0))
         self._connect_decoders()
         self.source = bool(options.get("source"))
@@ -233,6 +257,11 @@ class Worker:
         from ..model import CircuitGraph
         circuit = CircuitGraph()
         circuit.load_dict(circuit_dict)
+        if self.contacts:
+            self.contacts.adopt(circuit, self.session.time)
+        self.adopt(circuit)
+
+    def adopt(self, circuit) -> None:
         old = self.session.circuit
         try:
             self.session.update(circuit)
@@ -242,6 +271,7 @@ class Worker:
             self.send("rejected", str(exc))
             self.session.circuit = old
             return
+        self.wanted = circuit
         self._connect_decoders()
         self.dirty = True
 
@@ -288,7 +318,7 @@ class Worker:
                     self.serial.setdefault(ref, bytearray()).extend(data)
         cores = {}
         for ref, core in s.cores.items():
-            cores[ref] = {"label": core.label, "registers": core.registers(), "memory": core.memory(),
+            cores[ref] = {"label": core.label, "registers": core.registers(), "memory": core.memory(), "eeprom": core.eeprom(),
                           "messages": list(core.messages()), "uart": bytes(core.uart_out)}
             core.uart_out.clear()
             if self.source and not self.running and core.source_level:

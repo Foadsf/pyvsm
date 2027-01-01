@@ -769,6 +769,15 @@ class SPIPart(Device):
     def bus_pins(self) -> tuple[str, str, str]:
         return self.clock, self.data_in, self.data_out
 
+    def only_listens(self) -> bool:
+        """Whether the next bytes get no answer and may come late, many at once, until another pin changes."""
+        return False
+
+    def bytes_shifted(self, data: bytes, when) -> None:
+        """Bytes for a selected device that only listens; `when(k)` is the time of byte k."""
+        for k, value in enumerate(data):
+            self.word_shifted(value, 8, when(k))
+
     def word_shifted(self, value: int, bits: int, time: float) -> int | None:
         """Exchange a word, highest bit first. None: not selected."""
         if not self.selected or not self.powered:
@@ -1547,6 +1556,10 @@ PART_CLASSES = {
     K.PCA9685: PwmPart, K.MAX7219: LedDriverPart, K.TM1637: SegmentPart, K.HD44780: LcdPart, K.OLED_128X64: OledPart,
     K.GPS: GpsPart, K.RFID: RfidPart, K.DMX512: DmxPart, K.MCP2515: CanPart,
 }
+
+
+from .more_devices import MORE_PARTS  # noqa: E402  they are built on the classes above
+PART_CLASSES |= MORE_PARTS
 
 
 def make_device(comp, base_dir: Path = Path(".")) -> Device:

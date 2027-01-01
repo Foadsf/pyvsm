@@ -35,7 +35,7 @@ def messages(session) -> dict[str, list[str]]:
 
 # ------------------------------------------------------------------------- the catalog
 def test_every_part_is_placeable_and_its_pins_are_wired():
-    assert set(PART_CLASSES) == DEVICE_KINDS and len(DEVICE_KINDS) == 42
+    assert set(PART_CLASSES) == DEVICE_KINDS and len(DEVICE_KINDS) == 60
     for kind in DEVICE_KINDS:
         comp = create_component(kind, "U1", (0, 0))
         names = [pin.name for pin in comp.pins]
@@ -81,7 +81,7 @@ def test_every_part_exports_to_a_static_netlist():
     compiler = NetlistCompiler()
     ext = compiler.extract(b.circuit)
     assert not [d for d in ext.diagnostics if d.code == "ERC_FLOATING_PIN"]      # only the supply pins are mandatory
-    assert compiler.to_spice(b.circuit, ext).count("_supply") == 42
+    assert compiler.to_spice(b.circuit, ext).count("_supply") == 60
 
 
 @live
@@ -94,7 +94,7 @@ def test_every_part_runs_with_nothing_but_its_supply(fast):
     with b.session(only_connected=fast) as s:
         s.advance(20e-3)
         assert all(s.devices[ref].powered for ref in refs)
-        assert {refs[ref]: text for ref, (text,) in messages(s).items()} == dict.fromkeys((K.MCP3008, K.MCP3208), "VREF has no voltage: every conversion gives 0")
+        assert {refs[ref]: text for ref, (text,) in messages(s).items()} == dict.fromkeys((K.MCP3008, K.MCP3208, K.PCF8591), "VREF has no voltage: every conversion gives 0")
         assert all(isinstance(s.devices[ref].status(), str) for ref in refs)
         shown = {refs[ref] for ref in refs if s.devices[ref].display()}
         assert shown == {kind for kind in DEVICE_KINDS if part_of(kind).screen}

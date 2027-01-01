@@ -68,7 +68,16 @@ CHIPS = {K.ATMEGA328P: ("ATmega8", "ATmega48", "ATmega88", "ATmega168", "ATmega3
          K.ATTINY84: ("ATtiny24", "ATtiny44", "ATtiny84"),
          K.ATTINY2313: ("ATtiny4313", "ATtiny2313"),
          K.ATMEGA32U4: ("ATmega32U4",),
-         K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52")}
+         K.AT89S52: ("AT89C51", "AT89C52", "AT89S51", "AT89S52"),
+         # The PICs: the last one is the part of older projects.
+         K.PIC12F629: ("PIC12F675", "PIC12F683", "PIC12F1840", "PIC12F629"),
+         K.PIC16F676: ("PIC16F630", "PIC16F684", "PIC16F1823", "PIC16F1825", "PIC16F676"),
+         K.PIC16F628A: ("PIC16F627A", "PIC16F648A", "PIC16F819", "PIC16F88", "PIC16F1847", "PIC16F628A"),
+         K.PIC16F690: ("PIC16F690",),
+         K.PIC16F876A: ("PIC16F73", "PIC16F76", "PIC16F873A", "PIC16F883", "PIC16F886", "PIC16F876A"),
+         K.PIC16F877A: ("PIC16F74", "PIC16F77", "PIC16F874A", "PIC16F884", "PIC16F887", "PIC16F877A"),
+         K.PIC18F2550: ("PIC18F242", "PIC18F252", "PIC18F2520", "PIC18F2550"),
+         K.PIC18F452: ("PIC18F442", "PIC18F4520", "PIC18F4550", "PIC18F452")}
 CHIPS |= mcu_variants.CHIPS
 
 
@@ -83,6 +92,12 @@ def chip_name(comp) -> str:
 
 def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     """The part and its parameters for a name such as "ATMEGA168PA-PU"."""
+    if pic := re.search(r"PIC(1[268])L?F(\d+A?)", text.upper()):
+        name = f"PIC{pic[1]}F{pic[2]}"
+        for kind, chips in CHIPS.items():
+            if name in chips:
+                return kind, {"chip": name} if len(chips) > 1 else {}
+        return (K.PIC16F84A, {}) if name in ("PIC16F84", "PIC16F84A") else None
     if other := mcu_variants.part_of_name(text):
         return other
     # The number, and the "U4" that makes another chip of it; letters for the package or the voltage may follow.
@@ -97,6 +112,7 @@ def chip_part(text: str) -> tuple[K, dict[str, str]] | None:
     return None
 
 
+_PIC_CORE = ParamSpec("core", "built-in", "choice", "Core for Run; Capture and Board Link use gpsim", ("built-in", "gpsim"))
 _PWM = ParamSpec("pwm", "exact", "choice", "PWM above 2 kHz in Run (average is faster)", ("exact", "average"))
 
 SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
@@ -190,7 +206,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
     ComponentSpec(K.PIC12F629, "U", "PIC12F629",
                   (Pin("VDD", (-3, -3)), Pin("GP5", (-3, -1)), Pin("GP4", (-3, 1)),
                    Pin("GP3", (-3, 3)), Pin("GP2", (3, 3)), Pin("GP1", (3, 1)),
-                   Pin("GP0", (3, -1)), Pin("VSS", (3, -3))), _mcu_params("4e6"),
+                   Pin("GP0", (3, -1)), Pin("VSS", (3, -3))), (*_mcu_params("4e6"), _chip(K.PIC12F629)),
                   category="Microcontrollers"),
     ComponentSpec(K.ATMEGA328P, "U", "ATmega328P",
                   _port_pins(("VCC", "GND"), (("PB", 8), ("PC", 7), ("PD", 8))),
@@ -218,15 +234,33 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                   (*_mcu_params("16e6"), _chip(K.ATMEGA32U4), _PWM), category="Microcontrollers"),
     ComponentSpec(K.PIC18F452, "U", "PIC18F452",
                   _port_pins(("VDD", "VSS"), (("RA", 6), ("RB", 8), ("RC", 8),
-                                               ("RD", 8), ("RE", 3))), _mcu_params("4e6"),
+                                               ("RD", 8), ("RE", 3))), (*_mcu_params("4e6"), _chip(K.PIC18F452), _PIC_CORE),
                   category="Microcontrollers"),
     # Proteus hides VDD/VSS; here they are explicit pins so the schematic supplies the CPU.
     # Port pins on the right in RA0..RB7 order, as in the PROTEUS-d.pdf PIC16F84A symbol.
-    ComponentSpec(K.PIC16F84A, "U", "PIC16F84A (gpsim PIC16F84 core)",
+    ComponentSpec(K.PIC16F84A, "U", "PIC16F84A",
                   (Pin("VDD", (-4, -11)), Pin("VSS", (-4, -9)),
                    *(Pin(name, (4, -11 + 2 * index)) for index, name in
                      enumerate([*(f"RA{i}" for i in range(5)), *(f"RB{i}" for i in range(8))]))),
-                  _mcu_params("4e6"), category="Microcontrollers"),
+                  (*_mcu_params("4e6"), _PIC_CORE), category="Microcontrollers"),
+    ComponentSpec(K.PIC16F628A, "U", "PIC16F627A / 628A / 648A / 819 / 88 / 1847, 18 pins (built-in core)",
+                  _port_pins(("VDD", "VSS"), (("RA", 8), ("RB", 8))),
+                  (*_mcu_params("4e6"), _chip(K.PIC16F628A)), category="Microcontrollers"),
+    ComponentSpec(K.PIC16F676, "U", "PIC16F630 / 676 / 684 / 1823 / 1825, 14 pins (built-in core)",
+                  _port_pins(("VDD", "VSS"), (("RA", 6), ("RC", 6))),
+                  (*_mcu_params("4e6"), _chip(K.PIC16F676)), category="Microcontrollers"),
+    ComponentSpec(K.PIC16F690, "U", "PIC16F690, 20 pins (built-in core)",
+                  _port_pins(("VDD", "VSS"), (("RA", 6), ("RB", (4, 5, 6, 7)), ("RC", 8))),
+                  (*_mcu_params("4e6"), _chip(K.PIC16F690)), category="Microcontrollers"),
+    ComponentSpec(K.PIC16F876A, "U", "PIC16F73 / 76 / 873A / 876A / 883 / 886, 28 pins (built-in core)",
+                  _port_pins(("VDD", "VSS", "MCLR"), (("RA", 8), ("RB", 8), ("RC", 8))),
+                  (*_mcu_params("4e6"), _chip(K.PIC16F876A)), category="Microcontrollers"),
+    ComponentSpec(K.PIC16F877A, "U", "PIC16F74 / 77 / 874A / 877A / 884 / 887, 40 pins (built-in core)",
+                  _port_pins(("VDD", "VSS", "MCLR"), (("RA", 8), ("RB", 8), ("RC", 8), ("RD", 8), ("RE", 3))),
+                  (*_mcu_params("4e6"), _chip(K.PIC16F877A)), category="Microcontrollers"),
+    ComponentSpec(K.PIC18F2550, "U", "PIC18F242 / 252 / 2520 / 2550, 28 pins (built-in core)",
+                  _port_pins(("VDD", "VSS", "MCLR"), (("RA", 7), ("RB", 8), ("RC", 8))),
+                  (*_mcu_params("4e6"), _chip(K.PIC18F2550)), category="Microcontrollers"),
     # Virtual instrument: four high-impedance inputs measured against ground.
     ComponentSpec(K.OSCILLOSCOPE, "OSC", "Oscilloscope (virtual instrument, 4 channels)",
                   tuple(Pin(name, (-4, -3 + 2 * index)) for index, name in enumerate("ABCD")),
@@ -349,7 +383,7 @@ SPECS: dict[K, ComponentSpec] = {s.kind: s for s in (
                   (ParamSpec("r_coil", "20", "value", "Coil resistance (ohm)"),
                    ParamSpec("l_coil", "5m", "value", "Coil inductance (H)")),
                   category="Electromechanical"),
-    ComponentSpec(K.KEYPAD_4X4, "KP", "4x4 Matrix Keypad (click keys live)",
+    ComponentSpec(K.KEYPAD_4X4, "KP", "4x4 Matrix Keypad (press the keys live)",
                   (Pin("R0", (-6, -3)), Pin("R1", (-6, -1)), Pin("R2", (-6, 1)), Pin("R3", (-6, 3)),
                    Pin("C0", (-3, 6)), Pin("C1", (-1, 6)), Pin("C2", (1, 6)), Pin("C3", (3, 6))),
                   (ParamSpec("pressed_key", "NONE", "choice", "Active key",

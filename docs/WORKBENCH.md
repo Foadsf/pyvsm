@@ -24,7 +24,7 @@ Panels for the graph, the oscilloscope, the other instruments and the debugger o
 | Property Assignment Tool | **Edit > Search and Assign Properties** (`Ctrl+Shift+F`), with a preview of the parts that match |
 | Transport controls, `F12` | the same; values, switches and wiring can be changed during the run |
 | Graph objects on the sheet | the graph panel and the **Graph** menu: transient, digital, frequency, transfer, noise, parametric, Monte Carlo, temperature |
-| Virtual instruments | instrument mode; each has its panel |
+| Virtual instruments | instrument mode; each has its panel, see [the logic analyser](#logic-analyser) |
 
 Buses and subcircuit sheets work much as in Proteus, with `B` and `S` for the two modes and `Ctrl+PgDown` / `Ctrl+PgUp` for the child and parent sheet: [BUSES_AND_SHEETS.md](BUSES_AND_SHEETS.md).
 
@@ -78,3 +78,19 @@ Only what an edit touches is drawn anew. On a sheet of 1000 parts, measured in p
 | Move one part | 3.0 s | 0.11 s |
 | Draw the visible part at 100 % | 63 ms | 31 ms |
 | Click a part, 500 wires | 2.5 s | 0.1 s |
+
+## Logic analyser
+
+The part `LOGIC_ANALYSER` has the channels D0 to D7.
+
+| Trigger | Condition |
+|---|---|
+| D0 to D7 | rising or falling edge of one channel |
+| Pattern | up to eight characters, D7 first: `0`, `1`, `X` any, `/` rises, `\` falls, `*` changes, all at the same moment; or a value of the whole bus, `=0x3F`. For levels also a length: *longer* `2u` waits until they have held for 2 us, *shorter* `500n` finds pulses that end before 500 ns |
+| Byte | a decoded UART, SPI or I2C byte: `0x41`, `65` or `'A'`; `@0x48` is an I2C address |
+
+The buttons `<` and `>` go to the previous and the next place where the condition is met. During a live run *Auto* always shows the latest signals, *Normal* keeps the picture until the next trigger, and *Single* stops at the first one until you press *Arm*; the simulation goes on meanwhile. *Window* sets the length of the picture, a fifth of it before the trigger.
+
+*Decode* writes the bytes of an I2C, SPI or UART line above the lanes. Any channel can be any line. The baud rate *Auto* is the usual rate that fits the shortest pulse; set it by hand if a byte pattern such as `0x00` has no single bit in it. UART frames have eight bits without parity.
+
+*Export* writes CSV, or a value change dump (`.vcd`) for GTKWave and similar programs.

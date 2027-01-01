@@ -65,6 +65,11 @@ class SPIDevice:
     def byte_in(self, value: int) -> None:
         self._received.append(value)
 
+    def bytes_in(self, data: bytes) -> None:
+        """The same as `byte_in` with each of them."""
+        for value in data:
+            self.byte_in(value)
+
     def end(self) -> None:
         if self._received:
             self.latch(bytes(self._received))

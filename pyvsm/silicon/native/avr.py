@@ -10,9 +10,10 @@ import ctypes
 import struct
 
 from . import address_of, function, library
+from ..avr_timer import NEVER
 
-LIMIT, BAIL, BREAK, LOAD, STORE, DECODE = range(6)      # why a run returned, as in pvcore.h and avr.c
-TO_PYTHON, MEMORY, STACK_LOW, STACK_HIGH, STATUS, PIN, IGNORED, SAME = range(8)     # registers of the I/O space
+LIMIT, BAIL, BREAK, LOAD, STORE, DECODE, QUEUE = range(7)      # why a run returned, as in pvcore.h and avr.c
+TO_PYTHON, MEMORY, STACK_LOW, STACK_HIGH, STATUS, PIN, IGNORED, SAME, SPI_DATA = range(9)     # registers of the I/O space
 IO_SPACE = 0x200
 SPL, SREG = 0x5D, 0x5F
 # cycles limit wdt_from now; address value ready busy forget; first jumped fresh pc sreg sp irq returns raised
@@ -22,6 +23,8 @@ _CHIP = struct.Struct("<8I8Q")
 _ACCESS, _CYCLES, _LIMIT = struct.Struct("<q2I"), struct.Struct("<q"), struct.Struct("<q")
 _REPLY = struct.Struct("<4I")                           # value ready busy forget
 _ENTRY = struct.Struct("<4BI")
+_STREAM = struct.Struct("<2q5I4x")                      # done length; armed incoming queued data status; then the queue
+_QUEUED, _QUEUE_SIZE = 24, 4096
 _ACCESS_AT, _REPLY_AT, _LIMIT_AT, _WATCHDOG_AT = 24, 36, 8, 16
 _ALL = 0xFFFFFFFF
 _ENDS = frozenset(("JMP", "RJMP", "IJMP", "EIJMP", "RET", "RETI", "ILLEGAL"))
@@ -58,6 +61,7 @@ class AvrContext:
         self.holders = [holder for _, holder in held]
         _CHIP.pack_into(self.buffer, _STATE.size, core.word_mask, len(core.flash) - 1, core.ram_start, core.ram_end, core.chip.stack_mask,
                         bool(core.chip.big), 0x5B, 0x5C, *(address for address, _ in held))
+        self.spi = function("pv_avr_stream_offset", ctypes.c_size_t, ())()
         self.address, holder = address_of(self.buffer)
         self.holders.append(holder)
 
@@ -102,6 +106,25 @@ class AvrContext:
         _REPLY.pack_into(self.buffer, _REPLY_AT, value, 1, self.busy(core), forget)
         if last:
             _LIMIT.pack_into(self.buffer, _LIMIT_AT, self.cycles() + 1)
+
+    def stream(self, core, length: int, incoming: int) -> None:
+        """From now on the library queues what the program writes to the SPI, `length` cycles for each byte."""
+        _STREAM.pack_into(self.buffer, self.spi, NEVER, length, 1, incoming, 0, core._spdr, core._spsr)
+
+    def queued(self) -> tuple[bytes, memoryview]:
+        """The bytes sent since the last call, and when each of them began."""
+        at = self.spi + _STREAM.size
+        count, = struct.unpack_from("<I", self.buffer, self.spi + _QUEUED)
+        struct.pack_into("<I", self.buffer, self.spi + _QUEUED, 0)
+        first = at + 8 * _QUEUE_SIZE
+        return bytes(self.buffer[first:first + count]), memoryview(bytes(self.buffer[at:at + 8 * count])).cast("q")
+
+    def end_stream(self, limit: int) -> int:
+        """The SPI belongs to Python again. Returns the end of the byte on its way; the run stops there at the latest."""
+        done, = _CYCLES.unpack_from(self.buffer, self.spi)
+        struct.pack_into("<I", self.buffer, self.spi + 16, 0)
+        _LIMIT.pack_into(self.buffer, _LIMIT_AT, min(limit, done))
+        return done
 
     def watchdog(self, start: int | None = None) -> int:
         """Get or set the cycle at which the watchdog began to count."""
@@ -149,5 +172,5 @@ def context(core) -> AvrContext | None:
     return AvrContext(core) if library() else None
 
 
-__all__ = ["BAIL", "BREAK", "DECODE", "IGNORED", "IO_SPACE", "LIMIT", "LOAD", "MEMORY", "PIN", "SAME", "STACK_HIGH", "STACK_LOW",
-           "STATUS", "STORE", "TO_PYTHON", "AvrContext", "context", "operations"]
+__all__ = ["BAIL", "BREAK", "DECODE", "IGNORED", "IO_SPACE", "LIMIT", "LOAD", "MEMORY", "PIN", "QUEUE", "SAME", "SPI_DATA",
+           "STACK_HIGH", "STACK_LOW", "STATUS", "STORE", "TO_PYTHON", "AvrContext", "context", "operations"]

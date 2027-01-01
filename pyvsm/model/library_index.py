@@ -8,8 +8,8 @@ from functools import lru_cache
 from . import logic_parts
 from .catalog import CHIPS, SPECS
 from .part_numbers import TABLES, figures, parts_of
-from .parts import EEPROM_SIZES
-from .types import ComponentKind as K
+from .parts import EEPROM_SIZES, SPI_EEPROMS
+from .types import PIC_KINDS, ComponentKind as K
 
 
 @dataclass(frozen=True)
@@ -63,12 +63,14 @@ def _other_names(kind: str, part: str) -> str:
 
 _FAMILIES = {K.AT89S52: ("8051", "mcs-51 8051 8052"), K.AT89C2051: ("8051", "mcs-51 8051 20 pin"),
              K.STM32F103: ("ARM Cortex-M3", "arm stm32 cortex blue pill"), K.STM32F4: ("ARM Cortex-M4F", "arm stm32 cortex black pill"),
-             K.MSP430G2: ("MSP430", "msp430 ti launchpad")}
+             K.MSP430G2: ("MSP430", "msp430 ti launchpad"), **dict.fromkeys(PIC_KINDS, ("PIC", "pic microchip mplab"))}
 
 
 def _chip_entries():
     yield from (Entry(chip, f"{size} byte I2C EEPROM", SPECS[K.EEPROM_24C256].category, K.EEPROM_24C256, {"chip": chip},
                       f"eeprom memory at24 m24 {chip.replace('24C', '24LC')}") for chip, (size, *_) in EEPROM_SIZES.items())
+    yield from (Entry(chip, "SPI EEPROM", SPECS[K.EEPROM_25LC].category, K.EEPROM_25LC, {"chip": chip}, f"eeprom memory {chip.replace('25LC', '25AA')}")
+                for chip in SPI_EEPROMS)
     for kind, chips in CHIPS.items():
         text, words = _FAMILIES.get(kind, ("AVR", "avr atmega arduino"))
         yield from (Entry(chip, f"{text} microcontroller (built-in core)", "Microcontrollers", kind, {"chip": chip}, words) for chip in chips)

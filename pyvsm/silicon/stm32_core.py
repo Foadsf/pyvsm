@@ -1,16 +1,22 @@
 """The STM32F103 (Cortex-M3) and the STM32F401, F405 and F411 (Cortex-M4F) on the core of `arm_cortex_m.py`.
 
 The CPU, the NVIC, SysTick and the units that work alike are those of `CortexMCore`; `stm32_chips.py` says what each
-chip has. Here are the peripherals of the F1 family (GPIO with CRL and CRH, AFIO with pin remapping, its ADC), TIM1,
-and notes about whatever a chip has and the simulation has not.
+chip has. Here are the peripherals of the F1 family (GPIO with CRL and CRH, AFIO with pin remapping), what joins the
+units (DMA requests, timer events, the edges that targets and timer inputs hear, resets by the watchdogs), and notes
+about whatever a chip has and the simulation has not. The units are in `stm32_dma.py`, `stm32_adc.py`,
+`stm32_timer.py`, `stm32_serial.py` and `stm32_misc.py`.
 """
 
 from __future__ import annotations
 
-from .arm_cortex_m import CortexMCore, GPIOPort, SRAM_BASE, _APB2, _NEVER, _PWM_PINS, _SyncNeeded, _Timer, _Usart
+from .arm_cortex_m import CortexMCore, GPIOPort, SRAM_BASE, _APB2, _NEVER, _PWM_PINS, _SyncNeeded, _Usart
 from .stm32_chips import ADC_CHANNELS, ADDRESSES, BLOCK_NAMES, CHIPS
+from .stm32_adc import F1Adc, F4Adc
+from .stm32_dma import F1Dma, F4Dma
 from .stm32_exti import _Exti, _Mux, _Plain
+from .stm32_misc import Bkp, Crc, Dac, F1Rtc, F4Rtc, Iwdg, Pwr, Wwdg
 from .stm32_serial import I2cUnit, SpiUnit
+from .stm32_timer import ChipTimer
 
 _PORTS = tuple(f"GPIO{letter}" for letter in "ABCDE")
 
@@ -25,46 +31,9 @@ def _ports(text: str) -> tuple:
     return tuple(_port(pin) for pin in text.split())
 
 
-class _ChipTimer(_Timer):
-    """A timer with its counter width and, for TIM1, the repetition counter and MOE."""
-
-    def __init__(self, width: int = 16, advanced: bool = False) -> None:
-        self.mask, self.advanced = (1 << width) - 1, advanced
-        super().__init__()
-
-    def reset(self) -> None:
-        super().reset()
-        self.arr = self._arr = self.mask
-        self.rcr = self.bdtr = self.repeats = 0
-
-    def update(self, forced: bool = False) -> None:
-        if self.repeats and not forced:     # TIM1: only every RCR+1 overflows are an update event
-            self.repeats -= 1
-            self.cnt = 0
-            return
-        super().update(forced)
-        self.repeats = self.rcr
-
-    def output_on(self, ch: int) -> int:
-        return self.ccer >> 4 * ch & 1 and (not self.advanced or self.bdtr >> 15 & 1)
-
-    def pwm_level(self, ch: int) -> int | None:
-        return super().pwm_level(ch) if self.output_on(ch) else None
-
-    def read(self, off: int) -> int:
-        if off in (0x30, 0x44) and self.advanced:
-            return self.rcr if off == 0x30 else self.bdtr
-        return super().read(off)
-
-    def write(self, off: int, val: int) -> None:
-        if off in (0x24, 0x28, 0x2C) or 0x34 <= off <= 0x40:
-            val &= self.mask
-        if off == 0x30 and self.advanced:
-            self.rcr = val & 0xFF
-        elif off == 0x44 and self.advanced:
-            self.bdtr = val & 0xFFFF
-        else:
-            super().write(off, val)
+def _wires(text: str) -> tuple:
+    """The pins of a serial signal: port and bit."""
+    return tuple(_port(pin)[:2] for pin in text.split())
 
 
 class _Afio(_Mux):
@@ -89,94 +58,6 @@ class _Flash(_Plain):
         if off:
             self.core.note("FLASH: programming and erasing the flash are not simulated")
         self.regs[off] = value
-
-
-class _F1Adc(_Plain):
-    """One of the ADCs of the F1: regular conversions, single or continuous. In scan mode without DMA the last rank."""
-    irq = (18,)
-    name = "ADC1"
-    SAMPLE = (1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5)
-
-    def reset(self) -> None:
-        super().reset()
-        self.sr = self.cr1 = self.result = self.pending = 0
-        self.running = False
-
-    def request(self) -> bool:
-        return bool(self.sr & 2 and self.cr1 & 0x20)
-
-    def steady(self, off: int) -> bool:
-        return off != 0x4C
-
-    def run(self, now: int) -> None:
-        if self.end <= now:
-            self.end, self.result = _NEVER, self.pending
-            self.sr |= 0x12                 # EOC, STRT
-            self.core._dirty = True
-
-    def _start(self) -> None:
-        core = self.core
-        if core.lockstep and core.pin_events:
-            raise _SyncNeeded
-        regs = self.regs
-        length = (regs.get(0x2C, 0) >> 20 & 15) if self.cr1 & 0x100 else 0
-        sequence = regs.get(0x34, 0) | regs.get(0x30, 0) << 30 | (regs.get(0x2C, 0) & 0xFFFFF) << 60
-        channel = sequence >> 5 * length & 31
-        if channel >= 16:                   # temperature sensor and reference, typical values
-            volts = (1.43 if channel == 16 else 1.20) if self.cr2 & 1 << 23 else 0.0
-        else:
-            volts = core.adc_inputs.get(channel, core.adc_volts)
-        value = max(0, min(4095, round(volts / core.vref * 4095)))
-        self.pending = value << 4 if self.cr2 & 0x800 else value
-        sample = self.SAMPLE[(regs.get(0x10, 0) >> 3 * channel if channel < 10 else regs.get(0x0C, 0) >> 3 * (channel - 10)) & 7]
-        divider = 2 * ((core.rcc.get(0x04, 0) >> 14 & 3) + 1) * core.bus_divider(2)
-        self.end, self.running = core.cycles + round((length + 1) * (sample + 12.5) * divider), True
-        self.sr &= ~2
-
-    def read(self, off: int, peek: bool) -> int:
-        if off == 0x00:
-            return self.sr
-        if off == 0x04:
-            return self.cr1
-        if off == 0x08:
-            return self.cr2
-        if off == 0x4C:
-            value = self.result
-            if not peek:
-                if self.sr & 2:
-                    self.core.effects += 1
-                self.sr &= ~2
-                if self.cr2 & 2 and self.running and self.end == _NEVER:
-                    self._start()
-            return value
-        return self.regs.get(off, 0)
-
-    def write(self, off: int, value: int) -> None:
-        if off == 0x00:
-            self.sr &= value
-        elif off == 0x04:
-            self.cr1 = value
-        elif off == 0x08:
-            self._control(value)
-        else:
-            self.regs[off] = value
-
-    def _control(self, value: int) -> None:
-        old = self.cr2
-        start = bool(old & 1 and value == old)              # ADON written once more, nothing else changed
-        value &= ~0xC                                       # calibration and its reset take no time here
-        if value & 1 << 22:                                  # SWSTART
-            if value & 1 and value & 1 << 20 and value >> 17 & 7 == 7:
-                start = True
-            else:
-                self.core.note(f"{self.name}: SWSTART does nothing without ADON, EXTTRIG and EXTSEL = 111, as on the chip")
-        elif value & 1 << 20 and value >> 17 & 7 != 7:
-            self.core.note(f"{self.name}: conversions started by a timer or a pin are not simulated")
-        self.cr2 = value & ~(1 << 22)
-        if not value & 1:
-            self.running, self.end = False, _NEVER
-        elif start:
-            self._start()
 
 
 class F1Port(GPIOPort):
@@ -222,21 +103,38 @@ class F1Port(GPIOPort):
 
 
 _F1_CLOCKS = {**{name: (0x18, bit) for name, bit in zip(_PORTS, range(2, 7))}, "AFIO": (0x18, 0), "ADC1": (0x18, 9), "ADC2": (0x18, 10),
+              "DMA1": (0x14, 0), "CRC": (0x14, 6), "WWDG": (0x1C, 11), "BKP": (0x1C, 27), "PWR": (0x1C, 28), "RTC": (-1, 0), "IWDG": (-1, 0),
               "TIM1": (0x18, 11), "SPI1": (0x18, 12), "USART1": (0x18, 14), "TIM2": (0x1C, 0), "TIM3": (0x1C, 1), "TIM4": (0x1C, 2),
               "SPI2": (0x1C, 14), "USART2": (0x1C, 17), "USART3": (0x1C, 18), "I2C1": (0x1C, 21), "I2C2": (0x1C, 22),
               "EXTI": (-1, 0), "FLASH": (-1, 0)}                                        # -1: always clocked
 _F4_CLOCKS = {**{name: (0x30, bit) for bit, name in enumerate(_PORTS)}, "TIM2": (0x40, 0), "TIM3": (0x40, 1), "TIM4": (0x40, 2),
+              "CRC": (0x30, 12), "DMA1": (0x30, 21), "DMA2": (0x30, 22), "TIM6": (0x40, 4), "TIM7": (0x40, 5), "TIM12": (0x40, 6),
+              "TIM13": (0x40, 7), "TIM14": (0x40, 8), "WWDG": (0x40, 11), "SPI2": (0x40, 14), "SPI3": (0x40, 15), "UART4": (0x40, 19),
+              "UART5": (0x40, 20), "I2C2": (0x40, 22), "I2C3": (0x40, 23), "PWR": (0x40, 28), "DAC": (0x40, 29), "TIM8": (0x44, 1),
+              "TIM9": (0x44, 16), "TIM10": (0x44, 17), "TIM11": (0x44, 18), "RTC": (-1, 0), "IWDG": (-1, 0),
               "TIM5": (0x40, 3), "USART2": (0x40, 17), "USART3": (0x40, 18), "I2C1": (0x40, 21), "TIM1": (0x44, 0),
               "USART1": (0x44, 4), "USART6": (0x44, 5), "ADC1": (0x44, 8), "SPI1": (0x44, 12), "SYSCFG": (0x44, 14),
               "EXTI": (-1, 0), "FLASH": (-1, 0)}
 # update, capture and compare
-_TIMER_IRQS = {"TIM1": (25, 27), "TIM2": (28, 28), "TIM3": (29, 29), "TIM4": (30, 30), "TIM5": (50, 50)}
-_USART_IRQS = {"USART1": 37, "USART2": 38, "USART3": 39, "USART6": 71}
+_TIMER_IRQS = {"TIM1": (25, 27), "TIM2": (28, 28), "TIM3": (29, 29), "TIM4": (30, 30), "TIM5": (50, 50), "TIM6": (54, 54),
+               "TIM7": (55, 55), "TIM8": (44, 46), "TIM9": (24, 24), "TIM10": (25, 25), "TIM11": (26, 26), "TIM12": (43, 43),
+               "TIM13": (44, 44), "TIM14": (45, 45)}
+_USART_IRQS = {"USART1": 37, "USART2": 38, "USART3": 39, "UART4": 52, "UART5": 53, "USART6": 71}
+# Identification words: the unique ID of the device and DBGMCU_IDCODE
+_UNIQUE_ID = (0x00480032, 0x3238510C, 0x20393256)
+_IDCODE = {"STM32F103": 0x20036410, "STM32F401": 0x10006423, "STM32F405": 0x10076413, "STM32F407": 0x10076413, "STM32F411": 0x10006431}
 
 
 class _ChipCore(CortexMCore):
     CLOCKS: dict = {}
     size_register = 0                       # where the flash size in KiB can be read
+    id_register = 0                         # where the unique ID begins
+    csr = 0x24                              # RCC_CSR, with the causes of a reset
+    backup = (0x20,)                        # RCC registers that a reset of the chip leaves alone
+    dma_active = False                      # a stream is enabled
+    edge_cycle = None                       # when the edge happened that the pins are being told of
+    _watchers: dict | None = None           # port -> (bit, unit, signal) of the inputs that hear their edges
+    _refreshing = _warm = False
 
     def __init__(self, name: str, clock_hz: float, strict_clock_gate: bool = True) -> None:
         self.chip = chip = CHIPS[name]
@@ -248,7 +146,7 @@ class _ChipCore(CortexMCore):
     # The units -----------------------------------------------------------------
     def _make_timers(self) -> None:
         wide = () if self.chip.family == "F1" else ("TIM2", "TIM5")
-        self.timers = {name: _ChipTimer(32 if name in wide else 16, name == "TIM1") for name in self.timer_irqs}
+        self.timers = {name: ChipTimer(32 if name in wide else 16, name in ("TIM1", "TIM8"), name, self) for name in self.timer_irqs}
         self.usarts = {name: _Usart() for name in self.usart_irqs}
         for name, usart in self.usarts.items():
             usart.apb = 2 if name in _APB2 else 1
@@ -257,11 +155,10 @@ class _ChipCore(CortexMCore):
         """Kilobyte of the address space -> (name, group, RCC register, bit)."""
         groups = {**dict.fromkeys(self.gpio, "gpio"), **dict.fromkeys(self.timers, "timers"), **dict.fromkeys(self.usarts, "usarts"),
                   **dict.fromkeys(self.serial, "serial")}
-        if self.chip.family == "F4":
-            groups["ADC1"] = ""             # the ADC of `CortexMCore`
         table = ADDRESSES[self.chip.family]
         self.units_map = {table[name] >> 10: (name, group, *self.CLOCKS[name]) for name, group in groups.items() if name in self.chip.units}
         self.outputs = frozenset(table[name] + off for name in self.gpio if name in self.chip.units for off in self.OUTPUTS)
+        self.ticking = tuple(name for name, unit in self.serial.items() if unit.irq or type(unit).run is not _Plain.run)
 
     # Clocks --------------------------------------------------------------------
     def hclk(self) -> float | None:
@@ -275,6 +172,10 @@ class _ChipCore(CortexMCore):
     def _bus_read(self, addr: int, peek: bool = False) -> int:
         if addr == self.size_register & ~3:
             return self.chip.flash << 8 * (self.size_register & 3)
+        if self.id_register <= addr < self.id_register + 12:
+            return _UNIQUE_ID[(addr - self.id_register) >> 2]
+        if addr == 0xE0042000:
+            return _IDCODE[self.chip.name[:9]]
         return super()._bus_read(addr, peek)
 
     def _unmodelled(self, addr: int) -> int:
@@ -290,45 +191,264 @@ class _ChipCore(CortexMCore):
     def _bus_write(self, addr: int, value: int) -> None:
         super()._bus_write(addr, value)
         found = self.units_map.get(addr >> 10)
-        if found is not None and self.rcc.get(found[2], 0) >> found[3] & 1:
-            self._check(found[0], found[1], addr & 0x3FF, value)
+        if found is not None and (found[2] < 0 or self.rcc.get(found[2], 0) >> found[3] & 1):
+            name, group, off = found[0], found[1], addr & 0x3FF
+            self._check(name, group, off, value)
+            # Whatever can change which inputs are listened to
+            if (group == "timers" and off in (0x08, 0x18, 0x1C, 0x20) or group == "gpio" and addr not in self.outputs
+                    or group == "serial" and (not off and name[:3] in ("SPI", "I2C") or name == "AFIO")):
+                self._watch()
 
     def _check(self, name: str, group: str, off: int, value: int) -> None:
         """Say so when the firmware asks a simulated unit for something that only the chip can do."""
         missing = ""
         if group == "timers":
-            if off == 0x08 and value & 0x4007:
-                missing = "slave, encoder and external clock modes"
-            elif off in (0x18, 0x1C) and value & 0x0303:
-                missing = "input capture"
-            elif off == 0x00 and value & 0x70:
+            timer = self.timers[name]
+            if off == 0x08 and value & 7 and (value >> 4 & 7 in (0, 1, 2, 3, 7) and value & 7 > 3):
+                missing = "a trigger from another timer or from ETR"
+            elif off == 0x08 and value & 0x4000:
+                missing = "the external clock input ETR"
+            elif off == 0x00 and value & 0x70 and timer.slave not in (1, 2, 3):
                 missing = "counting down and centre-aligned counting"
-            elif off == 0x0C and value & 0x7F00:
-                missing = "DMA requests"
-            elif off == 0x20 and name == "TIM1" and value & 0x444:
-                missing = "complementary outputs and dead times"
+            elif off in (0x48, 0x4C):
+                missing = "DMA bursts"
+            elif off in (0x20, 0x44) and timer.advanced and timer.bdtr & 0xFF and timer.ccer & 0x444:
+                missing = "dead times"
             if off in (0x20, 0x44):                 # an output may have been switched on or off
-                self.pin_events.append((self.cycles, "GPIOA", 0))
+                self.pins_changed()
         elif group == "usarts":
-            if off == 0x14 and value & 0xC0:
-                missing = "DMA requests"
-            elif off == 0x14 and value & 0x08:
+            if off == 0x14 and value & 0x08:
                 missing = "the half duplex mode"
             elif off == 0x10 and value & 0x4800:
                 missing = "the LIN and synchronous modes"
-        elif name.startswith("I2C") and off == 0x04 and value & 0x800 or name.startswith("SPI") and off == 0x04 and value & 3:
-            missing = "DMA requests"
-        elif name.startswith("ADC") and off == 0x08 and value & 0x100:
-            missing = "DMA requests"
+        elif name == "FLASH" and off:
+            missing = ""
         if missing:
             self.note(f"{name}: {missing} are not simulated" if missing.endswith("s") else f"{name}: {missing} is not simulated")
+
+    # DMA -------------------------------------------------------------------------
+    def _controllers(self):
+        return [self.serial[name] for name in ("DMA1", "DMA2") if name in self.serial]
+
+    def dma_changed(self) -> None:
+        self.dma_active = any(dma.enabled(stream) for dma in self._controllers() for stream in dma.streams)
+
+    def dma_stream(self, request: str):
+        """The enabled stream that serves a request, or None."""
+        if self.dma_active:
+            for dma in self._controllers():
+                stream = dma.stream_for(request)
+                if stream is not None:
+                    return stream
+        return None
+
+    def dma_left(self, request: str) -> int | None:
+        stream = self.dma_stream(request)
+        return stream.ndtr if stream else None
+
+    def _controller(self, stream):
+        return next(dma for dma in self._controllers() if stream in dma.streams)
+
+    def dma_push(self, stream, values: list[int], times: int) -> None:
+        self._controller(stream).push(stream, values, times)
+
+    def dma_until_flag(self, stream) -> int | None:
+        """Items until the next half or full round that somebody waits for."""
+        dma = self._controller(stream)
+        if not (stream.cr & (dma.IE[1] | dma.IE[2]) or stream.polled):
+            return None
+        half = (stream.total + 1) // 2
+        return half - stream.done if stream.done < half else stream.ndtr
+
+    def dma_pending(self, request: str) -> bool:
+        name, _, event = request.partition("_")
+        if name in self.timers:
+            return self.timers[name].dma_pending(event)
+        usart = self.usarts.get(name)
+        if usart is not None:
+            if event == "TX":
+                return bool(usart.cr3 & 0x80 and usart.txe and usart.cr1 & 0x2008 == 0x2008)
+            return bool(usart.cr3 & 0x40 and usart.rxne)
+        if name.startswith("DAC") and "DAC" in self.serial:
+            return self.serial["DAC"].dma_pending(name == "DAC2")
+        unit = self.serial.get(name)
+        if unit is None:
+            return False
+        return unit.dma_pending() if name.startswith("ADC") else unit.dma_pending(event)
+
+    def dma_taken(self, request: str) -> None:
+        name, _, event = request.partition("_")
+        if name in self.timers:
+            self.timers[name].dma_taken(event)
+        elif name.startswith("DAC"):
+            self.serial["DAC"].dma_taken(name == "DAC2")
+        elif name.startswith("ADC"):
+            self.serial[name].dma_taken()
+
+    def _refresh(self) -> None:
+        self._refreshing = True
+        try:
+            super()._refresh()
+            for name in ("TIM1", "TIM8"):
+                timer = self.timers.get(name)
+                if timer is not None and timer.ccer & 0x444:            # CH1N to CH3N
+                    for ch in (4, 5, 6):
+                        self._drive_alternate(self.pwm_pins.get((name, ch), ()), timer.pwm_level(ch), self.cycles)
+            if self.dma_active:
+                for _ in range(64):             # a transfer may raise the next request at once
+                    moved = False
+                    for dma in self._controllers():
+                        moved |= dma.serve()
+                    if not moved:
+                        break
+                    super()._refresh()
+        finally:
+            self._refreshing = False
+
+    # Events between units ------------------------------------------------------
+    def event_at(self, cycle: int) -> None:
+        """A unit has something to do at `cycle`, perhaps earlier than what is planned."""
+        if cycle < self._due:
+            self._due = cycle
+            if not self._refreshing:
+                self._dirty = True
+
+    def look_at_circuit(self) -> None:
+        """A voltage is about to be measured by the program: the pin changes so far have to be solved first."""
+        if self.lockstep and self.pin_events and not self._refreshing:
+            raise _SyncNeeded
+
+    def pins_changed(self) -> None:
+        self.pin_events.append((self.cycles, "GPIOA", 0))
+
+    def is_input_register(self, address: int) -> bool:
+        """An input data register of GPIO, whose read may wait for the circuit."""
+        return self.waits(address)
+
+    def trigger(self, event: str) -> None:
+        """A timer reports an event that a converter may wait for."""
+        for name in ("ADC1", "ADC2", "DAC"):
+            unit = self.serial.get(name)
+            if unit is not None:
+                unit.trigger(event, self.cycles)
+
+    def triggers_changed(self) -> None:
+        wanted = [event for name in ("ADC1", "ADC2", "DAC") if name in self.serial for event in self.serial[name].triggers()]
+        for name, timer in self.timers.items():
+            timer.listened = any(event.startswith(f"{name}_") for event in wanted)
+            timer.hook()
+
+    def converting(self) -> bool:
+        return any(self.serial[name].next != _NEVER for name in ("ADC1", "ADC2") if name in self.serial)
+
+    # Edges on inputs -------------------------------------------------------------
+    def _watch(self) -> None:
+        """Note which pins have to tell a unit of their edges."""
+        watchers: dict[str, list] = {}
+        for unit in self.serial.values():
+            for port, bit, role in unit.watched():
+                watchers.setdefault(port, []).append((bit, unit, role))
+                level = self.gpio[port].ext_in >> bit & 1
+                if hasattr(unit, "target") and unit.name.startswith("I2C") and unit.target.state == "idle":
+                    setattr(unit.target, role.lower(), level)
+        for name, timer in self.timers.items():
+            for channel in timer.inputs():
+                for port, bit, function in self.pwm_pins.get((name, channel), ()):
+                    if self._is_input(port, bit, function):
+                        watchers.setdefault(port, []).append((bit, timer, channel))
+                        timer.levels[channel] = self.gpio[port].ext_in >> bit & 1
+        self._watchers = watchers
+
+    def set_port_input(self, port_name: str, value: int) -> None:
+        port = self.gpio[port_name]
+        old = port.ext_in
+        if value == old:
+            return
+        if self._watchers is None:                          # before the level changes, or this edge goes unheard
+            self._watch()
+        super().set_port_input(port_name, value)
+        changed = old ^ value
+        for bit, unit, role in self._watchers.get(port_name, ()):
+            if changed >> bit & 1:
+                level = value >> bit & 1
+                cycle = self.cycles if self.edge_cycle is None else self.edge_cycle
+                if type(role) is int:
+                    unit.input(role, level, self.cycles)
+                else:
+                    unit.edge(role, level, cycle)
+                self._dirty = True
+
+    def targets(self) -> list[tuple[str, int]]:
+        """(port, bit) of the pins of units that are set up as I2C or SPI targets."""
+        out = []
+        for unit in self.serial.values():
+            name = getattr(unit, "name", "")
+            if name.startswith("SPI") and unit.is_target and unit.on():
+                out += [pin for role in ("SCK", "MISO", "MOSI") for pin in unit.pins(role)]
+            elif name.startswith("I2C") and unit.on() and unit.cr1 & 0x400 and unit.oar1 & 0x3FF:
+                out += [pin for role in ("SCL", "SDA") for pin in unit.pins(role)]
+        return out
+
+    # Resets ----------------------------------------------------------------------
+    def watchdog_reset(self, name: str, flag: int) -> None:
+        self.warm_reset(flag)
+        self.note(f"{name}: the watchdog has reset the chip")
+
+    def warm_reset(self, flag: int) -> None:
+        """A reset that the chip makes itself: time, the backup domain and the causes of earlier resets stay."""
+        cycles, warnings, sent = self.cycles, list(self.warnings), bytes(self.uart_tx)
+        causes = self.rcc.get(self.csr, 0) & 0xFE000000
+        kept = {off: self.rcc[off] for off in self.backup if off in self.rcc}
+        self._warm = True
+        try:
+            self.reset()
+        finally:
+            self._warm = False
+        self.cycles = self._systick_sync = cycles
+        for timer in self.timers.values():
+            timer.sync = cycles
+        self.warnings[:] = warnings
+        self.uart_tx[:] = sent
+        self.rcc.update(kept)
+        self.rcc[self.csr] = self.rcc.get(self.csr, 0) & 0x01FFFFFF | causes | flag
+        self.pins_changed()
+
+    def reset(self) -> None:
+        keep = [unit for unit in getattr(self, "serial", {}).values() if self._warm and getattr(unit, "keeps", False)]
+        saved = [dict(vars(unit)) for unit in keep]
+        super().reset()
+        for unit, state in zip(keep, saved):
+            vars(unit).update(state)
+        self.dma_active = False
+        self._watchers = None
+
+    def _rcc_write(self, off: int, value: int) -> None:
+        if off == self.csr and value & 1 << 24:             # RMVF clears the causes
+            value &= 0x00FFFFFF
+        elif off == self.csr:
+            value = value & 0x01FFFFFF | self.rcc.get(off, 0) & 0xFE000000
+        super()._rcc_write(off, value)
+
+    def _scs_write(self, addr: int, value: int) -> None:
+        if addr == 0xE000ED0C and value >> 16 == 0x05FA and value & 4:          # SYSRESETREQ
+            self.warm_reset(1 << 28)
+            return
+        super()._scs_write(addr, value)
+
+    # Analog outputs --------------------------------------------------------------
+    def analog_drive(self, port_name: str, bit: int) -> tuple[float, bool] | None:
+        """(fraction of VDDA, buffered) of a pin that a DAC drives."""
+        dac = self.serial.get("DAC")
+        if dac is None or port_name != "GPIOA" or bit not in (4, 5):
+            return None
+        return dac.output(bit - 4)
 
     # Pins ----------------------------------------------------------------------
     def receiving(self, port_name: str, bit: int) -> str | None:
         """The USART whose receiver listens to this pin."""
         for name, pins in self.rx_pins.items():
             for port, number, function in pins:
-                if (port, number) == (port_name, bit) and self.usarts[name].cr1 & 0x2004 == 0x2004 \
+                if (port, number) == (port_name, bit) and name in self.usarts and self.usarts[name].cr1 & 0x2004 == 0x2004 \
                         and self._is_input(port_name, bit, function):
                     return name
         return None
@@ -352,11 +472,16 @@ _DEBUG_PINS = {("GPIOA", 13): (1, "SWDIO", (4,)), ("GPIOA", 14): (-1, "SWCLK", (
                ("GPIOB", 3): (0, "JTDO", (2, 4)), ("GPIOB", 4): (1, "NJTRST", (1, 2, 4))}
 
 
+# CH1N to CH3N of TIM1 for the values of TIM1_REMAP
+_F1_COMPLEMENTS = {0: ("PB13", "PB14", "PB15"), 1: ("PA7", "PB0", "PB1")}
+
+
 class STM32F1Core(_ChipCore):
     m3, cpuid = True, 0x411FC231
     CLOCKS, CFGR, MUX = _F1_CLOCKS, 0x04, "AFIO"
     OUTPUTS = (0x0C, 0x10, 0x14)
     size_register = 0x1FFFF7E0
+    id_register = 0x1FFFF7E8
     rcc_base = 0x40021000
     rcc_reset = {0x00: 0x83, 0x14: 0x14, 0x24: 0x0C000000, -1: 1}
     write_only = frozenset((*(0x40010800 + 0x400 * i + off for i in range(5) for off in (0x10, 0x14)), 0x40010414))
@@ -367,15 +492,18 @@ class STM32F1Core(_ChipCore):
     def _make_units(self) -> None:
         self.gpio = {name: F1Port() for name in _PORTS}
         self._make_timers()
-        no_pins = {"SCK": (), "MISO": (), "MOSI": ()}
+        no_pins = {"SCK": (), "MISO": (), "MOSI": (), "NSS": ()}
         self.serial = {
             "I2C1": I2cUnit(self, PINS={"SCL": (), "SDA": ()}, pin_hint="an alternate function open-drain output"),
             "I2C2": I2cUnit(self, name="I2C2", PINS={"SCL": (("GPIOB", 10),), "SDA": (("GPIOB", 11),)}, irq=(33, 34),
                             pin_hint="an alternate function open-drain output"),
             "SPI1": SpiUnit(self, PINS=no_pins, pin_hint="an alternate function output"),
-            "SPI2": SpiUnit(self, name="SPI2", PINS={"SCK": (("GPIOB", 13),), "MISO": (("GPIOB", 14),), "MOSI": (("GPIOB", 15),)},
+            "SPI2": SpiUnit(self, name="SPI2", PINS={"SCK": (("GPIOB", 13),), "MISO": (("GPIOB", 14),), "MOSI": (("GPIOB", 15),),
+                                                     "NSS": (("GPIOB", 12),)},
                             irq=(36,), apb=1, pin_hint="an alternate function output"),
-            "ADC1": _F1Adc(self), "ADC2": _F1Adc(self, name="ADC2"), "AFIO": _Afio(self), "EXTI": _Exti(self), "FLASH": _Flash(self)}
+            "ADC1": F1Adc(self), "ADC2": F1Adc(self, name="ADC2"), "AFIO": _Afio(self), "EXTI": _Exti(self), "FLASH": _Flash(self),
+            "CRC": Crc(self), "IWDG": Iwdg(self, lsi=40000.0), "WWDG": Wwdg(self), "PWR": Pwr(self), "BKP": Bkp(self),
+            "RTC": F1Rtc(self), "DMA1": F1Dma(self)}
         self._map()
 
     def reset(self) -> None:
@@ -393,8 +521,11 @@ class STM32F1Core(_ChipCore):
             pins[name] = choices.get(value, choices[0])
         self.tx_pins = {name: _ports(pins[name][0]) for name in self.usarts}
         self.rx_pins = {name: _ports(pins[name][1]) for name in self.usarts}
-        self.pwm_pins = {(name, ch): (_port(pin),) for name in self.timers for ch, pin in enumerate(pins[name])}
-        self.serial["SPI1"].PINS = {role: (_port(pin)[:2],) for role, pin in zip(("SCK", "MISO", "MOSI"), pins["SPI1"])}
+        self.pwm_pins = {(name, ch): (_port(pin),) for name in self.timers for ch, pin in enumerate(pins.get(name, ()))}
+        complements = _F1_COMPLEMENTS.get(mapr >> 6 & 3, ())
+        self.pwm_pins.update({("TIM1", 4 + ch): (_port(pin),) for ch, pin in enumerate(complements)})
+        spi = dict(zip(("SCK", "MISO", "MOSI"), pins["SPI1"]), NSS="PA15" if mapr & 1 else "PA4")
+        self.serial["SPI1"].PINS = {role: (_port(pin)[:2],) for role, pin in spi.items()}
         self.serial["I2C1"].PINS = {role: (_port(pin)[:2],) for role, pin in zip(("SCL", "SDA"), pins["I2C1"])}
         debug = mapr >> 24 & 7
         self.held = {pin for pin, (_, _, free) in _DEBUG_PINS.items() if debug not in free}
@@ -437,7 +568,7 @@ class STM32F1Core(_ChipCore):
     # Pins ----------------------------------------------------------------------
     def selects(self, port_name: str, bit: int, function: int, unit, role: str) -> bool:
         config = self.gpio[port_name].config(bit)
-        if role == "MISO":                  # an input, not an alternate function
+        if role in unit.input_roles():      # an input, not an alternate function
             return config in (4, 8)
         return bool(config & 3 and config & 8)
 
@@ -492,6 +623,9 @@ class STM32F4Core(_ChipCore):
     CLOCKS = _F4_CLOCKS
     OUTPUTS = (0x14, 0x18)
     size_register = 0x1FFF7A22
+    id_register = 0x1FFF7A10
+    csr, backup = 0x74, (0x70,)
+    rcc_reset = {**CortexMCore.rcc_reset, 0x74: 0x0E000000}
     write_only = frozenset((*(0x40020000 + 0x400 * i + 0x18 for i in range(5)), 0x40013C14))
 
     def __init__(self, name: str = "STM32F411CE", clock_hz: float = 16e6, strict_clock_gate: bool = True) -> None:
@@ -500,20 +634,36 @@ class STM32F4Core(_ChipCore):
     def _make_units(self) -> None:
         self.gpio = {name: GPIOPort() for name in _PORTS}
         self._make_timers()
-        self.serial = {"I2C1": I2cUnit(self), "SPI1": SpiUnit(self), "SYSCFG": _Mux(self), "EXTI": _Exti(self), "FLASH": _Flash(self)}
-        more = self.chip.name[:9] != "STM32F405"            # USART6 on PA11 and PA12 is for the F401 and F411 only
+        spi2 = {"SCK": _wires("PB10 PB13"), "MISO": _wires("PB14 PC2"), "MOSI": _wires("PB15 PC3"), "NSS": _wires("PB12 PB9")}
+        spi3 = {"SCK": _wires("PB3 PC10"), "MISO": _wires("PB4 PC11"), "MOSI": _wires("PB5 PC12"), "NSS": _wires("PA4 PA15")}
+        units = {"I2C1": I2cUnit(self), "I2C2": I2cUnit(self, name="I2C2", PINS={"SCL": _wires("PB10"), "SDA": _wires("PB11")}, irq=(33, 34)),
+                 "I2C3": I2cUnit(self, name="I2C3", PINS={"SCL": _wires("PA8"), "SDA": _wires("PC9")}, irq=(72, 73)),
+                 "SPI1": SpiUnit(self), "SPI2": SpiUnit(self, name="SPI2", PINS=spi2, irq=(36,), apb=1),
+                 "SPI3": SpiUnit(self, name="SPI3", PINS=spi3, irq=(51,), apb=1, FUNCTION=6, pin_hint="the alternate function AF6"),
+                 "SYSCFG": _Mux(self), "EXTI": _Exti(self), "FLASH": _Flash(self), "ADC1": F4Adc(self), "CRC": Crc(self), "IWDG": Iwdg(self),
+                 "WWDG": Wwdg(self), "PWR": Pwr(self), "RTC": F4Rtc(self), "DAC": Dac(self), "DMA1": F4Dma(self),
+                 "DMA2": F4Dma(self, name="DMA2", irq=(56, 57, 58, 59, 60, 68, 69, 70))}
+        self.serial = {name: unit for name, unit in units.items() if name in self.chip.units}
+        more = self.chip.name[:9] not in ("STM32F405", "STM32F407")     # USART6 on PA11 and PA12 is for the F401 and F411 only
         self.tx_pins = {"USART1": _ports("PA9:7 PB6:7"), "USART2": _ports("PA2:7 PD5:7"), "USART3": _ports("PB10:7 PC10:7 PD8:7"),
-                        "USART6": _ports("PC6:8 PA11:8" if more else "PC6:8")}
+                        "USART6": _ports("PC6:8 PA11:8" if more else "PC6:8"), "UART4": _ports("PA0:8 PC10:8"), "UART5": _ports("PC12:8")}
         self.rx_pins = {"USART1": _ports("PA10:7 PB7:7"), "USART2": _ports("PA3:7 PD6:7"), "USART3": _ports("PB11:7 PC11:7 PC5:7 PD9:7"),
-                        "USART6": _ports("PC7:8 PA12:8" if more else "PC7:8")}
+                        "USART6": _ports("PC7:8 PA12:8" if more else "PC7:8"), "UART4": _ports("PA1:8 PC11:8"), "UART5": _ports("PD2:8")}
         self.tx_pins = {name: pins for name, pins in self.tx_pins.items() if name in self.usarts}
         self.rx_pins = {name: pins for name, pins in self.rx_pins.items() if name in self.usarts}
-        self.pwm_pins = {**{key: pins for key, pins in _PWM_PINS.items() if key[0] in self.timers},
-                         **{("TIM1", ch): _ports(f"PA{8 + ch}:1") for ch in range(4)}}
+        more_pins = {("TIM1", ch): f"PA{8 + ch}:1" for ch in range(4)}
+        more_pins |= {("TIM8", ch): f"PC{6 + ch}:3" for ch in range(4)}
+        more_pins |= {("TIM9", 0): "PA2:3", ("TIM9", 1): "PA3:3", ("TIM10", 0): "PB8:3", ("TIM11", 0): "PB9:3", ("TIM12", 0): "PB14:9",
+                      ("TIM12", 1): "PB15:9", ("TIM13", 0): "PA6:9", ("TIM14", 0): "PA7:9", ("TIM1", 4): "PA7:1 PB13:1",
+                      ("TIM1", 5): "PB0:1 PB14:1", ("TIM1", 6): "PB1:1 PB15:1", ("TIM8", 4): "PA5:3 PA7:3", ("TIM8", 5): "PB0:3 PB14:3",
+                      ("TIM8", 6): "PB1:3 PB15:3"}
+        pins = {**_PWM_PINS, **{key: _ports(text) for key, text in more_pins.items()}}
+        self.pwm_pins = {key: places for key, places in pins.items() if key[0] in self.timers}
         self._map()
 
     def reset(self) -> None:
         super().reset()
+        self._watchers = None
         for name, moder, pupdr, ospeedr in (("GPIOA", 0xA8000000, 0x64000000, 0x0C000000), ("GPIOB", 0x280, 0x100, 0xC0)):
             port = self.gpio[name]          # the debug pins start in their alternate function
             port.moder, port.pupdr, port.ospeedr = moder, pupdr, ospeedr

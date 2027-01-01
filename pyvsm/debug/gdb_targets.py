@@ -415,10 +415,12 @@ class AvrTarget(CoreTarget):
 
 
 def make_target(session, ref: str) -> CoreTarget:
-    from ..live.cores import AvrLive, CortexLive, Msp430Live
+    from ..live.cores import AvrLive, CortexLive, Msp430Live, PicLive
     core = session.cores.get(ref)
     if core is None:
         raise ValueError(f"{ref} is not a controller of this circuit (controllers: {', '.join(session.cores) or 'none'})")
+    if isinstance(core, PicLive):                          # GDB and LLDB have no PIC architecture
+        raise ValueError(f"{ref}: there is no GDB port for a PIC; use the source view")
     for kind, target in ((CortexLive, CortexTarget), (Msp430Live, Msp430Target), (AvrLive, AvrTarget)):
         if isinstance(core, kind):
             return target(session, ref)

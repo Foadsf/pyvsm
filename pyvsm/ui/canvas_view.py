@@ -10,6 +10,8 @@ from .graphics_items import ComponentItem
 from ..model.types import ComponentKind
 from .themes import theme_color
 
+WHEEL_IN_A_RUN = {ComponentKind.ROTARY_ENCODER, ComponentKind.TMP36, ComponentKind.LDR}       # while editing the wheel zooms
+
 
 class CircuitView(QGraphicsView):
     viewport_changed = Signal()
@@ -77,9 +79,12 @@ class CircuitView(QGraphicsView):
         self.setCursor(Qt.CrossCursor)
 
     def wheelEvent(self, ev) -> None:
-        item = self.itemAt(ev.position().toPoint())
-        if isinstance(item, ComponentItem) and item.comp.kind == ComponentKind.POTENTIOMETER:
-            super().wheelEvent(ev)       # pot handles the wheel itself
+        at = ev.position().toPoint()
+        item = self.itemAt(at)
+        item = self.scene().operated_under(self.mapToScene(at), item) or item
+        if isinstance(item, ComponentItem) and (item.comp.kind == ComponentKind.POTENTIOMETER
+                                                or item.comp.kind in WHEEL_IN_A_RUN and self.scene().interactive):
+            super().wheelEvent(ev)       # the part handles the wheel itself
             return
         self.zoom(self.ZOOM_STEP if ev.angleDelta().y() > 0 else 1 / self.ZOOM_STEP)
 

@@ -1,6 +1,6 @@
 # Parts library
 
-Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 151 kinds of part and 570 part numbers (287 logic packages, 24 AVR, 8 STM32, 7 MSP430 and 6 8051 chips, 10 EEPROM sizes, the rest analog).
+Pick Devices (Ctrl+P) finds parts by part number, by words and by category; the search box of the object list does the same. A part number places the kind of part that models it, with its values and its name. There are 175 kinds of part and 617 part numbers (287 logic packages, 36 PIC, 24 AVR, 8 STM32, 7 MSP430 and 6 8051 chips, 21 EEPROM sizes, the rest analog).
 
 ## 74 and 4000 series logic
 
@@ -109,4 +109,4 @@ The I2C EEPROM kind takes `chip` 24C01 to 24C512. Chips up to 24C16 have one add
 
 ## Not there yet
 
-4046 PLL; TRS232 and RS-485 line drivers; 25xx SPI and 93xx Microwire EEPROM, 23LC1024 SRAM; DS1302; PCF8575, PCA9555, MCP23008, MCP23S17; ADC0804/0808/0831, TLC549, PCF8591, ADS1110, MCP3421, MCP300x/320x other than the 3008 and 3208; DAC0808/0832, TLC5615, MCP4921, MCP48xx, AD5160; DS1621, TC74, TMP102, DS18S20, SHT21, BMP085; L298, A4988; ILI9341, ST7735, PCD8544, KS0108 displays, WS2812; joystick, rotary encoder, PIR and other analog sensors, microphone; AC meters; coupled inductors with more than two windings; photodiode, phototransistor, solar cell; OTA (LM13700), audio amplifiers (LM386), switching regulator ICs.
+4046 PLL; TRS232 and RS-485 line drivers; 93xx Microwire EEPROM; PCA9555; ADC0804/0808/0831, TLC549, ADS1110, MCP3421, MCP300x/320x other than the 3008 and 3208; DAC0808/0832, TLC5615, MCP4921, MCP48xx, AD5160; DS1621, TC74, DS18S20, SHT21, BMP085; L298, A4988; T6963 and SH1106 displays; nRF24L01; gas, flame and other analog sensors, microphone; AC meters; coupled inductors with more than two windings; photodiode, phototransistor, solar cell; OTA (LM13700), audio amplifiers (LM386), switching regulator ICs.

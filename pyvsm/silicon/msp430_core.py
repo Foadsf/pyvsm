@@ -4,11 +4,12 @@ CPU: the complete MSP430 instruction set (27 core instructions, all addressing m
 the cycle counts of the MSP430x2xx family guide, interrupts and the low-power modes.
 Peripherals: ports P1/P2 with interrupts, Timer0_A3 and Timer1_A3 (up, continuous, up/down;
 compare outputs), ADC10, USCI_A0 as UART with real bit timing on TXD or as SPI, USCI_B0 as I2C or
-SPI (`msp430_usci.py`; both as controllers only), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
+SPI (`msp430_usci.py`; both also as targets), and the watchdog, which runs after reset as on the chip. An illegal instruction raises `MSP430Error`.
 
 MCLK = SMCLK = `clock_hz`; ACLK is 32768 Hz. The DCO registers do not change the clock.
 
-Code that runs often becomes Python functions (`msp430_translate.py`) with the same results.
+With the compiled library (`native/msp430.c`) most instructions run there. Without it, code that runs often becomes
+Python functions (`msp430_translate.py`). Both give the same results.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import struct
 from .block_translate import LOOK, Translator
 from .msp430_translate import Msp430Generator
 from .msp430_usci import UsciB0, UsciSpi
+from .native import msp430 as accelerated
 
 SR_C, SR_Z, SR_N, SR_GIE, SR_CPUOFF, SR_V = 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0100
 _NEVER = 1 << 62
@@ -45,6 +47,8 @@ class _SyncNeeded(Exception):
 class MSP430Core(Translator):
     generator = Msp430Generator
     ram_end = 0x1000            # writes at or above it leave the translated code; `msp430_variants.py` has smaller chips
+    native = True               # use the compiled library, if there is one
+    _context = None             # what that library needs to know about this core; False without one
 
     def __init__(self, variant: str = "MSP430G2553", clock_hz: float = 1e6) -> None:
         self.variant, self.clock_hz = variant, clock_hz
@@ -525,6 +529,59 @@ class MSP430Core(Translator):
         self.interrupt_depth += 1
         return True
 
+    # ------------------------------------------------------ the compiled library
+    def forget(self) -> None:
+        super().forget()
+        self._context = None
+
+    def accelerator(self):
+        """The compiled core for this one, or None; `translate = False` asks for the interpreter alone."""
+        if not (self.native and self.translate):
+            return None
+        context = self._context
+        if context is None or context is not False and not context.fits(self):
+            context = self._context = accelerated.context(self) or False
+        return context or None
+
+    def run_native(self, context, limit: int) -> None:
+        """``run_blocks`` with the compiled library. It runs what it can, asks for the peripheral registers,
+        and leaves the rest to the interpreter."""
+        stops = self._breakpoints
+        while self.cycles < limit and not self._dirty:
+            context.store(self, limit)
+            why = context.go()
+            while why in (accelerated.LOAD, accelerated.STORE):
+                address, size, value = context.access()
+                self.cycles = context.cycles()          # for the peripheral
+                self._started = True
+                try:
+                    if why == accelerated.STORE:
+                        self.write8(address, value) if size == 1 else self.write16(address, value)
+                    else:
+                        value = self.read8(address) if size == 1 else self.read16(address)
+                except _SyncNeeded:
+                    context.load(self)                  # the state is that before the instruction
+                    raise
+                except Exception:
+                    context.load(self)
+                    self.step()                         # the fault again, with the state the interpreter leaves
+                    raise
+                context.reply(self, why == accelerated.STORE, value)
+                why = context.go()
+            context.load(self)
+            if why == accelerated.LIMIT:
+                return
+            if why == accelerated.LOOK:                 # RETI, or a write to SR: interrupts and sleep modes
+                self._dirty = self._dirty or LOOK
+                return
+            pc = self.regs[0]
+            if stops and pc in stops and pc != self.skip:
+                self.skip, self.stopped = pc, True
+                return
+            self.step()
+            if pc == self.skip:
+                self.skip = -1
+
     # --------------------------------------------------------------- execution
     def _push(self, value: int) -> None:
         self.regs[1] = self.regs[1] - 2 & 0xFFFF
@@ -704,7 +761,11 @@ class MSP430Core(Translator):
                 continue
             try:
                 if watch is None:
-                    self.run_blocks(limit)
+                    context = self.accelerator()
+                    if context is None:
+                        self.run_blocks(limit)
+                    else:
+                        self.run_native(context, limit)
                     continue
                 while self.cycles < limit and not self._dirty:
                     pc = r[0]

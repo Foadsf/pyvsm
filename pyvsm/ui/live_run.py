@@ -8,6 +8,7 @@ from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from ..live import LiveClient, LiveStore
+from ..live.contacts import HOLD_S
 
 POLL_MS = 15
 
@@ -50,7 +51,7 @@ class LiveRun(QObject):
         self.close()
         self.store, self._steps, self._shown_steps = LiveStore(), 0, 0
         self.client = LiveClient(circuit, base_dir, run=run, speed=self.speed, breakpoints=breakpoints, source=True,
-                                 only_connected=True, gdb=self.gdb)
+                                 only_connected=True, gdb=self.gdb, contact_s=HOLD_S)
         self._timer.start()
 
     def set_speed(self, speed: float) -> None:

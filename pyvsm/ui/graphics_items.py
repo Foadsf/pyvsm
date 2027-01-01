@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject
                                QStyleOptionGraphicsItem, QWidget)
 
 from ..model import (BUILT_IN_MCUS, DEVICE_KINDS, MCU_KINDS, SEGMENTS, ComponentInstance, ComponentKind as K, chip_name,
-                     format_si, hierarchy, user_devices)
+                     format_si, hierarchy, parse_spice_value, user_devices)
 from ..model import packages
 from ..model.part_numbers import LEDS, TABLES
 from . import analog_symbols, unit_symbols
@@ -22,6 +22,9 @@ from .sheet_symbol import draw_sheet_symbol, values_text
 from .themes import THEMES, readable, theme_color, tint
 
 GRID = 20
+# Parts that the mouse operates during a run.
+OPERATED = frozenset((K.SWITCH, K.PUSHBUTTON, K.LOGIC_STATE, K.POTENTIOMETER, K.KEYPAD_4X4, K.DIP_SWITCH_4,
+                      K.ROTARY_ENCODER, K.JOYSTICK, K.PIR_SENSOR))
 _LABEL_WIDTH = 232          # of the 240 in `ComponentItem._label_area`
 INK, BODY, ACCENT, LABEL, WIRE_IDLE = (QColor(getattr(THEMES["Modern Light"], name))       # see apply_canvas_palette
                                        for name in ("ink", "body", "accent", "label", "wire_idle"))
@@ -273,6 +276,8 @@ class ComponentItem(QGraphicsObject):
             self._rect = drawn_rect(comp)
         self._outline = self._measure()
         self._drag_pot = False
+        self._drag_stick = None             # where the mouse took hold of a joystick
+        self._release = None                # what letting go of the mouse button sets
 
     def adopt(self, comp: ComponentInstance) -> None:
         """Show another state of the same part: moved, or with other values."""
@@ -344,8 +349,14 @@ class ComponentItem(QGraphicsObject):
         return QRectF(center.x() - 34, self._rect.top() - 28, 240, 18).united(
             QRectF(center.x() - 34, self._rect.bottom() - 8, 240, 18))
 
+    # The cap of a button, the arm of a switch and the field of a logic state reach beyond the space around their pins.
+    _HANDLES = {K.PUSHBUTTON: QRectF(-40, -24, 80, 32), K.SWITCH: QRectF(-40, -17, 80, 25), K.LOGIC_STATE: QRectF(-29, -18, 69, 36)}
+
     def shape(self) -> QPainterPath:
         path = QPainterPath()
+        if self.comp.kind in self._HANDLES:
+            path.addRect(self._HANDLES[self.comp.kind])
+            return path
         inner = self._rect.adjusted(14, 14, -14, -14) if self.comp.kind not in (K.GND,) else self._rect
         path.addRect(inner if inner.width() > 8 and inner.height() > 8 else self._rect)
         return path
@@ -1356,6 +1367,16 @@ class ComponentItem(QGraphicsObject):
     _draw_atmega2560 = _draw_atmega1284p
     _draw_atmega32u4 = _draw_atmega1284p
 
+    def _draw_pic16f628a(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.save()                                            # as the large AVRs: no room for a line between the pin names
+        p.rotate(-90)
+        p.drawText(QRectF(-80, -9, 160, 18), Qt.AlignCenter, chip_name(self.comp))
+        p.restore()
+
+    _draw_pic16f676 = _draw_pic16f690 = _draw_pic16f876a = _draw_pic16f877a = _draw_pic18f2550 = _draw_pic16f628a
+
     def _draw_attiny85(self, p, col):
         self._draw_logic_box(p, col)                        # the few pins leave room above the body for the name
         p.setFont(QFont("Consolas", 8, QFont.Bold))
@@ -1525,12 +1546,25 @@ class ComponentItem(QGraphicsObject):
     def mousePressEvent(self, ev):
         sc = self._scene_ref
         if sc.interactive and ev.button() == Qt.LeftButton:
+            if sc.operated_under(ev.scenePos(), self) is not None:
+                ev.ignore()                     # the click goes on to the part below the label
+                return
             if self.comp.kind == K.SWITCH:
                 sc.circuit.set_param(self.ref, "closed", not self.comp.params["closed"], record=False)
                 ev.accept()
                 return
-            if self.comp.kind == K.PUSHBUTTON:
-                sc.circuit.set_param(self.ref, "pressed", True, record=False)
+            stays = bool(ev.modifiers() & Qt.ControlModifier)       # for two keys at once, or hands that are needed elsewhere
+            if self.comp.kind == K.PIR_SENSOR:
+                sc.circuit.set_param(self.ref, "motion", not self.comp.params["motion"], record=False)
+                ev.accept()
+                return
+            if self.comp.kind == K.JOYSTICK and not stays:
+                self._drag_stick, self._stick_moved = ev.pos(), False       # dragging moves the stick, a click without it presses the button
+                ev.accept()
+                return
+            if self.comp.kind in (K.PUSHBUTTON, K.ROTARY_ENCODER, K.JOYSTICK):
+                sc.circuit.set_param(self.ref, "pressed", not self.comp.params["pressed"] if stays else True, record=False)
+                self._release = None if stays else ("pressed", False)
                 ev.accept()
                 return
             if self.comp.kind == K.LOGIC_STATE:
@@ -1548,8 +1582,9 @@ class ComponentItem(QGraphicsObject):
                 row_i = int((ly + 66) // 39)
                 if 0 <= row_i < 4 and 0 <= col_i < 4:
                     k = self._KEYPAD_KEYS[row_i][col_i]
-                    cur = str(self.comp.params.get("pressed_key", "NONE"))
-                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if cur == k else k, record=False)
+                    held = str(self.comp.params.get("pressed_key", "NONE")) == k
+                    sc.circuit.set_param(self.ref, "pressed_key", "NONE" if stays and held else k, record=False)
+                    self._release = None if stays else ("pressed_key", "NONE")
                     ev.accept()
                     return
             if self.comp.kind == K.DIP_SWITCH_4:
@@ -1567,12 +1602,32 @@ class ComponentItem(QGraphicsObject):
             self._set_alpha_from(ev.pos())
             ev.accept()
             return
+        if self._drag_stick is not None:
+            # A click may tremble by a few pixels of the screen, at any magnification.
+            self._stick_moved |= (ev.screenPos() - ev.buttonDownScreenPos(Qt.LeftButton)).manhattanLength() > 4
+            if self._stick_moved:
+                self._set_stick_from(ev.pos())
+            ev.accept()
+            return
         super().mouseMoveEvent(ev)
+
+    def _set_stick_from(self, pos) -> None:
+        """40 units of the sheet are the full way; up is positive."""
+        x, y = (max(-100, min(100, round(2.5 * way))) for way in (pos.x() - self._drag_stick.x(), self._drag_stick.y() - pos.y()))
+        self._scene_ref.circuit.set_params(self.ref, {"x": str(x), "y": str(y)}, record=False)
 
     def mouseReleaseEvent(self, ev):
         self._drag_pot = False
-        if self._scene_ref.interactive and self.comp.kind == K.PUSHBUTTON and self.comp.params.get("pressed"):
-            self._scene_ref.circuit.set_param(self.ref, "pressed", False, record=False)
+        if self._drag_stick is not None:
+            self._drag_stick = None
+            if self._stick_moved:                                       # the stick springs back
+                self._scene_ref.circuit.set_params(self.ref, {"x": "0", "y": "0"}, record=False)
+            else:
+                self._scene_ref.circuit.set_param(self.ref, "pressed", True, record=False)
+                self._scene_ref.circuit.set_param(self.ref, "pressed", False, record=False)
+        released, self._release = self._release, None
+        if released:                                # also when the run has ended meanwhile
+            self._scene_ref.circuit.set_param(self.ref, *released, record=False)
         super().mouseReleaseEvent(ev)
 
     def wheelEvent(self, ev):
@@ -1580,6 +1635,11 @@ class ComponentItem(QGraphicsObject):
         if self.comp.kind == K.POTENTIOMETER:
             a = min(1.0, max(0.0, round(float(self.comp.params["alpha"]) + delta * 0.05, 4)))
             self._scene_ref.circuit.set_param(self.ref, "alpha", a, record=False)
+            ev.accept()
+            return
+        if self.comp.kind == K.ROTARY_ENCODER and self._scene_ref.interactive:
+            now = round(parse_spice_value(self.comp.params["position"]))
+            self._scene_ref.circuit.set_param(self.ref, "position", str(now + delta), record=False)
             ev.accept()
             return
         if self.comp.kind == K.TMP36:
@@ -1627,5 +1687,5 @@ def lit_segments(comp: ComponentInstance, pin_to_node: dict[str, str], volts: di
     return {s: sign * (level(s) - common) > SEGMENT_ON_V for s in SEGMENTS}
 
 
-__all__ = ["GRID", "to_px", "voltage_color", "WireItem", "JunctionDot", "ProbeItem", "ComponentItem",
+__all__ = ["GRID", "OPERATED", "to_px", "voltage_color", "WireItem", "JunctionDot", "ProbeItem", "ComponentItem",
            "led_level_from_current", "lit_segments", "SEGMENT_ON_V", "math"]
