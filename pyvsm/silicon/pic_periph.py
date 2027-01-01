@@ -23,7 +23,8 @@ _PCFG_8BIT = (0xFF, 0xFF, 0x1F, 0x1F, 0x0B, 0x0B, 0, 0)       # PIC16F7X
 # Registers that a reset other than power-on leaves as they are (or that the CPU sets itself).
 _KEPT = {"INDF", "PCL", "STATUS", "FSR", "INTCON", "FSR0L", "FSR0H", "FSR1L", "FSR1H", "TMR0", "TMR1L", "TMR1H", "TMR3L", "TMR3H",
          "ADRES", "ADRESL", "ADRESH", "EEDATA", "EEDATH", "EEADR", "EEADRH", "CCPR1L", "CCPR1H", "CCPR2L", "CCPR2H", "RCON",
-         "INDF0", "INDF1", "INDF2", "PRODL", "PRODH", "FSR2L", "FSR2H", "OSCCAL", "PCON"}
+         "INDF0", "INDF1", "INDF2", "PRODL", "PRODH", "FSR2L", "FSR2H", "OSCCAL", "PCON",
+         "T1CON", "T3CON", "T1GCON", "SSPBUF", "BORCON", "STKPTR"}                # unchanged: the reset tables of the data sheets
 
 
 class PicError(RuntimeError):
@@ -109,6 +110,19 @@ class Peripherals:
         self._code: list = [None] * chip.flash
         self._core_hooks()
         self._peripheral_hooks()
+        self._mask_hooks()
+
+    def _mask_hooks(self) -> None:
+        """Unimplemented bits stay 0 whatever the program writes."""
+        for name, mask in self.chip.masks.items():
+            address = self.R.get(name)
+            if address is None:
+                continue
+            hook = self._write[address]
+            if hook is None:
+                self._write[address] = lambda a, value, m=mask: self.mem.__setitem__(a, value & m)
+            else:
+                self._write[address] = lambda a, value, m=mask, h=hook: h(a, value & m)
 
     def _mclr_name(self) -> str | None:
         """The port pin that is also the reset input."""
@@ -147,18 +161,28 @@ class Peripherals:
         chip = self.chip
         for name in ("INTCON", "INTCON2", "INTCON3", "PIR1", "PIR2", "PIR3", "PIE1", "PIE2", "PIE3", "IPR1", "IPR2", "RCON"):
             self._hook(name, self._changed)
+        # The USART flags follow the registers; the program cannot write them (DS39582 10.2).
+        fixed = sum(1 << chip.flags[name][1] for name in ("TX", "RC") if name in chip.flags)
+        self._hook("PIR1", lambda a, value: self._changed(a, value & ~fixed | self.mem[a] & fixed))
+        if chip.changes == "edges":                 # IOCIF is the OR of the IOCxF bits, read only (DS41453 13.0)
+            self._hook("INTCON", lambda a, value: self._changed(a, value & 0xFE | self.mem[a] & 1))
         for letter in chip.ports:
             self._hook("PORT" + letter, self._write_port(letter), self._read_port(letter))
             self._hook("LAT" + letter, self._write_port(letter), lambda a, p=letter: self.lat[p])
             self._hook("TRIS" + letter, self._repin(letter))
             for name in ("WPU" + letter, "ANSEL" + letter, "IOC" + letter):
                 self._hook(name, self._repin(letter))
+        reset = self._mclr_name()
+        if reset and chip.family != "pic18":        # the pin of MCLR is an input only: its TRIS bit reads 1
+            self._hook("TRIS" + reset[0], self._repin(reset[0], 1 << int(reset[1])))
         for name in ("OPTION", "INTCON2"):
             self._hook(name, self._write_option)
         for name in ("ANSEL", "ANSELH", "ADCON1", "APFCON"):
             self._hook(name, self._write_analog_select)
         for name in ("IOCAF", "IOCBF"):
-            self._hook(name, self._changed)
+            self._hook(name, self._write_ioc_flags)
+        self._hook("BAUDCON", lambda a, value: self.mem.__setitem__(a, value & 0xBF | self.mem[a] & 0x40))   # RCIDL
+        self._hook("TMR0H", self._write_tmr0h)
         self._hook("T0CON", self._write_t0con)
         self._hook("TMR0", self._write_tmr0, lambda a: self.t0.get(self.cycles))
         self._hook("TMR0L", self._write_tmr0, self._read_tmr0l)
@@ -201,12 +225,21 @@ class Peripherals:
         self._pending_reset = None
         self.sleeping = self.defer = False
         self.irq = self.interrupt_depth = 0
-        self._reset_cpu(cause)
         chip = self.chip
+        counts = None
+        if cause != "power":                                # the timers and EECON1 keep what they hold
+            now = self.cycles
+            counts = (self.t0.get(now), {n: c.get(now) for n, c in self.t13.items()}, self._t16_high[0], self._get("TMR0H"),
+                      self._get("EECON1"))
+        self._reset_cpu(cause)
         if cause != "power":
             for name, address in self.R.items():            # the other registers keep their contents
-                if name not in _KEPT:
+                if name not in _KEPT or name in chip.cleared:
                     self.mem[address] = 0
+            eecon = counts[4]                               # WRERR: a write was broken off
+            self._put("EECON1", eecon & 0xC0 | (0x08 if eecon & 0x0A else 0))
+            if chip.config == "f2520":
+                self._put("T1CON", self._get("T1CON") & 0xBF)          # T1RUN
         for letter, mask in chip.ports.items():
             self._put("TRIS" + letter, mask)
         if cause == "power":
@@ -232,11 +265,16 @@ class Peripherals:
             self._put("OSCCON", 0x38 if self.enhanced else 0x40 if chip.family == "pic18" else
                       0 if chip.name in ("PIC16F88", "PIC16F819") else 0x60)
         self._put("WDTCON", 0x16 if self.enhanced else 0x08 if chip.family == "mid" else 0)
+        self._reset_values(cause)
         if chip.family == "pic18":
             # IPEN is cleared; RI, TO, PD, POR and BOR tell the cause of the reset.
             old = self.mem[self.R["RCON"]]
-            self._put("RCON", 0x1C if cause == "power" else old & 0x13 | 0x04 if cause == "wdt" else
-                      old & 0x03 | 0x0C if cause == "instruction" else old & 0x13 | 0x0C)
+            # Table "status bits and their significance" of DS39564 and DS39631: what is not said stays.
+            self._put("RCON", 0x1C if cause == "power" else old & 0x57 if cause == "wdt" else
+                      old & 0x4F if cause == "instruction" else old & 0x53 | 0x08 if cause == "sleep_mclr" else old & 0x5F)
+        for name, mask in chip.masks.items():
+            if name in self.R:
+                self.mem[self.R[name]] &= mask
         self.t0 = Counter(256)
         self.t13 = {n: Counter(65536) for n in (1, 3)}
         self.t2 = {n: Counter(256) for n in (2, 4, 6)}
@@ -262,17 +300,47 @@ class Peripherals:
         self.level = {letter: 0 for letter in chip.ports}
         self._comparator_out = [0, 0]
         self._sleep_frozen: list = []
+        if counts:
+            self.t0.value, values, high, shown = counts[:4]
+            for n, value in values.items():
+                self.t13[n].value = value
+            if chip.config == "f452":                       # TMR0H survives here, not on the PIC18F4520
+                self._t16_high[0] = high
+                self._put("TMR0H", shown)
         self._setup_t0()
+        if counts:
+            for n in (1, 3):
+                if n in chip.timers:
+                    self._t1_setup(n)
         self._plan_watchdog()
         self._pins_all()
         for letter in chip.ports:                           # the levels found now are no edges
             self._mismatch[letter] = self.level[letter]
-        self.mem[self.R["INTCON"]] &= 0xF8
+        # RBIF (bit 0) is not changed by a reset; IOCIF of the enhanced chips follows the flags cleared below.
+        self.mem[self.R["INTCON"]] &= 0xF8 if cause == "power" or chip.changes == "edges" else 0xF9
         if "INTCON3" in self.R:
             self.mem[self.R["INTCON3"]] &= 0xFC
         for name in ("IOCAF", "IOCBF"):
             self._put(name, 0)
         self.state[0] = 1
+
+    def _reset_values(self, cause: str) -> None:
+        """Reset values that are not 0: register tables of DS41453, DS40044, DS41190, DS39564 and DS39631."""
+        chip = self.chip
+        for name, value in (("BAUDCON", 0x40), ("LVDCON", 0x05), ("SSPMSK", 0xFF), ("OSCCAL", 0x80)):
+            self._put(name, value)
+        if self.enhanced:
+            for name, value in (("CM1CON0", 0x04), ("CM2CON0", 0x04), ("OSCSTAT", 0x80)):
+                self._put(name, value)
+            pcon = self._get("PCON")                        # RMCLR, RI, POR, BOR: 0 tells the cause
+            self._put("PCON", 0x0C if cause == "power" else pcon & ~0x08 if cause in ("mclr", "sleep_mclr") else
+                      pcon & ~0x04 if cause == "instruction" else pcon)
+        if cause == "power":
+            self._put("BORCON", 0x80)
+            if chip.name in ("PIC16F627A", "PIC16F628A", "PIC16F648A"):
+                self._put("PCON", 0x08)                     # OSCF: the internal oscillator at 4 MHz
+        if not self.pbaden and chip.adc == "f2520":
+            self._put("ADCON1", 0x07)                       # PBADEN = 0: RB0 to RB4 are digital after every reset
 
     def _later_reset(self, cause: str) -> None:
         self._pending_reset = cause
@@ -360,6 +428,8 @@ class Peripherals:
         status, timeout, down = self._to_pd()
         self.mem[status] = (self.mem[status] | timeout) & ~down
         self.sleeping = True
+        if self.wdt_on == "awake":
+            self.at(("wdt",), NEVER)                        # WDTE = 10: off during sleep (DS41453 table 10-1)
         self.state[0] = 1
         idle = "OSCCON" in self.R and self.chip.family == "pic18" and self.mem[self.R["OSCCON"]] & 0x80
         if idle:
@@ -381,6 +451,8 @@ class Peripherals:
 
     def _wake(self) -> None:
         self.sleeping = False
+        if self.wdt_on == "awake":
+            self._plan_watchdog()
         self.defer = True                                   # the instruction after SLEEP runs before the interrupt
         counters = dict(self._counters())
         for key, due, since in self._sleep_frozen:
@@ -408,7 +480,9 @@ class Peripherals:
             if not (self.wdt_on or "WDTCON" in self.R and self._get("WDTCON") & 1):
                 return 0
             option = self.mem[self.R["OPTION"]]
-            seconds = 0.018 * (1 << (option & 7) if option & 8 else 1)
+            # Chips with WDTCON have a second prescaler there, WDTPS (DS30487 register 15-3).
+            base = (32 << min(self._get("WDTCON") >> 1 & 15, 11)) / 31000 if "WDTCON" in self.R else 0.018
+            seconds = base * (1 << (option & 7) if option & 8 else 1)
         return seconds * self.clock_hz / 4
 
     def _plan_watchdog(self) -> None:
@@ -473,8 +547,8 @@ class Peripherals:
         letter, bit = self._where[pin]
         mask = 1 << bit
         name = f"{letter}{bit}"
-        if self.mclr_pin and name == self.chip.pins.get("MCLR"):
-            return PULL_UP
+        if name == self.chip.pins.get("MCLR"):              # never an output
+            return PULL_UP if self.mclr_pin else self._input_code(letter, bit)
         released = self._get("TRIS" + letter) & mask
         if pin in self._i2c_out:
             return self._input_code(letter, bit) if self._i2c_out[pin] else LOW
@@ -491,7 +565,7 @@ class Peripherals:
                     return HIGH if self._ccp_level[n] else LOW
         out = self._comparator_pin(name)
         if out is not None:
-            return HIGH if out else LOW
+            return LOW if not out else FLOATING if name == self.chip.open_drain else HIGH
         level = self.lat[letter] & mask
         if level and name == self.chip.open_drain:
             return FLOATING
@@ -608,6 +682,10 @@ class Peripherals:
             return self._get("IOC" + letter) & self._get("TRIS" + letter)
         return 0xF0 & self._get("TRIS" + letter) if letter == "B" else 0
 
+    def _write_ioc_flags(self, a, value) -> None:
+        self.mem[a] = value
+        self._ioc_flag()
+
     def _ioc_flag(self) -> None:
         pending = self._get("IOCAF") | self._get("IOCBF")
         intcon = self.R["INTCON"]
@@ -631,9 +709,9 @@ class Peripherals:
             self._mismatch[letter] = self.level[letter]
         return write
 
-    def _repin(self, letter: str):
+    def _repin(self, letter: str, ones: int = 0):
         def write(address, value):
-            self.mem[address] = value
+            self.mem[address] = value | ones
             self._pins(letter)
             self.state[0] = 1
         return write
@@ -723,6 +801,10 @@ class Peripherals:
         self.t0.set(0, when)
         self._overflow_t0()
         self.at(("t0",), self.t0.until(0))
+
+    def _write_tmr0h(self, a, value) -> None:
+        """16-bit mode: a buffer that a write of TMR0L loads into the timer (DS39631 11.2)."""
+        self.mem[a] = self._t16_high[0] = value
 
     def _write_tmr0(self, a, value) -> None:
         if self.t0.modulus > 256:
@@ -896,7 +978,9 @@ class Peripherals:
         return self._pin_at.get((name[0], int(name[1])), -1) if name else -1
 
     def _pwm_timer(self, n: int) -> int:
-        return 2                                            # CCPTMRS of the enhanced chips is not looked at
+        if "CCPTMRS" not in self.R:
+            return 2
+        return (2, 4, 6, 2)[self._get("CCPTMRS") >> 2 * (n - 1) & 3]        # DS41453 register 24-2
 
     def _ccp_timer(self, n: int) -> int:
         if 3 not in self.chip.timers:
@@ -1048,7 +1132,8 @@ class Peripherals:
         self._adc_result = self._convert(channel)
         bits = 8 if self.chip.adc == "f77" else 10
         acquisition = (0, 2, 4, 6, 8, 12, 16, 20)[self._get("ADCON2") >> 3 & 7] if self.chip.adc == "f2520" else 0
-        self.at(("adc",), self.cycles + max(2, (bits + 2 + acquisition) * tad))
+        conversion = bits + (1 if self.chip.adc == "f2520" else 2)  # 11 TAD on the PIC18F4520 (DS39631 19.0)
+        self.at(("adc",), self.cycles + max(2, (conversion + acquisition) * tad))
 
     def _pin_volts(self, name: str) -> float:
         index = self._pin_at.get((name[0], int(name[1]))) if name else None
@@ -1268,6 +1353,7 @@ class Peripherals:
             self._fifo.clear()
             self._unflag("RC")
             self.at(("rx",), NEVER)
+            self._receiver_idle(True)
         self._tx_setup()
         self._schedule_rx()
 
@@ -1321,23 +1407,39 @@ class Peripherals:
         return self.sent[0]
 
     def send_uart(self, data) -> int:
-        """Bytes from outside for the receiver. They wait while the program has two unread."""
+        """Bytes from outside for the receiver. They wait while it is off; on, they come at the baud rate."""
         self._rx_queue.extend(data)
         self._schedule_rx()
         return len(data)
 
     def _schedule_rx(self) -> None:
-        if self._rx_queue and ("rx",) not in self.agenda and self.uart_baud() and len(self._fifo) < 2:
+        if self._rx_queue and ("rx",) not in self.agenda and self.uart_baud():
+            self._receiver_idle(False)
             bits = 11 if self._get("RCSTA") & 0x40 else 10
             self.at(("rx",), self.cycles + bits * self._bit_cycles())
 
+    def _receiver_idle(self, idle: bool) -> None:
+        """RCIDL of BAUDCON."""
+        address = self.R.get("BAUDCON")
+        if address is not None:
+            self.mem[address] = self.mem[address] & 0xBF | idle << 6
+            self.state[0] = 1
+
     def ev_rx(self, when) -> None:
+        self._receiver_idle(True)
         if not self._rx_queue or not self.uart_baud():
             return
         value = self._rx_queue.popleft()
-        self._fifo.append(value)
-        self._rx_status()
-        self._flag("RC")
+        a = self.R["RCSTA"]
+        control = self.mem[a]
+        # DS39582 10.2: nothing is taken after an overrun until CREN is cleared; with ADDEN only addresses.
+        if not control & 0x02 and not (control & 0x48 == 0x48 and not value & 0x100):
+            if len(self._fifo) < 2:
+                self._fifo.append(value)
+                self._rx_status()
+                self._flag("RC")
+            else:
+                self.mem[a] |= 0x02                         # OERR
         self._schedule_rx()
 
     def _rx_status(self) -> None:
@@ -1579,7 +1681,7 @@ class Peripherals:
         chip = self.chip
         if "OSCCON" not in self.R:
             if chip.name in ("PIC16F627A", "PIC16F628A", "PIC16F648A") and not self._get("PCON") & 8 and self.cycles:
-                return 4e6
+                return 48e3
             return 4e6
         osccon = self._get("OSCCON")
         if self.enhanced:
@@ -1624,8 +1726,6 @@ class Peripherals:
                     self.notes["xinst"] = "the extended instruction set is selected and not simulated: clear XINST"
             self.stvren = bool(low & 1)
             self.ccp2_pin = chip.pins.get("CCP2") if ccpmx & 1 else "B3"
-            if not self.pbaden:
-                self._put("ADCON1", 0x07)
         else:
             word = words.get(0, 0x3FFF)
             if self.enhanced:
