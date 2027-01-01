@@ -126,6 +126,7 @@ _Synchronise = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ct
                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
 _TIME_EPS = 1e-11       # two moments that are the same
 _EDGE = 1e-8            # an edge is recorded as two samples this far apart
+TURN = 2e-6             # controllers that share a bus with a target run in turns this long
 
 
 class LiveSession:
@@ -919,13 +920,29 @@ class LiveSession:
                 inputs = {pin: volts.get(self.ext.pin_to_node[f"{ref}.{pin}"], 0.0) - vss for pin in core.io_pins}
                 inputs.update({pin: unit_volts(core, pin) for pin in core.port.linked})
                 given[ref] = core.snapshot() if self._conditions else None, inputs, vdd
-                stop, events = core.advance(start, reached, inputs, vdd)
-                if core.stopped:                        # earlier than the one before: controllers never pass `reached`
-                    if stopped:
-                        self._debuggers[stopped].postpone()
-                    stopped = ref
-                reached = min(reached, stop)
-                changes = changes + [(at, ref, delta) for at, delta in events]
+            # Targets go first, in short turns: their program then is at least as far as the edges that they hear.
+            targets = self._targets() if len(self.cores) > 1 else []
+            order = [*targets, *(ref for ref in self.cores if ref not in targets)]
+            turns = max(1, math.ceil((reached - start) / TURN)) if targets else 1
+            span = (reached - start) / turns
+            for turn in range(turns):
+                begin, until = start + turn * span, reached if turn == turns - 1 else start + (turn + 1) * span
+                for ref in order:
+                    core, (_, inputs, vdd) = self.cores[ref], given[ref]
+                    if turn:
+                        inputs.update({pin: unit_volts(core, pin) for pin in core.port.linked})
+                    stop, events = core.advance(begin, until, inputs, vdd)
+                    if core.stopped:                    # earlier than the one before: controllers never pass `reached`
+                        if stopped:
+                            self._debuggers[stopped].postpone()
+                        stopped = ref
+                    until = min(until, stop)
+                    changes = changes + [(at, ref, delta) for at, delta in events]
+                if stopped or until < (reached if turn == turns - 1 else start + (turn + 1) * span) - 1e-12:
+                    reached = until
+                    break
+            for ref in targets:
+                changes = changes + [(at, ref, delta) for at, delta in self.cores[ref].drain()]
             changes = changes + self._run_devices(reached)
             changes.sort(key=lambda item: item[0])
             # A controller may be ahead of the one that stopped, and the edges of a serial byte are planned ahead.
@@ -942,6 +959,10 @@ class LiveSession:
             if any(device.rewire for device in self.devices.values()):
                 self._rewire()
         return self.time
+
+    def _targets(self) -> list[str]:
+        """Controllers that are an I2C or SPI target at present."""
+        return [ref for ref, core in self.cores.items() if getattr(core, "targets", None) and core.targets()]
 
     def _listen(self) -> None:
         """Hardware receivers get the bytes that the waveform of their line carries: from another controller, through

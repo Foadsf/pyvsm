@@ -172,7 +172,8 @@ class _CycleCore(LiveCore):
     event_list = "pin_events"
     # Not part of a snapshot: constant, or a cache of constant contents. `advance` empties the event lists.
     constant = {"flash", "rom", "watch", "pin_events", "port_events", "_code", "_code_it", "_ops", "fp",
-                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints", "_context"}
+                "link", "linked", "prompt", "views", "words", "s", "f", "blocks", "_heat", "_share", "_runs", "_sample_at", "_breakpoints", "_context",
+                "_watchers"}
 
     def __init__(self, comp, base_dir: Path, cpu, cycle_hz: float) -> None:
         super().__init__(comp, base_dir)
@@ -267,7 +268,6 @@ class _CycleCore(LiveCore):
         if self._origin is None:
             self._origin = start - cpu.cycles / self.cycle_hz
         getattr(cpu, self.event_list).clear()           # the circuit has caught up
-        self._changes.clear()
         self.set_inputs(volts, vdd)
         target = round((end - self._origin) * self.cycle_hz)
         cpu.run_until(target)
@@ -279,7 +279,17 @@ class _CycleCore(LiveCore):
         when = lambda cycle: max(start, self._origin + cycle / self.cycle_hz if cycle > cpu.cycles else
                                  min(end, self._origin + cycle / self.cycle_hz))
         reached = end if cpu.cycles >= target and not self.stopped else when(cpu.cycles)
-        return reached, [(when(cycle), delta) for cycle, delta in self._changes]
+        changes, self._changes[:] = [(when(cycle), delta) for cycle, delta in self._changes], []
+        return reached, changes
+
+    def drain(self) -> list:
+        """Changes made since the last `advance`, by a target that answered while another controller ran."""
+        changes, self._changes[:] = [(self.time_of(cycle), delta) for cycle, delta in self._changes], []
+        return changes
+
+    def targets(self) -> bool:
+        """Whether a unit is set up as an I2C or SPI target on a net that another part drives."""
+        return False
 
     def send_uart(self, data):
         self.cpu.send_uart(data)
@@ -297,6 +307,7 @@ class _CycleCore(LiveCore):
         for name, value in cpu.items():
             setattr(self.cpu, name, _put_back(getattr(self.cpu, name), value))
         del self.uart_out[sent:]
+        self._changes.clear()
 
 
 class Mcs51Live(_CycleCore):
@@ -466,6 +477,24 @@ class Stm32Live(CortexLive):
             places = {f"P{port[-1]}{bit}" for pins in self.cpu.rx_pins.values() for port, bit, _ in pins}
             self.receivers = tuple(pin for pin in self.io_pins if pin in places)
         self.attach()
+
+    def input_moved(self, pin, volts):
+        self.cpu.edge_cycle = self.port.edge_cycle()
+        try:
+            super().input_moved(pin, volts)
+        finally:
+            self.cpu.edge_cycle = None
+
+    def targets(self):
+        return any(f"P{port[-1]}{bit}" in self.port.linked for port, bit in self.cpu.targets())
+
+    def pin_state(self, pin):
+        analog = self.cpu.analog_drive(f"GPIO{pin[1]}", int(pin[2:]))
+        if analog is None:
+            return super().pin_state(pin)
+        # A divider between the supplies with the output resistance of the DAC: buffered, or about 15 kohm without.
+        fraction, ohms = min(max(analog[0], 1e-4), 1 - 1e-4), 100.0 if analog[1] else 15e3
+        return PinState(high=ohms / fraction, low=ohms / (1 - fraction))
 
     def set_inputs(self, volts, vdd):
         from ..silicon.stm32_chips import ADC_CHANNELS
@@ -962,6 +991,19 @@ class Port:
     def moved(self, pin: str, cycle: int) -> None:
         """A serial unit changed this output, or will do so at `cycle`."""
         self.unit.emitted(pin, cycle)
+
+    def line_free(self, pin: str, cycle: int) -> int | None:
+        """The cycle from which nobody else holds the line low, `cycle` at the earliest; None while one does."""
+        unit = self.unit
+        if pin not in self.linked:
+            return cycle
+        held, freed = unit.board.held(unit, pin)
+        return None if held else max(cycle, math.ceil(unit.cycle_of(freed) - 1e-6)) if freed else cycle
+
+    def edge_cycle(self) -> int:
+        """The cycle of the change that the nets are handing on."""
+        unit = self.unit
+        return unit.cpu.cycles if unit._origin is None else round(unit.cycle_of(unit.board.now))
 
     def level(self, pin: str) -> bool | None:
         """Level of an input at present; None if the pin is on no net."""
