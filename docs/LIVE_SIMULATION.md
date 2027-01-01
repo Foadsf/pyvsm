@@ -144,7 +144,7 @@ The instructions of the MSP430 and 8051 cores were compared with the processor m
 ## Limits
 
 - Logic parts (4518, 7448, flip-flop) cannot be moved to a new analysis. Their one analysis may use up to 320 MB, less when the computer is short of memory; the run then ends with a message. The 0-99 counter gets there after about 15 minutes of simulated time.
-- Instruments show a rolling window of 20 000 to 300 000 samples. The I2C, SPI and logic decoders see that window, not the whole run. The serial terminal decodes everything.
+- Instruments show a rolling window of 20 000 to 300 000 samples. The I2C, SPI and logic decoders see that window, not the whole run. The logic analyser searches all new data for its trigger, so none is missed between two pictures. The serial terminal decodes everything.
 - The live mode needs the ngspice shared library. With only the command-line program, Run falls back to short slices.
 - Python parts run with the rights of the user. The window asks before it runs the scripts of an opened file.
 

@@ -1961,10 +1961,13 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
         thr = parse_spice_value(comp.params.get("threshold", "2.5"))
         self._reveal(self.logic_analyser)
         if self.logic_analyser.isVisible():
-            last = slice(-20000, None) if live else slice(None)
+            last = slice(None)
+            if live and len(co.history_t):
+                start = bisect.bisect_left(co.history_t, self.logic_analyser.needed_from(float(co.history_t[-1])))
+                last = slice(max(0, min(start, len(co.history_t) - 20000), len(co.history_t) - 200000), None)
             self.logic_analyser.set_capture(comp.ref, co.history_t[last],
                                             {c: None if y is None else y[last] for c, y in channels.items()},
-                                            nets, threshold_v=thr)
+                                            nets, threshold_v=thr, live=live)
 
     def _update_terminal_from_capture(self) -> None:
         terms = [c for c in self.circuit.for_simulation().components.values() if c.kind == ComponentKind.VIRTUAL_TERMINAL]

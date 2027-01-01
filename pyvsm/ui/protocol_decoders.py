@@ -15,10 +15,9 @@ def decode_uart(t: np.ndarray, rx_v: np.ndarray, baud: float = 9600.0,
     bit_t = 1.0 / float(baud)
     bits = (v_arr >= threshold).astype(np.uint8)
     frames: list[dict] = []
-    i = 1
-    n = len(bits)
-    while i < n:
-        if bits[i - 1] == 1 and bits[i] == 0:  # start bit falling edge
+    n, resume = len(bits), 0
+    for i in np.flatnonzero((bits[:-1] == 1) & (bits[1:] == 0)) + 1:       # falling edges: a start bit unless within a frame
+        if i >= resume:
             t_start = float(t_arr[i])
             if t_start + 9.5 * bit_t > float(t_arr[-1]) + 1e-12:
                 break
@@ -35,9 +34,7 @@ def decode_uart(t: np.ndarray, rx_v: np.ndarray, baud: float = 9600.0,
                 "\n" if byte_val == 10 else ("\r" if byte_val == 13 else ".")
             )
             frames.append({"time_s": t_start, "byte": byte_val, "char": ch, "framing_ok": framing_ok})
-            i = int(np.searchsorted(t_arr, t_start + 9.5 * bit_t, side="right"))
-            continue
-        i += 1
+            resume = int(np.searchsorted(t_arr, t_start + 9.5 * bit_t, side="right"))
     return frames
 
 
@@ -98,7 +95,7 @@ def decode_i2c(t: np.ndarray, scl_v: np.ndarray, sda_v: np.ndarray,
     expect_addr = True
     bits: list[int] = []
     byte_t = 0.0
-    for i in range(1, len(t_arr)):
+    for i in np.flatnonzero((scl[:-1] != scl[1:]) | (sda[:-1] != sda[1:])) + 1:
         prev_scl, cur_scl = int(scl[i - 1]), int(scl[i])
         prev_sda, cur_sda = int(sda[i - 1]), int(sda[i])
         if prev_scl == 1 and cur_scl == 1:
