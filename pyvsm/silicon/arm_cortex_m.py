@@ -852,6 +852,8 @@ class CortexMCore(Translator):
             level = min(level, 0)
         return min(level, -1) if self.faultmask else level
 
+    ticking: tuple = ()         # names of the serial units with events or interrupts, where not all of them have
+
     def _refresh(self) -> None:
         """Bring the peripherals to the current cycle, collect requests, find the next event."""
         self._dirty = False
@@ -890,7 +892,9 @@ class CortexMCore(Translator):
                         or usart.cr1 & 0x10 and usart.idle:
                     self._request(16 + self.usart_irqs[name])
                 due = min(due, usart.shift_end, usart.rx_due, usart.idle_due, usart.edges[0][0] if usart.edges else _NEVER)
-        for unit in self.serial.values():
+        serial = self.serial
+        for name in self.ticking or serial:
+            unit = serial[name]
             if unit.end <= now:
                 unit.run(now)
             if unit.cr2:

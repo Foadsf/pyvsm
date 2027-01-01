@@ -158,6 +158,7 @@ class _ChipCore(CortexMCore):
         table = ADDRESSES[self.chip.family]
         self.units_map = {table[name] >> 10: (name, group, *self.CLOCKS[name]) for name, group in groups.items() if name in self.chip.units}
         self.outputs = frozenset(table[name] + off for name in self.gpio if name in self.chip.units for off in self.OUTPUTS)
+        self.ticking = tuple(name for name, unit in self.serial.items() if unit.irq or type(unit).run is not _Plain.run)
 
     # Clocks --------------------------------------------------------------------
     def hclk(self) -> float | None:
