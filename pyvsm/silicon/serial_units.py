@@ -183,9 +183,17 @@ class SPITarget:
     def select(self, owner, selected: bool, cycle: int) -> None:
         if selected == self.selected:
             return
-        self.selected, self.count, self.taken, self.out = selected, 0, 0, None
-        if selected:
+        if self.count:                      # a word that had begun is lost; one that is only loaded stays
+            self.out = None
+        self.selected, self.count, self.taken = selected, 0, 0
+        if not selected:
+            return
+        if self.out is None:
             self.refill(owner, cycle)
+        else:
+            bits, _, phase, lsb_first = owner.spi_format()
+            if not phase:
+                owner.drive("miso", self._bit(bits, lsb_first), cycle + 1)
 
     def refill(self, owner, cycle: int) -> None:
         """Between two words: load the shift register, and with phase 0 show its first bit."""

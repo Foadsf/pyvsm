@@ -75,3 +75,45 @@ def test_firmware_moves_everything_by_dma(chip):
         rising = [t1 for t1, x, y in zip(t[1:], wave, wave[1:]) if x < 1.65 <= y]
         assert len(rising) in (3, 4, 5) and (rising[-1] - rising[0]) / (len(rising) - 1) == pytest.approx(1e-3, rel=0.02)
         assert core.messages() == []
+
+
+def bus_pair(controller: str, target: str) -> tuple[Bench, str, str]:
+    """Two controllers wired pin to pin over I2C1 and SPI1, each with a terminal on USART1."""
+    b = Bench()
+    b.supply(3.3)
+    refs = []
+    for number, (chip, program) in enumerate(((controller, "controller"), (target, "target"))):
+        family = "f1" if chip.startswith("STM32F1") else "f4"
+        refs.append(b.part(K.STM32F103 if family == "f1" else K.STM32F4,
+                           {"VDD": "VCC", "VSS": "GND", "PA4": "CS", "PA5": "SCK", "PA6": "MISO", "PA7": "MOSI", "PB6": "SCL",
+                            "PB7": "SDA", "PA9": f"TX{number}"}, chip=chip, firmware=str(FIRMWARE / f"{program}_{family}.elf"),
+                           clock_hz="8meg" if family == "f1" else "16meg"))
+    b.resistor("SCL", "VCC", "2.2k")
+    b.resistor("SDA", "VCC", "2.2k")
+    return b, *refs
+
+
+def expected_spi() -> list[str]:
+    lines = []
+    for _ in range(2):                      # mode 0, then mode 3
+        last = 0x5A
+        for r in range(3):
+            sent = [0x40 + 16 * r + i for i in range(6)]
+            lines.append("spi " + " ".join(f"{v:02X}" for v in [last, *(v + 1 for v in sent[:-1])]))
+            last = sent[-1] + 1
+    return lines
+
+
+@live
+@pytest.mark.parametrize(("controller", "target"), [("STM32F103C8", "STM32F405RG"), ("STM32F405RG", "STM32F103C8")])
+def test_two_stm32_talk_over_i2c_and_spi(controller, target):
+    b, one, two = bus_pair(controller, target)
+    with b.session(only_connected=True) as s:
+        text = run_until(s, one, b"done", 0.4, 2e-3)
+        lines = text.splitlines()
+        assert lines[:4] == ["write 1", "read A1 11 22 33 A5", "absent 0", "again 11 22 33"]
+        assert lines[4:-1] == expected_spi()
+        s.advance(0.02)
+        answered = s.cores[two].uart_out.decode()
+        assert "memory A0 A1 11 22 33 A5" in answered and "stops 01 refused 02" in answered
+        assert s.cores[one].messages() == [] and s.cores[two].messages() == []

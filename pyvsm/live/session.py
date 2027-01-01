@@ -911,7 +911,7 @@ class LiveSession:
             before = self._save_devices() if self._conditions else None
             self._late = []
             volts = self._start_volts = {**self._volts, **self._hidden_volts()}
-            if self.devices:
+            if self.board.nets:
                 self.board.observe(volts, self._currents, start)
             for ref, core in self.cores.items():
                 vdd_node, vss_node = (self.ext.pin_to_node[f"{ref}.{n}"] for n in core.supply)
@@ -1052,7 +1052,7 @@ class LiveSession:
         self.board.restore(board)
         for ref, state in devices.items():
             self.devices[ref].restore(state)
-        if self.devices:
+        if self.board.nets:
             self.board.observe({**self._start_volts}, self._currents, start)
         again = []
         for ref, (state, inputs, vdd) in given.items():
