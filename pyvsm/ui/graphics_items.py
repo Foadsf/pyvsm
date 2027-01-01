@@ -1540,7 +1540,7 @@ class ComponentItem(QGraphicsObject):
                 ev.accept()
                 return
             if self.comp.kind == K.JOYSTICK and not stays:
-                self._drag_stick = ev.pos()                 # dragging moves the stick, a click without it presses the button
+                self._drag_stick, self._stick_moved = ev.pos(), False       # dragging moves the stick, a click without it presses the button
                 ev.accept()
                 return
             if self.comp.kind in (K.PUSHBUTTON, K.ROTARY_ENCODER, K.JOYSTICK):
@@ -1584,7 +1584,10 @@ class ComponentItem(QGraphicsObject):
             ev.accept()
             return
         if self._drag_stick is not None:
-            self._set_stick_from(ev.pos())
+            # A click may tremble by a few pixels of the screen, at any magnification.
+            self._stick_moved |= (ev.screenPos() - ev.buttonDownScreenPos(Qt.LeftButton)).manhattanLength() > 4
+            if self._stick_moved:
+                self._set_stick_from(ev.pos())
             ev.accept()
             return
         super().mouseMoveEvent(ev)
@@ -1597,9 +1600,8 @@ class ComponentItem(QGraphicsObject):
     def mouseReleaseEvent(self, ev):
         self._drag_pot = False
         if self._drag_stick is not None:
-            moved = (ev.pos() - self._drag_stick).manhattanLength() > 3
             self._drag_stick = None
-            if moved:                                       # the stick springs back
+            if self._stick_moved:                                       # the stick springs back
                 self._scene_ref.circuit.set_params(self.ref, {"x": "0", "y": "0"}, record=False)
             else:
                 self._scene_ref.circuit.set_param(self.ref, "pressed", True, record=False)

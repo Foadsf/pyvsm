@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from board import Bench, run_until
-from pyvsm.catalog import DS1302, ILI9341, MCP23S17, MPU6050, PCD8544, SPIEEPROM, ST7735, TMP102, WS2812
+from pyvsm.catalog import DS1302, ILI9341, MCP23S17, MPU6050, PCF8591, PCD8544, SPIEEPROM, ST7735, TMP102, WS2812
 from pyvsm.engine.ngspice_lib import LibNgspiceEngine
 from pyvsm.model import ComponentKind as K
 
@@ -406,3 +406,75 @@ def test_pixels_taken_together_land_where_single_ones_do(model):
                     one.byte_in(value)
                 many.bytes_in(piece)
                 assert one.ram == many.ram and (one.x, one.y, one._pixel) == (many.x, many.y, many._pixel)
+
+
+def test_ds1302_burst_sets_the_clock_only_with_all_eight_bytes():
+    chip, new = DS1302(), (0x12, 0x34, 0x05, 0x06, 0x07, 0x02, 0x27)
+    before = bytes(chip.mem)
+    for count in (7, 8):
+        assert bytes(chip.mem) == before
+        chip.begin()
+        chip.command(0xBE)
+        for value in (*new, 0)[:count]:
+            chip.write(value)
+    assert [chip.mem[k] for k in range(7)] == list(new)
+
+
+def test_pcf8591_takes_the_highest_channel_for_one_that_does_not_exist():
+    chip = PCF8591()
+    chip.ain, chip.vref = [1.0, 2.0, 3.0, 1.5], 2.56
+    for control, volts in ((0x32, 1.5), (0x33, 1.5), (0x31, 1.5), (0x30, -1.0), (0x13, 1.5), (0x23, 1.5), (0x22, 1.5)):
+        chip.i2c_write(bytes([control]))
+        chip.i2c_read(1)
+        code = chip.i2c_read(1)[0]
+        assert (code - 256 if code > 127 else code) == max(-128, min(127, round(100 * volts))), hex(control)
+    chip.i2c_write(b"\x36")                                 # with auto-increment the next one is channel 0
+    chip.i2c_read(1)
+    assert chip.i2c_read(3)[1:] == bytes([156, 127])
+
+
+def test_eeprom_forgets_the_write_enable_without_supply_but_not_its_status():
+    chip = SPIEEPROM()
+    chip.now = 0.0
+    chip.spi_transfer(b"\x06")
+    chip.spi_transfer(b"\x01\x84")
+    chip.now = 1.0
+    assert chip.spi_transfer(b"\x05\x00")[1] == 0x84       # WPEN is stored and read like the protection bits
+    chip.spi_transfer(b"\x06")
+    chip.power_up()
+    chip.spi_transfer(b"\x02\x00\x00\x55")
+    assert chip.mem[0] == 0xFF and chip.spi_transfer(b"\x05\x00")[1] == 0x84
+
+
+def test_two_expanders_on_one_chip_select():
+    """Only the one that is addressed drives SO."""
+    chips = [MCP23S17(0), MCP23S17(1)]
+
+    def transfer(*data):
+        for chip in chips:
+            chip.spi_open()
+        answering = []
+        for value in data:
+            answering.append([chip.answering for chip in chips])
+            for chip in chips:
+                for bit in range(7, -1, -1):
+                    chip.spi_bit_in(value >> bit & 1)
+        return answering[-1]
+    transfer(0x40, 0x0A, 0x08)
+    assert transfer(0x41, 0x00, 0) == [True, False] and transfer(0x43, 0x00, 0) == [False, True]
+
+
+def test_the_glass_of_a_tft_can_be_exchanged_during_a_run():
+    screen = awake(ST7735())
+    send(screen, 0x3A, 5), send(screen, 0x2C, 0x12, 0x34)
+    screen.move_glass((2, 1))
+    assert (screen.COLUMNS, screen.ROWS, screen.scroll, screen.ram[0], len(screen.ram)) == (132, 162, (0, 162, 0), 0x1234, 132 * 162)
+    assert screen.on and len(screen.image()) == 3 * 128 * 160
+
+
+def test_absurd_values_do_not_stop_the_run():
+    chip = MPU6050()
+    chip.accel, chip.gyro, chip.temp_c = [1e308, -1e308, 0.0], [1e300] * 3, 1e300
+    chip.i2c_write(b"\x6B\x00")
+    chip.sample()
+    assert chip.regs[0x3B:0x3F] == b"\x7F\xFF\x80\x00"

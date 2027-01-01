@@ -17,8 +17,13 @@ class MCP23S17(MCP23017, SPIDevice):
     def begin(self) -> None:
         self._place, self._mine, self._reading = 0, False, False
 
+    @property
+    def answering(self) -> bool:
+        """Only the chip that is addressed drives SO; several can share one chip select."""
+        return self._mine and self._reading and self._place >= 2
+
     def next_byte(self) -> int:
-        return self._peek() if self._mine and self._reading and self._place >= 2 else 0
+        return self._peek() if self.answering else 0
 
     def byte_in(self, value: int) -> None:
         self._place += 1
@@ -102,6 +107,9 @@ class SPIEEPROM(SPIDevice):
             self.writing = self.wren = False
         return False
 
+    def power_up(self) -> None:
+        self.wren = self.writing = False
+
     def _target(self, data: bytes) -> int:
         address = int.from_bytes(data[1:1 + self.address_bytes], "big")
         if self.size == 512:                                # the ninth address bit is part of the instruction
@@ -133,12 +141,12 @@ class SPIEEPROM(SPIDevice):
         if command in (4, 6):
             self.wren = command == 6
         elif self.wren and command == 1 and len(data) >= 2:
-            self.status = data[1] & 0x0C
+            self.status = data[1] & (0x8C if self.address_bytes > 1 else 0x0C)      # the small ones have no WPEN
             self._busy()
         elif self.wren and command == 2 and len(data) > head:
             at = self._target(data)
             base = at & ~(self.page - 1)
-            guarded = (0, self.size // 4, self.size // 2, self.size)[self.status >> 2]
+            guarded = (0, self.size // 4, self.size // 2, self.size)[self.status >> 2 & 3]
             if at < self.size - guarded:
                 for k, value in enumerate(data[head:]):     # beyond the page it goes on at the page's beginning
                     self.mem[base | at + k & self.page - 1] = value
@@ -196,6 +204,7 @@ class DS1302(DS1307):
 
     def begin(self) -> None:
         self._at, self._ram, self._reading, self._burst, self._head = 0, False, False, False, False
+        self._together = bytearray()
 
     def _place(self) -> int | None:
         if self._ram:
@@ -222,12 +231,21 @@ class DS1302(DS1307):
         return value
 
     def write(self, value: int) -> None:
+        if self._burst and not self._ram and self._head and not self._reading:
+            self._together.append(value)                    # a burst sets the clock only with all of its eight bytes
+            if len(self._together) == 8 and not self.mem[self.PROTECT] & 0x80:
+                for place, byte in enumerate(self._together):
+                    self._set(place, byte)
+            return
         place = self._place() if self._head and not self._reading else None
         if place is not None and (place == self.PROTECT or not self.mem[self.PROTECT] & 0x80):
-            if place == 2 and value & 0x80:
-                value = value & 0x3F | 0x40
-            self._store(place, value & 0x80 if place == self.PROTECT else value)
+            self._set(place, value)
         self._step()
+
+    def _set(self, place: int, value: int) -> None:
+        if place == 2 and value & 0x80:
+            value = value & 0x3F | 0x40
+        self._store(place, value & 0x80 if place == self.PROTECT else value)
 
 
 class PCF8591(I2CDevice):
@@ -252,11 +270,11 @@ class PCF8591(I2CDevice):
         single = [(v - self.agnd, False) for v in a]
         channels = (single, [(a[k] - a[3], True) for k in range(3)], [*single[:2], (a[2] - a[3], True)],
                     [(a[0] - a[1], True), (a[2] - a[3], True)])[self.control >> 4 & 3]
-        volts, signed = channels[self.channel % len(channels)]
+        volts, signed = channels[min(self.channel, len(channels) - 1)]
         code = int(volts / span * 256 // 1)
         code = max(-128, min(127, code)) & 0xFF if signed else max(0, min(255, code))
         if self.control & 4:
-            self.channel = (self.channel + 1) % len(channels)
+            self.channel = (min(self.channel, len(channels) - 1) + 1) % len(channels)
         return code
 
     def i2c_read(self, count: int) -> bytes:

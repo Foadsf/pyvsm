@@ -311,6 +311,19 @@ class ST7735(TFT):
         self.COLUMNS, self.ROWS = 128 + 2 * offset[0], 160 + 2 * offset[1]
         super().__init__()
 
+    def move_glass(self, offset: tuple[int, int]) -> None:
+        """Another module in the place of this one; what was written stays at its addresses."""
+        columns, rows = 128 + 2 * offset[0], 160 + 2 * offset[1]
+        if (columns, rows) != (self.COLUMNS, self.ROWS):
+            old = np.frombuffer(self.ram, np.uint16).reshape(self.ROWS, self.COLUMNS)
+            new = np.zeros((rows, columns), np.uint16)
+            part = np.s_[:min(rows, self.ROWS), :min(columns, self.COLUMNS)]
+            new[part] = old[part]
+            whole = self.scroll == (0, self.ROWS, 0)
+            self.ram, self.COLUMNS, self.ROWS = array("H", new.tobytes()), columns, rows
+            if whole:
+                self.scroll = (0, rows, 0)
+
 
 class ILI9341(TFT):
     """Ilitek ILI9341, 240x320. Reading the display memory is not modelled."""

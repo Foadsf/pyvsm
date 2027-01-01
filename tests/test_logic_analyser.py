@@ -260,3 +260,26 @@ def test_vcd_file_has_every_change(dock, tmp_path):
             found[at] = levels["!"] | levels.get('"', 0) << 1
     assert found == {round(a * 1e12): v for a, v in steps[:-1]}
     assert text.rstrip().endswith("#4000000")
+
+
+@pytest.mark.parametrize("window, longer, shorter, wanted", [("1m", "2", "", 3.0), ("All", "2", "", 3.0), ("1m", "500m", "", 1.5),
+                                                             ("1m", "2", "4", 4.0), ("1m", "3.5", "", None), ("1m", "", "2", None)])
+def test_lengths_beyond_the_data_of_one_look(dock, window, longer, shorter, wanted):
+    """D0 is high from 1 s to 4 s. The window passes on only a part of that, as `needed_from` and its limits say."""
+    t = np.arange(0, 6.0, 50e-6)
+    d0 = np.where((t >= 1.0) & (t < 4.0), 5.0, 0.0)
+    for most in (200_000, 5_000):                           # the second one is less than the pulse
+        dock.clear()
+        dock.trigger_channel.setCurrentText("Pattern")
+        for field, text in ((dock.pattern, "1"), (dock.longer, longer), (dock.shorter, shorter)):
+            field.setText(text)
+        dock.sweep.setCurrentText("Normal")
+        dock.window_box.setCurrentText(window)
+        dock._trigger_changed()
+        found = set()
+        for end in range(4000, len(t) + 1, 4000):
+            first = max(0, int(np.searchsorted(t[:end], dock.needed_from(float(t[end - 1])))), end - most)
+            dock.set_capture("LA1", t[first:end], {c: d0[first:end] if c == "D0" else None for c in CHANNELS}, {}, threshold_v=2.5, live=True)
+            if dock.holding:
+                found.add(round(dock.trigger_time(), 6))
+        assert found == ({wanted} if wanted else set()), most

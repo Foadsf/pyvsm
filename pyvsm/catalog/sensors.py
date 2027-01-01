@@ -527,7 +527,7 @@ class BH1750(ReplyDevice):
             return
         fine = self.mode & 3
         counts = max(0.0, self.lux) * 1.2 * self.time_reg / 69 * (2 if fine == 1 else 1)
-        self.data = min(0xFFFF, int(counts)) & (0xFFFC if fine == 3 else 0xFFFF)
+        self.data = int(min(0xFFFF, counts)) & (0xFFFC if fine == 3 else 0xFFFF)
         if self.mode & 0x20:                                # one measurement, then off
             self.on, self.due = False, None
 
@@ -583,7 +583,7 @@ class MPU6050(I2CDevice):
         return base / (1 + self.regs[0x19])
 
     def _word(self, value: float) -> bytes:
-        return struct.pack(">h", max(-32768, min(32767, round(value))))
+        return struct.pack(">h", round(max(-32768, min(32767, value))))
 
     def sample(self) -> None:
         """Convert once: data registers, FIFO, data-ready flag."""

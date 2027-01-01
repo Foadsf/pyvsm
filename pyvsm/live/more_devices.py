@@ -170,7 +170,16 @@ class TftPart(SpiDisplayPart):
     def make(self):
         if self.comp.kind == K.ILI9341:
             return models.ILI9341()
-        return models.ST7735(tuple(map(int, self.comp.params["offset"].split(","))))
+        return models.ST7735(self._offset(self.comp.params))
+
+    @staticmethod
+    def _offset(params) -> tuple[int, int]:
+        return tuple(map(int, params["offset"].split(",")))
+
+    def apply(self, params):
+        if "offset" in params:
+            self.model.move_glass(self._offset(params))
+            self.changed()
 
     def __init__(self, comp, base_dir):
         if comp.kind == K.ILI9341:
@@ -262,7 +271,15 @@ class SpiExpanderPart(SPIPart):
 
     def _answer(self, time):
         self._rest(time)
-        super()._answer(time)
+        if self.model.answering:
+            super()._answer(time)
+        else:
+            self.put("SO", FLOATING, time + ANSWER_S / 4)
+
+    def word_shifted(self, value, bits, time):
+        before = self.selected and self.model.answering
+        answer = super().word_shifted(value, bits, time)
+        return answer if before or self.selected and self.model.answering else None
 
     def _rest(self, time: float) -> None:
         """The pins follow as soon as a byte is complete."""
@@ -339,6 +356,11 @@ class SpiMemoryPart(SPIPart):
         model.mem[:len(image)] = image[:model.size]
         self._image = self.comp.params["image"]
         return model
+
+    def start(self, time):
+        if self.keeps:
+            self.model.power_up()
+        super().start(time)
 
     def apply(self, params):
         if "image" in params and (params["image"] != self._image or self.model.size != SPI_EEPROM_SIZES[params["chip"]][0]):
@@ -591,7 +613,7 @@ class EncoderPart(Device):
             return
         self._at += 1 if self._goal > self._at else -1
         self._contacts(time)
-        self.plan(time + 0.25 / self.number("speed"), "_step")
+        self.plan(time + 0.25 / min(1000.0, self.number("speed")), "_step")
 
     def status(self):
         return f"position {self.comp.params['position']}" + ("  pressed" if self.comp.params["pressed"] else "")

@@ -266,6 +266,7 @@ class LogicAnalyserDock(QDockWidget):
             self._look_for_trigger(kept)
         else:
             self.holding = False
+            self._note_levels()
             if len(self._t):
                 self.seen = float(self._t[-1])
         self._redraw()
@@ -274,6 +275,7 @@ class LogicAnalyserDock(QDockWidget):
         """Hold the new data if they have a trigger with a whole window after it, else what was held before."""
         end, after = float(self._t[-1]), (1 - PRE) * (self.window() or 0.0)
         found = self.trigger_events()
+        self._note_levels()
         ready = found[(found > self._armed_at) & (found + after <= end)]
         if len(ready):
             at = float(ready[0] if self.sweep.currentText() == "Single" else ready[-1])
@@ -286,11 +288,15 @@ class LogicAnalyserDock(QDockWidget):
 
     def needed_from(self, end: float) -> float:
         """Time from which the next live data have to reach, so that no trigger is missed between two looks."""
-        return min(self.seen, end) - 1.1 * (self.window() or 0.0)
+        try:
+            longer = self._condition()[1] if self.trigger_channel.currentText() == "Pattern" else 0.0
+        except ValueError:
+            longer = 0.0
+        return min(self.seen, end) - 1.1 * (self.window() or 0.0) - 1.1 * longer
 
     def clear(self) -> None:
         self.seen = self._armed_at = -math.inf
-        self.holding, self._decoded, self._trigger_at = False, None, None
+        self.holding, self._decoded, self._trigger_at, self._held = False, None, None, None
         self._t = np.array([], dtype=float)
         self._raw = {c: None for c in CHANNELS}
         for curve in self.curves.values():
@@ -369,10 +375,29 @@ class LogicAnalyserDock(QDockWidget):
             unused = [c for bit, c in enumerate(CHANNELS) if (pattern.mask | pattern.edges) >> bit & 1 and self._raw[c] is None]
             if unused:
                 raise ValueError(f"{', '.join(unused)} not connected")
-            return pattern.find(self._t, self.bus_values(), longer, shorter)
+            known = self._held[1] if self._held and self._held[0] == self._held_for(pattern) else None
+            return pattern.find(self._t, self.bus_values(), longer, shorter, known)
         except ValueError as exc:
             self._problem = str(exc)
             return np.empty(0)
+
+    _held = None            # (for what, since when the levels hold and until when that is known), from one look to the next
+
+    def _held_for(self, pattern: Pattern) -> tuple:
+        return pattern, self.threshold.value(), tuple(self._nets.items())
+
+    def _note_levels(self) -> None:
+        """A level can be longer than the data of a look; remember when the present one began."""
+        try:
+            pattern, longer, shorter = self._condition() if self.trigger_channel.currentText() == "Pattern" else (None, 0.0, math.inf)
+        except ValueError:
+            pattern = None
+        if pattern is None or longer <= 0 and shorter == math.inf:
+            self._held = None
+            return
+        key = self._held_for(pattern)
+        since = pattern.holding(self._t, self.bus_values(), self._held[1] if self._held and self._held[0] == key else None)
+        self._held = (key, since) if since else None
 
     def trigger_time(self) -> float | None:
         if self._trigger_at is None:

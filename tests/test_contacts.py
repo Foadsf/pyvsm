@@ -235,7 +235,9 @@ def test_encoder_joystick_and_motion_sensor_under_the_mouse(sheet):
     assert [int(v) for v in of(stick, "x", "y")] == pytest.approx([50, 100], abs=4)
     QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item, 20, -60))
     assert of(stick, "x", "y", "pressed") == ["0", "0", False] and not any(entry[3] for entry in seen)
-    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item))
-    assert [entry[3] for entry in seen][-2:] == [True, False]
+    QTest.mousePress(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item))
+    QTest.mouseMove(view.viewport(), spot(view, item) + QPoint(2, 1))               # a hand trembles
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, item) + QPoint(2, 1))
+    assert [entry[3] for entry in seen][-2:] == [True, False] and of(stick, "x", "y") == ["0", "0"]
     QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, spot(view, scene._items[motion]))
     assert of(motion, "motion") == [True]

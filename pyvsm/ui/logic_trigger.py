@@ -46,11 +46,27 @@ class Pattern:
     def edges(self) -> int:
         return self.rising | self.falling | self.either
 
-    def find(self, t: np.ndarray, bus: np.ndarray, longer: float = 0.0, shorter: float = math.inf) -> np.ndarray:
+    def holding(self, t: np.ndarray, bus: np.ndarray, known: tuple[float, float] | None = None) -> tuple[float, float] | None:
+        """(since when the levels hold at the end of the data, that end), None if they do not or it is not known.
+
+        `known` is the result for older data: a level that began before these data keeps its beginning."""
+        if not len(t) or self.edges:
+            return None
+        holds = bus & self.mask == self.value
+        if not holds[-1]:
+            return None
+        gaps = np.flatnonzero(~holds)
+        if len(gaps):
+            return float(t[gaps[-1] + 1]), float(t[-1])
+        return (known[0], float(t[-1])) if known and known[0] <= t[0] <= known[1] else None
+
+    def find(self, t: np.ndarray, bus: np.ndarray, longer: float = 0.0, shorter: float = math.inf,
+             known: tuple[float, float] | None = None) -> np.ndarray:
         """Times at which the condition is met.
 
         Levels alone: when they begin to hold; with `longer` when they have held for that time; with `shorter`
-        when they end before it. A condition that holds from the first sample on has no known beginning."""
+        when they end before it. A condition that holds from the first sample on has no known beginning, unless
+        `known` tells it (see `holding`)."""
         if len(t) < 2:
             return np.empty(0)
         t, bus = np.asarray(t, dtype=float), np.asarray(bus, dtype=np.uint8)
@@ -64,17 +80,20 @@ class Pattern:
             return t[1:][met & holds[1:]]
         change = np.diff(holds.astype(np.int8))
         begins, ends = np.flatnonzero(change == 1) + 1, np.flatnonzero(change == -1) + 1
-        if len(ends) and (not len(begins) or ends[0] < begins[0]):
-            ends = ends[1:]
         start = t[begins]
+        if holds[0] and known and known[0] <= t[0] <= known[1] and (longer > 0 or shorter < math.inf):
+            start = np.insert(start, 0, known[0])
+        elif holds[0]:
+            ends = ends[1:]
         if longer <= 0 and shorter == math.inf:
             return start
-        end = np.append(t[ends], [t[-1]] * (len(begins) - len(ends)))
-        finished = np.arange(len(begins)) < len(ends)
+        end = np.append(t[ends], [t[-1]] * (len(start) - len(ends)))
+        finished = np.arange(len(start)) < len(ends)
         length = end - start
         if shorter < math.inf:
             return end[finished & (length >= longer) & (length < shorter)]
-        return (start + longer)[length >= longer]
+        at = (start + longer)[length >= longer]
+        return at[at >= t[0]]
 
 
 def estimate_baud(t: np.ndarray, bits: np.ndarray) -> float:
