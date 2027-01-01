@@ -342,3 +342,18 @@ def test_every_chip_of_every_part_drives_its_pins(tmp_path, kind, chip):
         s.advance(1e-3)
         high = [pin for pin in s.cores[part].io_pins if pin not in ("VDD", "VSS", "MCLR") and volts(s, part, pin) > 4]
         assert len(high) >= 4
+
+
+def test_pick_devices_finds_every_chip_under_its_own_family():
+    from pyvsm.model import PIC_KINDS, SPECS
+    from pyvsm.model.library_index import part_entries, search
+    chips = [entry for entry in part_entries() if "chip" in entry.params]
+    assert len([entry for entry in chips if entry.kind in PIC_KINDS]) == 36
+    for entry in chips:
+        graph = CircuitGraph()
+        ref = graph.add_component(entry.kind, (0, 0))
+        graph.set_params(ref, entry.params)
+        assert graph.components[ref].params["chip"] == entry.name and entry in search(entry.name)
+        family = next((word for word in ("PIC", "AT89", "AT", "STM32", "MSP430", "24C", "25LC") if entry.name.startswith(word)))
+        told = {"PIC": "PIC", "AT89": "8051", "AT": "AVR", "STM32": "ARM", "MSP430": "MSP430", "24C": "I2C EEPROM", "25LC": "SPI EEPROM"}[family]
+        assert told in entry.text and entry.category == SPECS[entry.kind].category

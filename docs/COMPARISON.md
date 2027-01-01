@@ -6,18 +6,18 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 
 | | PyVSM | Proteus VSM |
 |---|---|---|
-| Controllers | 50 chips of five families: 24 AVR (15 ATmega and 9 ATtiny), 9 STM32, 8 MSP430G2x, 6 of the 8051 family, 3 PIC ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
-| Parts and models | 151 kinds of part, with 570 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
-| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for 41 of the 50 controllers (AVR, Cortex-M3 and M4, MSP430; ELF with DWARF): lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the AVR tried with the ATmega328P, ATmega8 and ATtiny85) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
-| Peripheral models (displays, SD cards, Ethernet, ...) | [42 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, displays, memories, clocks, CAN, GPS; no Ethernet, no USB | large commercial libraries |
+| Controllers | 84 chips of five families: 37 PIC (PIC12, PIC16, PIC18), 24 AVR (15 ATmega and 9 ATtiny), 9 STM32, 8 MSP430G2x, 6 of the 8051 family ([list](LIVE_SIMULATION.md#controllers)); also a Python script as a controller | over 750 |
+| Parts and models | 175 kinds of part, with 617 [part numbers](PARTS.md) (74 and 4000 logic, diodes, transistors, op-amps, regulators), your own devices and any SPICE subcircuit | over 10 000 |
+| Firmware debugging | [source-level](SOURCE_DEBUGGING.md) for all built-in controllers: C from ELF files with DWARF (AVR, Cortex-M3 and M4, MSP430), C and assembler for the 8051 from SDCC debug files and listings (tried with files written by hand, not yet with those of the compiler), assembler for the PIC from gputils; lines, steps, call stack, variables; breakpoints on net voltages and edges; registers, memory, pins; a [GDB port](GDB.md) for GDB and LLDB on the same cores (the AVR tried with the ATmega328P, ATmega8 and ATtiny85) | source-level debugging, breakpoints on circuit conditions, integrated IDE |
+| Peripheral models (displays, SD cards, Ethernet, ...) | [60 parts](PERIPHERALS.md) on I2C, SPI, 1-Wire and other lines: sensors, converters, character, graphic and colour displays, LED strips, memories, clocks, controls, CAN, GPS; no Ethernet, no USB | large commercial libraries |
 | Analog engine | ngspice | ProSPICE, commercial |
 | Regression tests of a circuit | [reference results](REFERENCE_RESULTS.md) stored with the project and compared after a change, also from the command line | no figure |
 | Live edits during a run | values and wiring | see the vendor's manual |
 | Signal sources | DC, sine, pulse, clock, pattern, noise, WAV and CSV files, a [Python script](LIVE_SIMULATION.md#controllers) | the same kinds and more |
-| Instruments | scope, logic analyser, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
+| Instruments | scope, [logic analyser](WORKBENCH.md#logic-analyser) with pattern, pulse-length and byte triggers, counter, generator, terminal, I2C, SPI and CAN tools, meters | the same kinds and more |
 | Analyses | operating point, AC, DC, noise, transfer function, parametric, Monte Carlo, temperature | Advanced Simulation option |
 | AVR without another program | yes, built in, checked instruction by instruction against simavr | yes |
-| Several controllers in one circuit | yes, also talking to each other over UART | yes |
+| Several controllers in one circuit | yes, also [talking to each other](LIVE_SIMULATION.md#controllers-that-talk-to-each-other) over UART, I2C and SPI (STM32, AVR and MSP430 as targets; no arbitration between several I2C controllers) | yes |
 | Automation | Python API, command line, [Board Link](BOARD_LINK.md) for external programs, readable JSON files, an [MCP server](MCP.md) for AI agents that works without the window | the ProPilot assistant, and agents on the same computer through MCP |
 | Platforms | Windows (tested); Linux and macOS from source | Windows |
 | PCB layout | no | yes |
@@ -25,12 +25,12 @@ An honest comparison for choosing a tool. The Proteus column repeats what Labcen
 | Source code | GPL-3.0-or-later | closed |
 | Price | free | from several hundred dollars per controller family |
 
-Choose Proteus if you need a controller or peripheral that is not in our list, source-level debugging of an 8051 or a PIC, an integrated compiler, or a PCB from the same tool. Choose PyVSM for teaching and analog or mixed-signal work with the supported controllers, for automated tests, and where the tool itself must be open.
+Choose Proteus if you need a controller or peripheral that is not in our list, C source debugging of a PIC, an integrated compiler, or a PCB from the same tool. Choose PyVSM for teaching and analog or mixed-signal work with the supported controllers, for automated tests, and where the tool itself must be open.
 
 ## What would close the gap
 
-1. Speed of the STM32 chips: a [compiled core](NATIVE_CORE.md) calculates 11 to 21 times as fast as the Python core, but the chips run at up to 168 MHz ([figures](LIVE_SIMULATION.md#the-other-cores)). The AVR chips have a compiled core too; the MSP430 and the 8051 family have none.
-2. Speed of firmware with many interrupts: a controller that is interrupted ten thousand times per second runs below real time ([figures](LIVE_SIMULATION.md#pace)).
-3. Source-level debugging for the 8051 and PIC controllers, and for firmware without DWARF information.
-4. DMA and target (slave) modes in the built-in cores, and a comparison of the peripheral parts with published driver libraries and real parts.
-5. More controllers and peripheral parts.
+1. Speed of the STM32 chips: a [compiled core](NATIVE_CORE.md) calculates 11 to 21 times as fast as the Python core, but the chips run at up to 168 MHz ([figures](LIVE_SIMULATION.md#the-other-cores)). The AVR, MSP430 and 8051 chips have a compiled core too; the PIC chips have none.
+2. Speed of firmware with many interrupts: an STM32 that is interrupted ten thousand times per second runs below real time, and so does a PIC with a fast timer interrupt and hardware PWM ([figures](LIVE_SIMULATION.md#pace)).
+3. C source of XC8 for the PIC, and a trial of the 8051 debugger with the output of real compilers.
+4. DMA in the older STM32F407VG part (the STM32F4 parts have it), target modes of the PIC, arbitration between several I2C controllers, and a comparison of the peripheral parts with published driver libraries and real parts.
+5. More controllers and peripheral parts, among them Ethernet and USB.
