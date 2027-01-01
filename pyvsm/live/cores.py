@@ -307,7 +307,7 @@ class _CycleCore(LiveCore):
         for name, value in cpu.items():
             setattr(self.cpu, name, _put_back(getattr(self.cpu, name), value))
         del self.uart_out[sent:]
-        self._changes.clear()
+        self._changes = []
 
 
 class Mcs51Live(_CycleCore):
@@ -580,6 +580,7 @@ class Msp430Live(_CycleCore):
                 if port == 1:
                     self.cpu.adc_inputs[bit] = v
             self.cpu.set_port_input(f"P{port}", value)
+        self._follow(self.cpu.cycles)
 
     def pins(self):
         return {pin: drive_state(self.cpu.txd) if pin == "TXD" else FLOATING if pin == "RXD"
@@ -594,6 +595,15 @@ class Msp430Live(_CycleCore):
             value = old | mask if volts - self.vss > (self.vdd - self.vss) / 2 else old & ~mask
             if value != old:
                 self.cpu.set_port_input(pin[:2], value)
+                self._follow(self.port.edge_cycle())
+
+    def _follow(self, cycle):
+        """Let the units that are a target see the edges."""
+        for unit in self.cpu.usci.values():
+            unit.follow(cycle)
+
+    def targets(self):
+        return any(pin in self.port.linked for unit in self.cpu.usci.values() for pin in unit.target_pins())
 
     def receiver_baud(self, pin):
         mem = self.cpu.mem                                  # UCA0CTL1 (reset), UCA0CTL0 (synchronous)
@@ -646,6 +656,7 @@ class Msp430G2Live(Msp430Live):
                 if port == 1:
                     self.cpu.adc_inputs[bit] = v
             self.cpu.set_port_input(f"P{port}", value)
+        self._follow(self.cpu.cycles)
 
     def pins(self):
         return {pin: self.pin_state(pin) for pin in self.io_pins}
@@ -655,6 +666,7 @@ class Msp430G2Live(Msp430Live):
         value = old | mask if volts - self.vss > (self.vdd - self.vss) / 2 else old & ~mask
         if value != old:
             self.cpu.set_port_input(pin[:2], value)
+            self._follow(self.port.edge_cycle())
 
     def receiver_baud(self, pin):
         mem = self.cpu.mem                          # P1.1 is UCA0RXD with its bits in P1SEL and P1SEL2
