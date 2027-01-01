@@ -349,8 +349,14 @@ class ComponentItem(QGraphicsObject):
         return QRectF(center.x() - 34, self._rect.top() - 28, 240, 18).united(
             QRectF(center.x() - 34, self._rect.bottom() - 8, 240, 18))
 
+    # The cap of a button, the arm of a switch and the field of a logic state reach beyond the space around their pins.
+    _HANDLES = {K.PUSHBUTTON: QRectF(-40, -24, 80, 32), K.SWITCH: QRectF(-40, -17, 80, 25), K.LOGIC_STATE: QRectF(-29, -18, 69, 36)}
+
     def shape(self) -> QPainterPath:
         path = QPainterPath()
+        if self.comp.kind in self._HANDLES:
+            path.addRect(self._HANDLES[self.comp.kind])
+            return path
         inner = self._rect.adjusted(14, 14, -14, -14) if self.comp.kind not in (K.GND,) else self._rect
         path.addRect(inner if inner.width() > 8 and inner.height() > 8 else self._rect)
         return path
@@ -1540,6 +1546,9 @@ class ComponentItem(QGraphicsObject):
     def mousePressEvent(self, ev):
         sc = self._scene_ref
         if sc.interactive and ev.button() == Qt.LeftButton:
+            if sc.operated_under(ev.scenePos(), self) is not None:
+                ev.ignore()                     # the click goes on to the part below the label
+                return
             if self.comp.kind == K.SWITCH:
                 sc.circuit.set_param(self.ref, "closed", not self.comp.params["closed"], record=False)
                 ev.accept()

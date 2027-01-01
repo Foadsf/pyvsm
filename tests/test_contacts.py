@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QImage, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -17,6 +17,7 @@ from pyvsm.live.contacts import HOLD_S, QUEUE, Contacts
 from pyvsm.model import CircuitGraph, ComponentKind as K
 from pyvsm.ui.canvas_scene import CircuitScene
 from pyvsm.ui.canvas_view import CircuitView
+from pyvsm.ui.graphics_items import OPERATED
 from test_analog_live import wired
 
 needs_ngspice = pytest.mark.skipif(not LibNgspiceEngine().is_available(), reason="needs the ngspice shared library")
@@ -173,6 +174,58 @@ def test_a_second_quick_click_presses_again_instead_of_opening_the_properties(sh
     scene.set_interactive(False)
     QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, at)
     assert opened == [ref]
+
+
+@pytest.mark.parametrize("kind", sorted(OPERATED, key=str))
+def test_what_is_drawn_of_an_operated_part_can_be_clicked(kind):
+    """Found in the window: a click on the cap of a button did nothing, only one between its contacts."""
+    app = QApplication.instance() or QApplication([])
+    circuit = CircuitGraph()
+    scene = CircuitScene(circuit)
+    item = scene._items[circuit.add_component(kind, (0, 0))]
+    image = QImage(600, 600, QImage.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.translate(300, 300)
+    item.paint_symbol(painter)
+    painter.end()
+    drawn = [(x - 300, y - 300) for x in range(0, 600, 2) for y in range(0, 600, 2) if image.pixelColor(x, y).alpha()]
+    shape = item.shape()
+    reach = shape.boundingRect().adjusted(-15, -15, 15, 15)     # the border of a module is not where it is operated
+    assert drawn and all(reach.contains(QPointF(*at)) for at in drawn)
+    if kind in (K.PUSHBUTTON, K.SWITCH, K.LOGIC_STATE):
+        assert all(shape.contains(QPointF(*at)) for at in drawn if abs(at[0]) < 38)
+    assert item.boundingRect().contains(shape.boundingRect())
+    del app
+
+
+def test_a_label_over_a_button_lets_the_click_through_during_a_run(sheet):
+    """The label of a pin is as long as the button itself and lies over it."""
+    circuit, scene, view = sheet
+    ref = circuit.add_component(K.PUSHBUTTON, (0, 0))
+    first = next(iter(circuit.components[ref].world_pins().values()))
+    label = circuit.add_component(K.NET_LABEL, first, params={"label": "KEY"})
+    knob = circuit.add_component(K.POTENTIOMETER, (16, 0))
+    other = circuit.add_component(K.NET_LABEL, (16, 0), params={"label": "WIPER"})
+    at = next(spot(view, scene._items[ref], x, y) for y in range(0, -20, -2) for x in range(-20, 20, 2)
+              if view.itemAt(spot(view, scene._items[ref], x, y)) is scene._items[label]
+              and scene._items[ref].contains(QPointF(x, y)))
+    opened, changes = [], []
+    scene.edit_properties_requested.connect(opened.append)
+    circuit.add_listener(lambda: changes.append(circuit.components[ref].params["pressed"]))
+    scene.set_interactive(True)
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+    QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+    assert changes == [True, False, True, False] and opened == []
+    over = next(spot(view, scene._items[knob], x, y) for y in range(-20, 20, 2) for x in range(-20, 20, 2)
+                if view.itemAt(spot(view, scene._items[knob], x, y)) is scene._items[other] and scene._items[knob].contains(QPointF(x, y)))
+    before, scale = circuit.components[knob].params["alpha"], view.transform().m11()
+    QApplication.sendEvent(view.viewport(), QWheelEvent(QPointF(over), QPointF(view.viewport().mapToGlobal(over)), QPoint(), QPoint(0, 120),
+                                                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+    assert circuit.components[knob].params["alpha"] > before and view.transform().m11() == scale
+    scene.set_interactive(False)
+    assert scene.operated_under(view.mapToScene(at), scene._items[label]) is None       # while editing it is the label that is meant
 
 
 def test_keypad_keys_spring_back_and_control_holds_them(sheet):

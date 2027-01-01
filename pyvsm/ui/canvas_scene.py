@@ -955,6 +955,12 @@ class CircuitScene(SchematicTools, QGraphicsScene):
                     self.circuit.move_components(moves)
                     self.circuit.update_drawings(shapes)
 
+    def operated_under(self, pos: QPointF, item) -> ComponentItem | None:
+        """During a run, the switch, button ... below the label, ground or supply symbol that is on top at this place."""
+        if not self.interactive or not isinstance(item, ComponentItem) or item.comp.kind not in (K.NET_LABEL, K.GND, K.POWER_RAIL):
+            return None
+        return next((other for other in self.items(pos) if isinstance(other, ComponentItem) and other.comp.kind in OPERATED), None)
+
     def mouseDoubleClickEvent(self, ev):
         if self.tool is not None:
             self.tool.double(ev.scenePos())
@@ -969,6 +975,7 @@ class CircuitScene(SchematicTools, QGraphicsScene):
             self.edit_probe_requested.emit(item.probe_id)
             ev.accept()
             return
+        item = self.operated_under(ev.scenePos(), item) or item
         if isinstance(item, ComponentItem) and self.interactive and item.comp.kind in OPERATED:
             super().mouseDoubleClickEvent(ev)       # two quick clicks operate the part twice
             return

@@ -190,8 +190,12 @@ def test_breakpoints_stop_at_the_same_cycles(seed):
     while scout.cycles < 6000:
         visited.append(2 * scout.pc)
         scout.step()
-    chosen = rng.sample(sorted(set(visited[len(visited) // 2:])), 3)
-    stops = []
+    late = sorted(set(visited[len(visited) // 2:]))
+    chosen = rng.sample(late, min(3, len(late)))
+    stops, scout, reached = [], pair(code)[0], False
+    while scout.cycles < 28_000:
+        reached = reached or scout.cycles >= 6000 and 2 * scout.pc in chosen
+        scout.step()
     for core in pair(code):
         found = []
         for end in range(2000, 30_000, 2000):
@@ -201,7 +205,7 @@ def test_breakpoints_stop_at_the_same_cycles(seed):
                 found.append(whole_state(core))
         stops.append(found)
     assert stops[0] == stops[1]
-    assert any(state["stopped"][0] for state in stops[0])
+    assert any(state["stopped"][0] for state in stops[0]) or not reached       # a program may have left these places for good
 
 
 def test_the_core_waits_when_an_input_is_read_after_an_output_changed():
