@@ -68,7 +68,7 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | ATmega32U4 | built in | as the large ATmega chips, with timers 0, 1 and 3 and USART1. **No USB**, and no Timer4; a program that uses them gets a message |
 | ATtiny13, 25, 45, 85, 24, 44, 84, 2313, 4313 | built in | the instructions these chips have, their vectors, timers (Timer1 of the ATtiny25/45/85 with PWM, complementary outputs and the PLL clock), ADC, analog comparator, external and pin-change interrupts, EEPROM, watchdog, sleep; USI for SPI and I2C, USART on the ATtiny2313/4313. See [the ATtiny chips and the classic ATmega](#the-attiny-chips-and-the-classic-atmega) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
-| PIC12F, PIC16F, PIC18F (see [the PIC chips](#the-pic-chips)) | built in | instruction set, ports, timers, CCP, ADC, comparator, USART, SPI and I2C as the only controller of a bus, EEPROM, watchdog, sleep. No source-level debugging |
+| PIC12F, PIC16F, PIC18F (see [the PIC chips](#the-pic-chips)) | built in | instruction set, ports, timers, CCP, ADC, comparator, USART, SPI and I2C as the only controller of a bus, EEPROM, watchdog, sleep. Assembler source debugging from the .cod file of gputils, see [SOURCE_DEBUGGING.md](SOURCE_DEBUGGING.md#pic) |
 | PIC18F452, PIC16F84A, parameter *Core* = gpsim | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 
 ### The AVR chips
@@ -103,7 +103,7 @@ Each part chooses the chip with its parameter *chip*.
 
 Load the Intel HEX file of MPASM, XC8 or gpasm; its configuration words select the oscillator, the watchdog and the use of MCLR. The power-up timer and brown-out bits have no effect: the chip is held in reset below 1.8 V. Set *Clock* to the oscillator frequency; if the firmware selects another frequency of the internal oscillator or a PLL, the part says so. The parts with 8 to 20 pins have no MCLR pin of their own: where the configuration gives a port pin to MCLR, that pin resets the chip.
 
-Not simulated: USB, the slave modes of SPI and I2C, the synchronous USART, the gate of Timer1, moving a function to other pins (APFCON), the extra outputs of the enhanced CCP, writing program memory, the extended instruction set of the PIC18, the second comparator of the 12F683 and some other chips (the part says so), and on the 16F1847 the second MSSP and CCP3/CCP4. The 16F73 to 16F77 have no I2C master, as the chips themselves. There is no source-level debugger. Captures of another chip than the one the part is named after use the live simulation; Board Link and captures of the 12F629, 16F84A and 18F452 work as before, with gpsim and the XSPICE model.
+Not simulated: USB, the slave modes of SPI and I2C, the synchronous USART, the gate of Timer1, moving a function to other pins (APFCON), the extra outputs of the enhanced CCP, writing program memory, the extended instruction set of the PIC18, the second comparator of the 12F683 and some other chips (the part says so), and on the 16F1847 the second MSSP and CCP3/CCP4. The 16F73 to 16F77 have no I2C master, as the chips themselves. C source is not shown, only [assembler source](SOURCE_DEBUGGING.md#pic). Captures of another chip than the one the part is named after use the live simulation; Board Link and captures of the 12F629, 16F84A and 18F452 work as before, with gpsim and the XSPICE model.
 
 How they were checked:
 

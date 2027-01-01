@@ -59,9 +59,20 @@ The `.lst` file of SDCC has the addresses before linking; it is refused because 
 
 Both readers were written from the descriptions of the formats ([CDB](https://sourceforge.net/p/sdcc/wiki/CDB%20File%20Format/), [ASEM-51 listing](https://plit.de/asem-51/listfile.htm)) and tested with files written by hand. No output of SDCC or ASEM-51 itself was tried, so expect faults with real files.
 
+## PIC
+
+Assembler source of the [built-in PIC cores](LIVE_SIMULATION.md#the-pic-chips) is shown from the **.cod** file that gpasm and gplink (gputils) write next to the HEX file, with the same name. Choose the HEX file in the properties of the part. Breakpoints, Step into, over and out work as for C; a line is one step, and in a macro the lines of the macro are shown. `gpasm -o blink.hex blink.asm` writes both files; with relocatable code the .cod file comes from `gplink -o name.hex a.o b.o`.
+
+- The call stack is the hardware stack of the chip, so it is exact, also through interrupts. A function is what a CALL or RCALL goes to; the reset code and the interrupt code are shown as functions too.
+- The variables are the registers W, STATUS and BSR, the hardware stack, the data variables that the .cod file names (`cblock`, `res`) and the first 64 bytes of the EEPROM. The size of a variable is read from its declaration in the source.
+- The debugger panel and the MCP server show the registers with the stack (`STACK0` is the newest return address) and the data memory of every PIC, also without a .cod file; the EEPROM is below the memory in the panel and is `live_read` with `"space": "eeprom"` for MCP. Captures hold the registers.
+- Not supported: C source of XC8, whose ELF file has DWARF with address spaces of its own that our reader has not been checked against; .lst and .cof files; the [GDB port](GDB.md), because GDB and LLDB have no PIC target.
+
+The .cod format was read off files that gpasm and gplink 1.5.2 produced (`tests/fixtures/pic/debug`), checked against the listing of `gpvc`. No file of MPASM or of another version was tried; a .cod file that does not match the HEX file is refused.
+
 ## Limits
 
-- Built-in Cortex-M3 and M4, AVR (all [ATmega parts](LIVE_SIMULATION.md#the-other-cores)), MSP430 and MCS-51 cores only. The points below about DWARF do not apply to the 8051.
+- Built-in Cortex-M3 and M4, AVR (all [ATmega parts](LIVE_SIMULATION.md#the-other-cores)), MSP430, MCS-51 and PIC cores only. The points below about DWARF do not apply to the 8051 and the PIC.
 - DWARF versions 2 to 5, 32-bit, in the ELF file itself. Split debug information (`-gsplit-dwarf`) is not read.
 - Shown are parameters, local variables, and the global and static variables of the current source file: numbers, enumerations, pointers, arrays (first 64 elements), structures, unions and bit fields. Values cannot be changed. There are no expressions.
 - In optimized code variables may be shown as *optimized out*, and steps can jump back and forth between lines. That is what the compiler recorded. `-Og` or `-O0` avoids it.
@@ -72,7 +83,7 @@ The source is searched at the recorded path, next to the ELF file, in its parent
 
 ## How it is tested
 
-`tests/test_source_debug.py` checks line lookup, steps through recursion, inlined functions and interrupts, variables, and both kinds of breakpoints on those three cores; `tests/test_source_debug_ui.py` does the same through the window. `tests/test_source_debug_mcs51.py` covers the 8051 with a hand-assembled program and hand-written CDB and listing files. During development the source line of all 4351 code addresses of the three test programs was compared with `llvm-symbolizer`, without a difference. The STM32 and MSP430 programs were compiled by LLVM, those for the ATmega by avr-gcc 16: there the lines were compared with `avr-addr2line` for three chips, three optimization levels and DWARF 2, 4 and 5. They differ only at addresses for which the compiler recorded several lines, where PyVSM shows the last statement. In interrupt handlers GCC leaves the status register out of its call frame information; PyVSM reads the saved registers from the code instead, so the call stack goes on into the interrupted function. GCC files for the Cortex-M4 and the MSP430 were not tested.
+`tests/test_source_debug.py` checks line lookup, steps through recursion, inlined functions and interrupts, variables, and both kinds of breakpoints on those three cores; `tests/test_source_debug_ui.py` does the same through the window. `tests/test_source_debug_mcs51.py` covers the 8051 with a hand-assembled program and hand-written CDB and listing files, and `tests/test_pic_debug.py` the PIC with programs built by gpasm and gplink. During development the source line of all 4351 code addresses of the three test programs was compared with `llvm-symbolizer`, without a difference. The STM32 and MSP430 programs were compiled by LLVM, those for the ATmega by avr-gcc 16: there the lines were compared with `avr-addr2line` for three chips, three optimization levels and DWARF 2, 4 and 5. They differ only at addresses for which the compiler recorded several lines, where PyVSM shows the last statement. In interrupt handlers GCC leaves the status register out of its call frame information; PyVSM reads the saved registers from the code instead, so the call stack goes on into the interrupted function. GCC files for the Cortex-M4 and the MSP430 were not tested.
 
 `pyvsm/examples/source_debug/build.py` and `tests/fixtures/arm/build.py` rebuild the programs. They refuse to write files that contain paths of the build computer.
 

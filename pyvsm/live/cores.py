@@ -123,6 +123,10 @@ class LiveCore:
     def memory(self) -> bytes:
         return b""
 
+    def eeprom(self) -> bytes:
+        """The data EEPROM, where the controller shows it."""
+        return b""
+
     def messages(self) -> list[str]:
         return []
 
@@ -891,7 +895,6 @@ class AvrLive(_CycleCore):
 
 class PicLive(AvrLive):
     """The PIC12, PIC16 and PIC18 parts on the built-in cores (`silicon/pic_core.py`); a cycle is Fosc / 4."""
-    source_level = False
     supply = ("VDD", "VSS")
 
     def __init__(self, comp, base_dir):
@@ -919,7 +922,21 @@ class PicLive(AvrLive):
         cpu.take_events()
 
     def debugged(self):
-        return self.cpu
+        from .debugger import PicView
+        return PicView(self.cpu)
+
+    def load_program(self, path):
+        from ..debug.pic_program import PicProgram
+        return PicProgram(path)
+
+    def registers(self):
+        out, cpu = self.cpu.registers(), self.cpu
+        scale = 2 if cpu.chip.family == "pic18" else 1      # return addresses as the listing prints them, newest first
+        out.update({f"STACK{k}": entry * scale for k, entry in enumerate(reversed(cpu.stack))})
+        return out
+
+    def eeprom(self):
+        return bytes(self.cpu.eeprom)
 
     def link_up(self):
         cpu, names = self.cpu, self.names

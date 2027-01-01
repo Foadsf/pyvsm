@@ -733,7 +733,7 @@ class Tools:
           signals=_SIGNALS,
           last_s={**VALUE, "description": "measure over this much of the latest time; default: the whole run"},
           waveform_points=_POINTS,
-          memory={**OBJECT, "description": "{\"ref\": \"U1\", \"offset\": 0, \"length\": 64}: controller data memory"})
+          memory={**OBJECT, "description": "{\"ref\": \"U1\", \"offset\": 0, \"length\": 64}: controller data memory; with \"space\": \"eeprom\" the EEPROM of a PIC"})
     def live_read(self, signals=None, last_s=None, waveform_points=0, memory=None):
         live = self._running()
         start = 0.0 if last_s is None else max(0.0, live.time - parse_spice_value(last_s))
@@ -743,7 +743,12 @@ class Tools:
             if core is None:
                 raise ValueError(f"no controller {memory.get('ref')!r}")
             offset, length = int(memory.get("offset", 0)), min(int(memory.get("length", 64)), 1024)
-            out["memory"] = {"offset": offset, "hex": bytes(core["memory"][offset:offset + length]).hex()}
+            space = memory.get("space", "memory")
+            if space not in ("memory", "eeprom"):
+                raise ValueError(f"unknown memory space: {space!r}")
+            if space == "eeprom" and not core.get("eeprom"):
+                raise ValueError(f"{memory.get('ref')}: its EEPROM is not shown")
+            out["memory"] = {"offset": offset, "hex": bytes(core[space][offset:offset + length]).hex()}
         return out
 
     @tool("Send text to the UART input of a controller in the live run.", ("text",), text=STRING,

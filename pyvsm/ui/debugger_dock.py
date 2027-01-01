@@ -295,10 +295,13 @@ class DebuggerDock(QDockWidget):
                 self.reg_table.setItem(r, c, it)
         self._prev_regs = dict(regs)
 
-    def load_raw_memory(self, data: bytes, base_addr: int = 0) -> None:
+    def load_raw_memory(self, data: bytes, base_addr: int = 0, eeprom: bytes = b"") -> None:
         self._memory = {base_addr + i: b for i, b in enumerate(data)}
         self.mem_info.setText(f"RAM/ROM snapshot: {len(self._memory)} bytes @ 0x{base_addr:04X}")
-        self.memory_view.setPlainText(format_hex_dump(self._memory))
+        text = format_hex_dump(self._memory)
+        if eeprom:
+            text += "\n\nEEPROM\n" + format_hex_dump(dict(enumerate(eeprom)))
+        self.memory_view.setPlainText(text)
 
     def load_firmware_hex(self, path: str | Path) -> int:
         p = Path(path)

@@ -318,7 +318,7 @@ class Worker:
                     self.serial.setdefault(ref, bytearray()).extend(data)
         cores = {}
         for ref, core in s.cores.items():
-            cores[ref] = {"label": core.label, "registers": core.registers(), "memory": core.memory(),
+            cores[ref] = {"label": core.label, "registers": core.registers(), "memory": core.memory(), "eeprom": core.eeprom(),
                           "messages": list(core.messages()), "uart": bytes(core.uart_out)}
             core.uart_out.clear()
             if self.source and not self.running and core.source_level:

@@ -18,7 +18,7 @@ class PicCore(Peripherals):
     """`clock_hz` is the oscillator frequency Fosc; `cycles` counts instruction cycles of four clocks."""
 
     CONSTANT = {"flash", "chip", "_code", "_read", "_write", "_amap", "R", "names", "_where", "_pin_at", "pin_events",
-                "link", "linked", "prompt", "breakpoints"}
+                "link", "linked", "prompt", "breakpoints", "watch"}
     vector = 4
 
     def __init__(self, clock_hz: float = 4e6, chip: Chip | str = "PIC16F877A") -> None:

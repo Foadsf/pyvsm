@@ -93,6 +93,41 @@ class Mcs51View:
     breakpoints = property(lambda self: self.cpu.breakpoints, lambda self, value: setattr(self.cpu, "breakpoints", value))
 
 
+class PicView:
+    """A PIC core as `PicProgram` describes it: the program counter and minus the depth of the hardware stack, and
+    the data memory, that stack, the EEPROM and the registers of the CPU as address spaces."""
+
+    def __init__(self, cpu) -> None:
+        self.cpu, self.regs = cpu, self
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, n: int) -> int:
+        return (self.cpu.pc, -len(self.cpu.stack))[n]
+
+    def peek(self, address: int, size: int) -> bytes | None:
+        cpu, space, at = self.cpu, address >> 16, address & 0xFFFF
+        if space == 0:
+            memory = cpu.mem[:cpu.size]
+        elif space == 1:
+            memory = b"".join(entry.to_bytes(2, "little") for entry in cpu.stack)
+        elif space == 2:
+            memory = cpu.eeprom
+            size = min(size, len(memory)) if not at else size       # the whole of a small EEPROM
+        elif space == 3:
+            names = cpu.registers()
+            memory = bytes((cpu.w, names["STATUS"], names.get("BSR", 0)))
+        else:
+            return None
+        return bytes(memory[at:at + size]) if 0 < size and at + size <= len(memory) else None
+
+    interrupt_depth = property(lambda self: self.cpu.interrupt_depth)
+    watch = property(lambda self: self.cpu.watch, lambda self, value: setattr(self.cpu, "watch", value))
+    skip = property(lambda self: self.cpu.skip, lambda self, value: setattr(self.cpu, "skip", value))
+    breakpoints = property(lambda self: self.cpu.breakpoints, lambda self, value: setattr(self.cpu, "breakpoints", value))
+
+
 class CoreDebugger:
     """Stops one CPU at addresses (`breakpoints`), or in a step by asking before every instruction (`watch`)."""
 
@@ -288,4 +323,4 @@ class NetCondition:
         return f"{self.label} {what} (now {format_si(volts, 'V')})"
 
 
-__all__ = ["AvrView", "CoreDebugger", "DebugError", "Mcs51View", "NET_KINDS", "NetCondition", "STEPS"]
+__all__ = ["AvrView", "CoreDebugger", "DebugError", "Mcs51View", "NET_KINDS", "NetCondition", "PicView", "STEPS"]
