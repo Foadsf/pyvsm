@@ -28,10 +28,10 @@ class PicCore(Peripherals):
         self.depth = 16 if self.enhanced else 8                # of the return stack
         self.size = 0x1000 if self.enhanced else 0x200
         self.void = self.size                                  # where unimplemented addresses lead: reads 0
-        self.mem = bytearray(self.size + 1)
+        self.mem = bytearray(self.size + 2)                     # the last one: a byte of program memory read by FSR
         self.flash = [0x3FFF] * chip.flash
-        self._read: list = [None] * (self.size + 1)
-        self._write: list = [None] * (self.size + 1)
+        self._read: list = [None] * (self.size + 2)
+        self._write: list = [None] * (self.size + 2)
         self._amap = self._banks()
         super().__init__()
         self.reset("power")
@@ -113,7 +113,8 @@ class PicCore(Peripherals):
             bank, offset = divmod(a - 0x2000, 80)
             return self._amap[bank * 128 + 0x20 + offset]
         if a >= 0x8000:
-            self.mem[self.void] = self.flash[(a - 0x8000) % len(self.flash)] & 0xFF
+            self.mem[self.void + 1] = self.flash[(a - 0x8000) % len(self.flash)] & 0xFF
+            return self.void + 1
         return self.void
 
     def read(self, a: int) -> int:
@@ -143,8 +144,9 @@ class PicCore(Peripherals):
         def set_status(a, value):
             self.mem[a] = value & mask | self.mem[a] & ~mask & 0xFF
         w[status] = set_status
-        w[self.void] = lambda a, value: None
+        w[self.void] = w[self.void + 1] = lambda a, value: None
         if self.enhanced:
+            self._stack_hooks()
             r[0x09] = lambda a: self.w
 
             def set_w(a, value):
@@ -155,6 +157,25 @@ class PicCore(Peripherals):
         else:
             w[0x0A] = lambda a, value: self.mem.__setitem__(0x0A, value & 0x1F)
 
+    def _stack_hooks(self) -> None:
+        """STKPTR, TOSL and TOSH of the enhanced chips (DS41453 3.4). STKPTR is 0x1F while the stack is empty."""
+        r, w = self._read, self._write
+        pointer, low, high = self.R["STKPTR"], self.R["TOSL"], self.R["TOSH"]
+        r[pointer] = lambda a: len(self.stack) - 1 & 0x1F
+
+        def set_pointer(a, value):
+            count = min((value + 1) & 0x1F, self.depth)
+            del self.stack[count:]
+            self.stack.extend([0] * (count - len(self.stack)))
+        w[pointer] = set_pointer
+        for address, shift in ((low, 0), (high, 8)):
+            r[address] = lambda a, s=shift: self.stack[-1] >> s & 0xFF if self.stack else 0
+
+            def set_top(a, value, s=shift):
+                if self.stack:
+                    self.stack[-1] = (self.stack[-1] & ~(0xFF << s) | value << s) & 0x7FFF
+            w[address] = set_top
+
     # ------------------------------------------------------------------- reset
     def _reset_cpu(self, cause: str) -> None:
         mem = self.mem
@@ -162,7 +183,8 @@ class PicCore(Peripherals):
         if cause == "power":
             mem[:] = bytes(len(mem))
             self.w, status = 0, 0
-        to_pd = {"wdt": NOT_PD, "sleep_mclr": NOT_TO}.get(cause, NOT_TO | NOT_PD)
+        # TO and PD stay at a reset by MCLR, RESET or the stack (DS39582 table 14-5).
+        to_pd = {"power": NOT_TO | NOT_PD, "wdt": NOT_PD, "sleep_mclr": NOT_TO}.get(cause, mem[3] & (NOT_TO | NOT_PD))
         mem[3] = status | to_pd
         if self.enhanced:
             mem[8] = 0
@@ -177,14 +199,17 @@ class PicCore(Peripherals):
             del self.stack[0]
             if self.enhanced:
                 self.notes["stack"] = "the return stack overflowed"
+                self.mem[self.R["PCON"]] |= 0x80               # STKOVF
                 if self.stvren:
                     self._later_reset("stack")
 
     def _pop(self) -> int:
         if not self.stack:
             self.notes["stack"] = "a return without a call: the return stack underflowed"
-            if self.enhanced and self.stvren:
-                self._later_reset("stack")
+            if self.enhanced:
+                self.mem[self.R["PCON"]] |= 0x40               # STKUNF
+                if self.stvren:
+                    self._later_reset("stack")
             return 0
         return self.stack.pop()
 
@@ -505,7 +530,14 @@ class PicCore(Peripherals):
 
     def i_return(self, a, b):
         self.pc = self._pop()
+        if self.pc >= len(self.flash):
+            self._beyond()
         self.cycles += 1
+
+    def _beyond(self) -> None:
+        """A return address written through TOS, above the program memory: zeros there run on to address 0."""
+        self.notes["beyond"] = "the program returned to an address above its program memory; it went on at 0"
+        self.pc = 0
 
     def i_retlw(self, k, _):
         self.w = k

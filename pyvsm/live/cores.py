@@ -915,7 +915,7 @@ class PicLive(AvrLive):
     def arrived(self, pin, value):
         cpu = self.cpu
         cpu.send_uart([value])
-        if cpu.uart_baud() and len(cpu._fifo) < 2:          # the frame has taken its time already
+        if cpu.uart_baud():                                 # the frame has taken its time already
             cpu.at(("rx",), cpu.cycles)
 
     def send_uart(self, data):

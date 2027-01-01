@@ -127,7 +127,7 @@ class Pic18Core(PicCore):
         if cause == "power":
             mem[:] = bytes(len(mem))
             self.w = 0
-        stkptr = mem[0xFFC] & 0xC0 if cause == "stack" else 0
+        stkptr = mem[0xFFC] & 0xC0                          # STKFUL, STKUNF: only power-on or the program clear them
         mem[0xFE0] = 0
         mem[0xFFC] = stkptr
         mem[0xFF2] &= 1
@@ -185,8 +185,7 @@ class Pic18Core(PicCore):
         intcon = self.mem[0xFF2]
         if not self.mem[0xFD0] & 0x80:
             return bool(intcon & 0x80)
-        if 2 in self._levels_active:
-            return False
+        # GIEH and GIEL alone decide, as on the chip (DS39631 9.0): a handler may leave without RETFIE.
         return bool(intcon & 0x80) and (self.irq == 2 or bool(intcon & 0x40))
 
     def _enter_interrupt(self) -> None:
@@ -197,6 +196,7 @@ class Pic18Core(PicCore):
         self._push(self.pc)
         mem[0xFF2] &= ~(0x80 if level == 2 else 0x40) & 0xFF
         self._levels_active.append(level)
+        del self._levels_active[:-31]                       # handlers left without RETFIE
         self.pc = 0x08 // 2 if level == 2 else 0x18 // 2
         self.cycles += 3
         self.interrupt_count += 1
@@ -513,6 +513,8 @@ class Pic18Core(PicCore):
 
     def i_return(self, fast, _):
         self.pc = self._pop()
+        if self.pc >= len(self.flash):                      # unimplemented memory reads as NOP (DS39631 5.1)
+            self._beyond()
         self.cycles += 1
         if fast:
             self._restore()
