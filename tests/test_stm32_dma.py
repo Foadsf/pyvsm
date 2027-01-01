@@ -124,3 +124,40 @@ def test_two_controllers_talk_over_i2c_and_spi(controller, target):
         stops = "03" if target.startswith("ATmega") else "01"
         assert "memory A0 A1 11 22 33 A5" in answered and f"stops {stops} refused 02" in answered
         assert s.cores[one].messages() == [] and s.cores[two].messages() == []
+
+
+def msp_pair(program: str, other: str) -> tuple[Bench, str, str]:
+    """An MSP430G2553 and an STM32F103 on one bus; `program` is the MSP430's: "target", or "i2c"/"spi" as controller."""
+    b = Bench()
+    b.supply(3.3)
+    pins = {"target": {"P1_6": "SCL", "P1_7": "SDA", "P1_4": "SCK", "P1_1": "MISO", "P1_2": "MOSI", "P1_5": "CS"},
+            "i2c": {"P1_6": "SCL", "P1_7": "SDA"}, "spi": {"P1_0": "CS", "P1_5": "SCK", "P1_6": "MISO", "P1_7": "MOSI"}}[program]
+    msp = b.part(K.MSP430G2553, {"VCC": "VCC", "GND": "GND", **pins}, firmware=str(FIRMWARE / "msp" / f"msp_{program}.elf"),
+                 clock_hz="8meg" if program == "target" else "1meg")
+    stm = part(b, "STM32F103C8", other, "TX")
+    b.resistor("SCL", "VCC", "2.2k")
+    b.resistor("SDA", "VCC", "2.2k")
+    return b, msp, stm
+
+
+TRANSFERS = ["write 1", "read A1 11 22 33 A5", "absent 0", "again 11 22 33"]
+
+
+@live
+def test_an_msp430_is_the_target_of_an_stm32():
+    b, msp, stm = msp_pair("target", "controller")
+    with b.session(only_connected=True) as s:
+        lines = run_until(s, stm, b"done", 0.4, 2e-3).splitlines()
+        assert lines[:4] == TRANSFERS
+        assert lines[4:-1] == expected_spi()
+        assert s.cores[msp].messages() == [] and s.cores[stm].messages() == []
+
+
+@live
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+def test_an_msp430_controls_an_stm32_target(bus):
+    b, msp, stm = msp_pair(bus, "target")
+    with b.session(only_connected=True) as s:
+        lines = run_until(s, msp, b"done", 0.4, 2e-3).splitlines()
+        assert lines[:-1] == (TRANSFERS if bus == "i2c" else expected_spi())
+        assert s.cores[msp].messages() == [] and s.cores[stm].messages() == []
