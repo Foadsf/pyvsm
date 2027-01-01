@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from ..debug import DwarfError, Program
+from ..debug import DwarfError
 from ..debug.dwarf import DAMAGED
 from ..engine.base import SimulationError, normalize_vector
 from ..engine.ngspice_lib import _LOCK, LibNgspiceEngine
@@ -461,13 +461,13 @@ class LiveSession:
         if ref not in self._debuggers:
             core = self.cores.get(ref)
             if core is None or not core.source_level:
-                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M4, AVR and MSP430 cores"
+                self._debuggers[ref] = f"{ref}: source-level debugging works with the built-in Cortex-M, AVR, MSP430 and MCS-51 cores"
             else:
                 try:
                     path = core.firmware()
                     if path is None:
                         raise DwarfError("no firmware file is set")
-                    self._debuggers[ref] = CoreDebugger(core.debugged(), Program(path))
+                    self._debuggers[ref] = CoreDebugger(core.debugged(), core.load_program(path))
                 except (DwarfError, OSError) as exc:
                     self._debuggers[ref] = f"{ref}: {exc}"
         found = self._debuggers[ref]

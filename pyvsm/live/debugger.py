@@ -56,6 +56,43 @@ class AvrView:
     breakpoints = property(lambda self: self.cpu.breakpoints, lambda self, value: self.cpu.set_breakpoints(value))
 
 
+class Mcs51View:
+    """An MCS-51 core as `Mcs51Program` describes it: the program counter and minus the stack pointer (the stack
+    grows upwards, frame addresses are expected to grow towards the callers), and five address spaces."""
+
+    def __init__(self, cpu) -> None:
+        self.cpu, self.regs = cpu, self
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, n: int) -> int:
+        return (self.cpu.pc, -self.cpu.sfr[1])[n]
+
+    def peek(self, address: int, size: int) -> bytes | None:
+        cpu, space, at = self.cpu, address >> 16, address & 0xFFFF
+        if space == 0:
+            memory = cpu.rom
+        elif space == 1:
+            memory = cpu.iram
+        elif space == 2:
+            memory = cpu.xram
+        elif space == 3:                            # special function registers; the latches of the ports
+            cpu._sync_timers()
+            memory, at = cpu.sfr, at - 0x80
+        elif space == 4 and at < 0x100 and size == 1:
+            byte = cpu.iram[0x20 + (at >> 3)] if at < 0x80 else cpu.sfr[(at & 0xF8) - 0x80]
+            return bytes([byte >> (at & 7) & 1])
+        else:
+            return None
+        return bytes(memory[at:at + size]) if 0 <= at and at + size <= len(memory) else None
+
+    interrupt_depth = property(lambda self: self.cpu.interrupt_depth)
+    watch = property(lambda self: self.cpu.watch, lambda self, value: setattr(self.cpu, "watch", value))
+    skip = property(lambda self: self.cpu.skip, lambda self, value: setattr(self.cpu, "skip", value))
+    breakpoints = property(lambda self: self.cpu.breakpoints, lambda self, value: setattr(self.cpu, "breakpoints", value))
+
+
 class CoreDebugger:
     """Stops one CPU at addresses (`breakpoints`), or in a step by asking before every instruction (`watch`)."""
 
@@ -251,4 +288,4 @@ class NetCondition:
         return f"{self.label} {what} (now {format_si(volts, 'V')})"
 
 
-__all__ = ["AvrView", "CoreDebugger", "DebugError", "NET_KINDS", "NetCondition", "STEPS"]
+__all__ = ["AvrView", "CoreDebugger", "DebugError", "Mcs51View", "NET_KINDS", "NetCondition", "STEPS"]

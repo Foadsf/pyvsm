@@ -74,6 +74,7 @@ class Msp430Program:
         for vector, name in vectors.items():
             struct.pack_into("<H", core.mem, int(vector[1:], 16), self.labels[name])
         core.translate, core.hot, core.lockstep = translate, 2, True
+        core.native = False         # the translator is under test; `test_native_msp430.py` has the compiled library
         return core
 
 

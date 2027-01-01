@@ -214,6 +214,7 @@ PIC_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.PIC16F84A, Compone
                        ComponentKind.PIC16F676, ComponentKind.PIC16F690, ComponentKind.PIC16F876A, ComponentKind.PIC16F877A,
                        ComponentKind.PIC18F2550))
 # The AVR parts, all on the built-in core (the ATmega328P part can also use libsimavr).
+MCS51_KINDS = frozenset((ComponentKind.AT89C51, ComponentKind.AT89S52, ComponentKind.AT89C2051))
 AVR_KINDS = frozenset((ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85,
                        ComponentKind.ATTINY84, ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4))
 

@@ -1,6 +1,6 @@
 # Compiled processor core
 
-The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M3 and M4 (the STM32 parts) and of all AVR chips instead. The MSP430 and MCS-51 cores have no compiled version.
+The built-in controller cores are written in Python. An optional shared library, written in C99 without dependencies, runs most instructions of the Cortex-M3 and M4 (the STM32 parts), of all AVR chips, of the MSP430 and of the 8051 family instead.
 
 ## How it works
 
@@ -19,6 +19,17 @@ The AVR part, `avr.c`, works in the same way with these differences:
 - Python tells it for every address of the I/O space whether a read is plain memory, whether a write changes anything, or whether a peripheral has to be asked. A port that is written with the value it has already, and a pin that no timer drives, need no Python;
 - bytes for the SPI are queued with their cycles, up to 4096, while every selected device only listens, as a display does that gets its picture. The library then sets SPIF itself. Python hands the queue over before anything else happens: another access to a peripheral, an event, the end of a run. So a chip select or a data/command pin still changes between the right bytes;
 - SPM, SLEEP, BREAK, accesses beyond the SRAM and a stack that leaves the SRAM go to the interpreter.
+
+The MSP430 part, `msp430.c`:
+
+- registers, RAM, flash and reads of plain peripheral registers are C. A read that changes something, and every write below 0x200, is performed by Python; the library then finishes the instruction;
+- DADD, illegal instructions, writes to WDTCTL or beyond the memory, and one-operand instructions on R0, R2 or R3 that have no address go to the interpreter;
+- after RETI, and after a change of the status register beyond the flags, it returns so that Python looks at interrupts and low-power modes.
+
+The 8051 part, `mcs51.c`:
+
+- internal and external RAM, code and the CPU registers are C, and reads of the special registers that a read does not change. An instruction that needs a peripheral (a port write that changes the latch, the timers, IE, IP, SCON, PCON, SBUF, MOVX on a chip without external memory) goes to the interpreter as a whole;
+- RETI is done in C and reported, for the interrupt logic.
 
 Without a library (not built, another platform, sources newer than the library) everything works as before with the Python cores. `PYVSM_NATIVE=0` switches the library off, `PYVSM_NATIVE_LIB` names another one. `python -m pyvsm --check-backends` and `python -m pyvsm.selftest` say which is used.
 
@@ -50,6 +61,8 @@ Firmware is untrusted input. Each access of the library is checked against the l
 
 `tests/test_native_avr.py` does the same for the AVR: any operation code with registers that point anywhere on each of the 24 chips, random programs, programs with timer interrupts and critical sections, the example firmware, breakpoints, waiting loops, and deliberate errors. Random programs that send by SPI, with and without waiting, with interrupts and pin changes in between, compare the queue, single bytes and the interpreter: the same state, and the same bytes at the same cycles.
 
+`tests/test_native_msp430.py` and `tests/test_native_mcs51.py` do the same for those two: single instructions with any state, random and generated programs with interrupts and sleep modes, breakpoints, and nine deliberate errors each, all of which the comparisons notice.
+
 `PYVSM_FUZZ=20` makes the random tests twenty times as long. CI builds the library with warnings as errors, runs all tests with it, and runs the comparison again with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Measured speed
@@ -73,6 +86,16 @@ The AVR samples of the live simulation, simulated seconds per second of processo
 
 The last difference is within the scatter of the measurement.
 
+The MSP430 sample and an AT89C51 with a timer interrupt 10 000 times per second, in the live simulation, simulated seconds per second of processor time, best of three, old version and new alternately, on the same laptop (less loaded than for the figures above):
+
+| Circuit | Version 0.6.0 | Now, without the library | Now, with it |
+|---|---|---|---|
+| MSP430 source debugging sample | 1.11 | 1.19 | 1.66 |
+| AT89C51, main program asleep | 1.23 | 1.28 | 1.42 |
+| AT89C51, main program calculating | 0.44 | 0.50 | 1.28 |
+
+The voltages, currents, time stamps and the state of the controller of these circuits are identical to those of version 0.6.0, sample for sample over one second.
+
 The STM32 sample of the live simulation gains little, between nothing and a quarter in alternating runs (0.37 to 0.71 simulated seconds per second without the library, 0.43 to 0.74 with it): 10 000 interrupts per second with a few dozen instructions each, so the time goes into exception entry and return, the events of the peripherals, their registers and ngspice, which all stay Python. Its sample-for-sample results, 9.6 million cycles, are identical with and without the library.
 
-What would speed that sample up next: exception entry and return and WFI in the library, and a cheaper `CortexMCore._refresh`.
+Profiled again, it spends its time in the exchange between the library and Python (about 40 000 runs of the library per simulated second), in `CortexMCore._refresh`, and in exception entry and return with their interpreted instructions. Moving exception entry, return and WFI into the library would remove less than a fifth of it by that profile, so it was not done.
