@@ -13,6 +13,8 @@ dist/
 # gpasm listing/debug outputs embed Microchip's copyrighted device headers; only .asm and .hex are shipped
 *.lst
 *.cod
+# built from sources that include no device header
+!tests/fixtures/pic/debug/*.cod
 
 # the compiled accelerator is built, never committed
 pyvsm/silicon/native/*.dll

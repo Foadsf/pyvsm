@@ -1,5 +1,7 @@
         list p=18f452
-        include <p18f452.inc>
+f       equ 1
+STATUS  equ 0xFD8
+Z       equ 2
         global add_two
         extern total
         code

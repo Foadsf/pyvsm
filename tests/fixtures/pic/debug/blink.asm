@@ -1,7 +1,14 @@
 ; Built with gpasm 1.5.2:  gpasm -o blink.hex blink.asm
         list p=16f877a
-        include <p16f877a.inc>
-        __CONFIG _HS_OSC & _WDT_OFF & _LVP_OFF
+; The few names it needs stand here: with the device header of the assembler its symbols would be in blink.cod.
+w       equ 0
+f       equ 1
+PORTB   equ 0x06
+INTCON  equ 0x0B
+OPTION_REG equ 0x81
+TRISB   equ 0x86
+T0IF    equ 2
+        __CONFIG 0x3F7A
         cblock 0x20
         count, ticks, d1:2
         endc

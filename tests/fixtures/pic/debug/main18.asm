@@ -1,6 +1,7 @@
 ; Built with gputils 1.5.2:  gpasm -c main18.asm && gpasm -c add18.asm && gplink -o two18.hex main18.o add18.o
         list p=18f452
-        include <p18f452.inc>
+f       equ 1                   ; no device header, see blink.asm
+PORTB   equ 0xF81
         global total
         extern add_two
         udata_acs
