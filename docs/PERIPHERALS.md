@@ -34,7 +34,7 @@
 | PIC with MSSP (16F87x, 16F88x, 16F1xxx, PIC18F) | MSSP on its SCL and SDA pins (16F877A, 18F452: RC3, RC4) | MSSP on SCK, SDI, SDO (16F877A, 18F452: RC3, RC4, RC5) |
 | AT89C51 | by software | by software |
 
-Every core can also move the bits by software. All cores work as the only controller (master) of a bus: no target modes, no arbitration between several controllers, no DMA. The parts need a built-in core; simavr and gpsim (the parameter *Core*) exchange their pins every few milliseconds, too late for an answer, and the window says so.
+Every core can also move the bits by software. A controller can also be the target of another one, see [LIVE_SIMULATION.md](LIVE_SIMULATION.md#controllers-that-talk-to-each-other); there is no arbitration between several controllers of one bus. The PIC chips work as the controller only. The STM32F103 and STM32F4 parts move data by DMA as well. The parts need a built-in core; simavr and gpsim (the parameter *Core*) exchange their pins every few milliseconds, too late for an answer, and the window says so.
 
 ## How it works
 
