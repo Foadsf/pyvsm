@@ -19,9 +19,8 @@ _REPLY = struct.Struct("<5I")                           # ready value blocked p1
 _ACCESS = struct.Struct("<3I")
 _WORD = struct.Struct("<q")
 _LIMIT_AT, _REPLY_AT, _ACCESS_AT = 8, 88, 112
-# Counts per cycle at which a timer may be brought up to date at any time: with other rates the rounding of the
-# fraction depends on when that happens, so the registers are read as the interpreter reads them.
-_EXACT = (0.0, 1.0, 0.5, 0.25, 0.125)
+# A timer on SMCLK counts a binary fraction of the cycles, so it may be brought up to date at any time. With ACLK
+# the rounding would depend on when that happens: its registers are read as the interpreter reads them.
 _TIMERS = (0x160, 0x180)
 _ALWAYS_ASK = (0x11E, 0x120, 0x12E, 0x1B4)              # TA1IV, WDTCTL, TA0IV, ADC10MEM
 _RXBUF = 0x66                                           # of USCI_A0 as UART
@@ -54,7 +53,9 @@ class Msp430Context:
 
     def _table(self, core) -> None:
         """The registers of a serial unit in use and of the timers, whose reading depends on their state."""
-        kinds = (*(unit.enabled for unit in core.usci.values()), *(core._timer_clock(n) in _EXACT for n in (0, 1)))
+        mem = core.mem
+        # UCA0CTL0 and UCB0CTL0: UCSYNC; TA0CTL and TA1CTL: clocked by ACLK, whose rate is no binary fraction.
+        kinds = mem[0x60] & 1, mem[0x68] & 1, mem[0x161] & 3 == 1, mem[0x181] & 3 == 1
         if kinds == self.kinds:
             return
         self.kinds = kinds
@@ -62,9 +63,9 @@ class Msp430Context:
         for unit in core.usci.values():
             for at in unit.registers:
                 plain[at] = not unit.enabled and at not in absent and at != _RXBUF
-        for base, exact in zip(_TIMERS, kinds[-2:]):
+        for base, inexact in zip(_TIMERS, kinds[2:]):
             for at in range(base, base + 0x20, 2):
-                plain[at] = exact and at != base + 0x10 and at not in absent       # the count moves all the time
+                plain[at] = not inexact and at != base + 0x10 and at not in absent    # the count moves all the time
 
     def store(self, core, limit: int) -> None:
         """Copy the state of the core in, for a run up to `limit`."""
