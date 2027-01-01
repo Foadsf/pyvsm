@@ -29,9 +29,10 @@
 | ATtiny24/44/84 | USI: SDA PA6, SCL PA4 | USI: DO PA5, DI PA6, clock PA4 |
 | STM32F407 | I2C1 on PB6/PB7 (AF4) | SPI1 on PA5/PA6/PA7 or PB3/PB4/PB5 (AF5), 8 and 16 bits |
 | MSP430G2553 | USCI_B0 on P1.6, P1.7 | USCI_B0 on P1.5, P1.6, P1.7; USCI_A0 on P1.4, P1.1, P1.2 |
+| PIC with MSSP (16F87x, 16F88x, 16F1xxx, PIC18F) | MSSP on its SCL and SDA pins (16F877A, 18F452: RC3, RC4) | MSSP on SCK, SDI, SDO (16F877A, 18F452: RC3, RC4, RC5) |
 | AT89C51 | by software | by software |
 
-Every core can also move the bits by software. All cores work as the only controller (master) of a bus: no target modes, no arbitration between several controllers, no DMA. The parts need a built-in core; simavr and gpsim exchange their pins every few milliseconds, too late for an answer, and the window says so.
+Every core can also move the bits by software. All cores work as the only controller (master) of a bus: no target modes, no arbitration between several controllers, no DMA. The parts need a built-in core; simavr and gpsim (the parameter *Core*) exchange their pins every few milliseconds, too late for an answer, and the window says so.
 
 ## How it works
 

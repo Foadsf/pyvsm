@@ -43,6 +43,9 @@ Measured on a Windows 11 laptop that was busy with other work, without the windo
 | STM32F407 oscillator demo, 16 MHz (SysTick every 0.1 ms, ADC, GPIO) | about 0.45 |
 | ATmega328P source debugging sample, 16 MHz (timer interrupts, ADC, port) | about 1 with the compiled core, 0.4 without |
 | MSP430G2553 oscillator demo, 1 MHz (timer every 0.2 ms, ADC, port) | about 0.7 |
+| PIC16F877A, 4 / 20 MHz, blinking an LED from a delay loop | 3.2 / 2.7 |
+| PIC16F877A, 4 / 20 MHz, sending on the UART without a pause at 9600 baud | 0.9 / 1.0 |
+| PIC16F877A, 4 / 20 MHz, Timer0 interrupt every 256 cycles and a hardware PWM of 10 / 50 kHz | 0.4 / 0.09 |
 | PIC16F84A through gpsim in WSL | 0.1 to 0.7 |
 
 A signal of frequency f needs at least 40 time steps per period, about 60 000 to 100 000 steps per second are possible, and that decides the pace of analog circuits.
@@ -64,8 +67,8 @@ A signal of frequency f needs at least 40 time steps per period, about 60 000 to
 | ATmega32U4 | built in | as the large ATmega chips, with timers 0, 1 and 3 and USART1. **No USB**, and no Timer4; a program that uses them gets a message |
 | ATtiny13, 25, 45, 85, 24, 44, 84, 2313, 4313 | built in | the instructions these chips have, their vectors, timers (Timer1 of the ATtiny25/45/85 with PWM, complementary outputs and the PLL clock), ADC, analog comparator, external and pin-change interrupts, EEPROM, watchdog, sleep; USI for SPI and I2C, USART on the ATtiny2313/4313. See [the ATtiny chips and the classic ATmega](#the-attiny-chips-and-the-classic-atmega) |
 | ATmega328P, parameter *Core* = simavr | libsimavr | through WSL on Windows; pins are exchanged every 1 to 8 ms, a pin that switched in between is shown as one pulse of the measured length |
-| PIC18F452, PIC16F84A | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
-| PIC12F629 | external XSPICE model | batch capture only |
+| PIC12F, PIC16F, PIC18F (see [the PIC chips](#the-pic-chips)) | built in | instruction set, ports, timers, CCP, ADC, comparator, USART, SPI and I2C as the only controller of a bus, EEPROM, watchdog, sleep. No source-level debugging |
+| PIC18F452, PIC16F84A, parameter *Core* = gpsim | gpsim | through WSL on Windows; only the pin level at each exchange (1 to 8 ms) is known |
 
 ### The AVR chips
 
@@ -80,6 +83,31 @@ The instructions run in a [compiled core](NATIVE_CORE.md) where it is there, as 
 A PWM output switches the circuit twice per period, and that takes most of the time: 8 kHz are 16 000 changes per second. The parameter *PWM above 2 kHz* = average replaces such an output by its mean conductance. A filtered voltage, a dimmed LED or a motor then behaves the same without ripple; do not use it to look at the pulses, or where the pulses drive a transistor that is either on or off. The default is every edge; only the demo `uno_io`, whose PWM feeds an RC filter, has the average selected.
 
 Captures use simavr where it works, and otherwise this core; the result names the one that was used. A part with *Core* = simavr never falls back. Board Link and the debugger workbench still need simavr.
+
+### The PIC chips
+
+Each part chooses the chip with its parameter *chip*.
+
+| Part | Chips |
+|---|---|
+| PIC12F629 (8 pins) | 12F629, 12F675, 12F683, 12F1840 |
+| PIC16F676 (14 pins) | 16F630, 16F676, 16F684, 16F1823, 16F1825 |
+| PIC16F84A (18 pins) | 16F84A |
+| PIC16F628A (18 pins) | 16F627A, 16F628A, 16F648A, 16F819, 16F88, 16F1847 |
+| PIC16F690 (20 pins) | 16F690 |
+| PIC16F876A (28 pins) | 16F73, 16F76, 16F873A, 16F876A, 16F883, 16F886 |
+| PIC16F877A (40 pins) | 16F74, 16F77, 16F874A, 16F877A, 16F884, 16F887 |
+| PIC18F2550 (28 pins) | 18F242, 18F252, 18F2520, 18F2550 |
+| PIC18F452 (40 pins) | 18F442, 18F452, 18F4520, 18F4550 |
+
+Load the Intel HEX file of MPASM, XC8 or gpasm; its configuration words select the oscillator, the watchdog and the use of MCLR. The power-up timer and brown-out bits have no effect: the chip is held in reset below 1.8 V. Set *Clock* to the oscillator frequency; if the firmware selects another frequency of the internal oscillator or a PLL, the part says so. The parts with 8 to 20 pins have no MCLR pin of their own: where the configuration gives a port pin to MCLR, that pin resets the chip.
+
+Not simulated: USB, the slave modes of SPI and I2C, the synchronous USART, the gate of Timer1, moving a function to other pins (APFCON), the extra outputs of the enhanced CCP, writing program memory, the extended instruction set of the PIC18, the second comparator of the 12F683 and some other chips (the part says so), and on the 16F1847 the second MSSP and CCP3/CCP4. The 16F73 to 16F77 have no I2C master, as the chips themselves. There is no source-level debugger. Captures of another chip than the one the part is named after use the live simulation; Board Link and captures of the 12F629, 16F84A and 18F452 work as before, with gpsim and the XSPICE model.
+
+How they were checked:
+
+- Instruction by instruction against gpsim 0.32.1: W, STATUS, program counter, RAM and instruction cycles are equal over 18 000 instructions each of the mid-range, enhanced mid-range and PIC18 cores on random programs (16F877A, 16F1847, 18F452). `python scripts/compare_gpsim.py` repeats it, and `tests/fixtures/pic/gpsim_reference.json` holds the results, so the tests need no gpsim. Where gpsim differs from the data sheet (`CLRW` 0x0100, the cycle of `MOVWI` to a missing address, the overflow flag and `DAW` of the PIC18, read-modify-write through `POSTINC`), the data sheet was followed.
+- Ports, timers, PWM, ADC, comparator, USART, SPI, I2C, EEPROM, watchdog and sleep by tests against computed values (`tests/test_pic_core.py`, `tests/test_pic_live.py`). The peripherals were not compared with gpsim or with a real chip.
 
 ### The ATtiny chips and the classic ATmega
 
