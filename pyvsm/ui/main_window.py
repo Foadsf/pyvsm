@@ -18,7 +18,7 @@ from ..engine import (SimulationCoordinator, SimulationEngine, SimulationError, 
 from ..engine.foreign_code import network_files, program_code, without_scripts
 from ..engine.ngspice_lib import LibNgspiceEngine
 from ..live import live_support
-from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
+from ..model import (AVR_KINDS, LOGIC_ANALYSER_CHANNELS, MCS51_KINDS, MCU_KINDS, CircuitGraph, ComponentKind, format_si,
                      load_complete_circuit, load_project,
                      parse_spice_value, save_project)
 from ..model.demos import DEMOS, FIRMWARE_DEMOS, INSTRUMENT_DEMOS, SHEET_DEMOS
@@ -1660,9 +1660,11 @@ class MainWindow(DrawingMixin, HierarchyMixin, PackagesMixin, LayoutMixin, QMain
     def _firmware_files(self) -> dict[str, Path | None]:
         """Controllers with source-level debugging and their firmware files."""
         base, out = self.project_path.parent if self.project_path else Path.cwd(), {}
-        for comp in self.project_circuit().components.values():
+        components = self.project_circuit().components.values()
+        self.debugger.source.mcs51 = {comp.ref for comp in components if comp.kind in MCS51_KINDS}
+        for comp in components:
             if comp.kind in (ComponentKind.STM32F407, ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2553,
-                             ComponentKind.MSP430G2, *AVR_KINDS) and comp.params.get("core") != "simavr":
+                             ComponentKind.MSP430G2, *AVR_KINDS, *MCS51_KINDS) and comp.params.get("core") != "simavr":
                 raw = str(comp.params.get("firmware", "")).strip()
                 out[comp.ref] = base / Path(raw).expanduser() if raw else None
         return out

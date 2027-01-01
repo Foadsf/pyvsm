@@ -112,6 +112,11 @@ class LiveCore:
         """The CPU as `CoreDebugger` uses it, where `source_level` is set."""
         return self.cpu
 
+    def load_program(self, path):
+        """The debug information of the firmware, where `source_level` is set."""
+        from ..debug.program import Program
+        return Program(path)
+
     def registers(self) -> dict[str, int]:
         return {}
 
@@ -303,6 +308,15 @@ class Mcs51Live(_CycleCore):
     label = "built-in MCS-51"
     receivers = ("P3_0",)
     event_list = "port_events"
+    source_level = True
+
+    def debugged(self):
+        from .debugger import Mcs51View
+        return Mcs51View(self.cpu)
+
+    def load_program(self, path):
+        from ..debug.mcs51_program import Mcs51Program
+        return Mcs51Program(path)
 
     def __init__(self, comp, base_dir):
         from ..mcu.mcs51_core import MCS51Core

@@ -4,13 +4,12 @@ Skipped without the library (`python scripts/build_native.py`), unless PYVSM_REQ
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import random
 import struct
 import sys
+from pathlib import Path
 
 import pytest
-
 import test_translation as programs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -151,7 +150,7 @@ def test_one_instruction_with_any_state(chip):
                 found.append(None)
             except MSP430Error as exc:
                 found.append(str(exc))
-            except Exception as exc:                    # the core waits for the circuit
+            except Exception as exc:  # noqa: BLE001  (the core waits for the circuit)
                 found.append(type(exc).__name__)
             states.append(whole_state(core))
             states[-1]["stopped"] = None

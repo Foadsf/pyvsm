@@ -4,9 +4,9 @@ Skipped without the library (`python scripts/build_native.py`), unless PYVSM_REQ
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import random
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -67,7 +67,7 @@ def _operand(rng: random.Random, places) -> int:
 @pytest.mark.parametrize("chip", CHIPS)
 def test_one_instruction_with_any_state(chip):
     """Every operation code with operands that point anywhere, with ports that the circuit has yet to answer."""
-    rng, done, handed = random.Random(chip), 0, 0
+    rng, done = random.Random(chip), 0
     cores = [make(chip, False), make(chip, True)]
     for n in range(12_000 * FUZZ):
         if n % 25 == 0:                                 # no leftovers of peripherals that were started

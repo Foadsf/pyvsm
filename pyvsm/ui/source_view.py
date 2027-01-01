@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QKeySequence, QPainter, QPolygon, QShortcut, Q
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QHeaderView, QLabel, QPlainTextEdit,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
-from ..debug import DwarfError, Program
+from ..debug import DwarfError, Mcs51Program, Program, load_program, sidecar
 from ..debug.sources import find_source
 from ..model import format_si
 from .flow import FlowLayout
@@ -149,7 +149,8 @@ class SourcePanel(QWidget):
         super().__init__(parent)
         self.breakpoints: set[tuple[str, str, int]] = set()         # controller, file, line
         self._firmware: dict[str, Path | None] = {}
-        self._programs: dict[str, tuple[tuple, Program | str]] = {}
+        self._programs: dict[str, tuple[tuple, Program | Mcs51Program | str]] = {}
+        self.mcs51: set[str] = set()                # the controllers whose source information is beside a HEX file
         self._folders: list[Path] = []
         self._states: dict[str, dict] = {}
         self._previous: dict[tuple, str] = {}
@@ -231,7 +232,8 @@ class SourcePanel(QWidget):
     def _stamp(self, ref: str) -> tuple:
         path = self._firmware.get(ref)
         try:
-            return path, path.stat().st_mtime_ns if path else 0
+            beside = sidecar(path) if path and ref in self.mcs51 else None
+            return path, path.stat().st_mtime_ns if path else 0, beside, beside.stat().st_mtime_ns if beside else 0
         except OSError:
             return path, 0
 
@@ -243,7 +245,7 @@ class SourcePanel(QWidget):
         if ref not in self._programs or not self._fresh(ref):
             path = self._firmware.get(ref)
             try:
-                found = Program(path) if path else f"{ref} has no firmware file; double-click the part to choose one."
+                found = load_program(path, ref in self.mcs51) if path else f"{ref} has no firmware file; double-click the part to choose one."
             except (DwarfError, OSError) as exc:
                 found = f"{path.name}: {exc}"
             self._programs[ref] = self._stamp(ref), found
@@ -251,16 +253,16 @@ class SourcePanel(QWidget):
 
     def _controller_changed(self) -> None:
         ref = self.controller
-        program = self.program(ref) if ref else "Place an STM32F407, an ATmega or an MSP430G2553 and give it an ELF file compiled with -g."
+        program = self.program(ref) if ref else "Place a controller and give it an ELF file compiled with -g, or an 8051 a HEX file with its .cdb or listing."
         self.file_box.blockSignals(True)
         self.file_box.clear()
-        if isinstance(program, Program):
+        if isinstance(program, (Program, Mcs51Program)):
             for file in program.files:
                 self.file_box.addItem(file.rsplit("/", 1)[-1], file)
             self.file_box.setCurrentIndex(max(0, self.file_box.findData(program.main_file())))
         self.file_box.blockSignals(False)
         self._shown = ()
-        if isinstance(program, Program):
+        if isinstance(program, (Program, Mcs51Program)):
             self._show_file()
             self._show_state()
         else:
@@ -276,7 +278,7 @@ class SourcePanel(QWidget):
     def _show_file(self) -> None:
         ref, file = self.controller, self.file
         program = self.program(ref) if ref else ""
-        if not isinstance(program, Program) or not file:
+        if not isinstance(program, (Program, Mcs51Program)) or not file:
             return
         if self._shown != (ref, file, program):
             path = find_source(file, program.path, self._folders)
@@ -304,7 +306,7 @@ class SourcePanel(QWidget):
     def toggle_breakpoint(self, line: int) -> None:
         """Set or remove the breakpoint of a line; a line without code uses the next one that has some."""
         program = self.program(self.controller) if self.controller else ""
-        if not isinstance(program, Program):
+        if not isinstance(program, (Program, Mcs51Program)):
             return
         line = program.breakpoint(self.file, line)[0]
         if line:
@@ -317,7 +319,7 @@ class SourcePanel(QWidget):
     def breakpoint_at_stop(self, ref: str) -> tuple:
         """The breakpoint at which a paused controller is. Its line can be the header of the function that is shown."""
         program, pc = self.program(ref), self._states.get(ref, {}).get("pc")
-        return next((item for item in sorted(self.breakpoints) if item[0] == ref and isinstance(program, Program)
+        return next((item for item in sorted(self.breakpoints) if item[0] == ref and isinstance(program, (Program, Mcs51Program))
                      and pc in program.breakpoint(item[1], item[2])[1]), ())
 
     def show_states(self, states: dict[str, dict], focus: str = "") -> None:
@@ -334,7 +336,7 @@ class SourcePanel(QWidget):
             button.setEnabled(ready)
         if not state:
             self.view.set_current(0)
-            if isinstance(self.program(self.controller) if self.controller else "", Program):
+            if isinstance(self.program(self.controller) if self.controller else "", (Program, Mcs51Program)):
                 self.position.hide()
             return
         if not ready:
