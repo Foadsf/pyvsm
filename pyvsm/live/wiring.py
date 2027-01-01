@@ -177,6 +177,10 @@ class Board:
             net.groups = []
             net.heard = {(unit.ref, pin): heard[unit.ref, pin] for unit, pin, listens in net.pins
                          if listens and unit.ref in old and (unit.ref, pin) in heard}
+        ends: dict[str, int] = {}
+        for node in nodes.values():
+            ends[node] = ends.get(node, 0) + 1
+        self._alone = {name for name, node in nodes.items() if ends[node] == 1}
         self.impure = [net for net in self.nets if not net.pure]
         self.listening = bool(self.impure)
         self.rails = list(dict.fromkeys([node for net in self.nets for _, node in net.pulls]
@@ -294,8 +298,10 @@ class Board:
         if key not in self._partners:
             nets = [self.net_of.get((unit.ref, pin)) for pin in pins]
             found = None
-            if all(net is not None and net.unseen for net in nets):
-                found = list(dict.fromkeys(other for net in nets for other, _, _ in net.pins if other is not unit))
+            # A display only listens, and then the data input of the controller is often left open.
+            open_input = len(pins) == 3 and nets[2] is None and f"{unit.ref}.{pins[2]}" in self._alone
+            if all(net is not None and net.unseen for net in (nets[:2] if open_input else nets)):
+                found = list(dict.fromkeys(other for net in nets if net for other, _, _ in net.pins if other is not unit))
                 for other in found:
                     if not isinstance(other, kind) or [self.net_of.get((other.ref, pin)) if pin else None for pin in other.bus_pins()] != \
                             [net if pin else None for net, pin in zip(nets, other.bus_pins())]:
@@ -305,6 +311,7 @@ class Board:
         return self._partners[key]
 
     _partners: dict = {}
+    _alone: set[str] = frozenset()                          # "ref.pin" of pins that nothing is connected to
 
     # ------------------------------------------------------------------- agenda
     def plan(self, time: float, unit, method: str, *arguments) -> None:

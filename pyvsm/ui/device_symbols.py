@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen
 
-from ..model import ComponentInstance
+from ..model import ComponentInstance, parse_spice_value
 from ..model.parts import part_of
 
 GRID = 20
@@ -33,7 +33,8 @@ def symbol_rect(comp: ComponentInstance) -> QRectF:
         return QRectF(-half, 78 - _text_height(rows), 2 * half, 48 + _text_height(rows))
     if screen:
         face = _face(comp)
-        return QRectF(-134, face.top() - 6, 40 + face.width() + 8, face.height() + 12)
+        reach = part_of(comp.kind).reach * GRID
+        return QRectF(-134, face.top() - 6, max(40 + face.width() + 8, 134 + reach + 12 if reach else 0), face.height() + 12)
     return QRectF(-86, min(ys) - 36, 172, max(ys) - min(ys) + 58)
 
 
@@ -57,17 +58,58 @@ def draw_device(p: QPainter, comp: ComponentInstance, col: QColor, live: dict | 
     for pin in comp.pins:
         x, y = pin.rel[0] * GRID, pin.rel[1] * GRID
         p.setPen(QPen(col, 2))
-        p.drawLine(QPointF(x, y), QPointF(face.left(), y))
+        p.drawLine(QPointF(x, y), QPointF(face.left() if x < 0 else face.right(), y))
         p.setFont(QFont("Consolas", 7))
         p.setPen(QPen(QColor("#dfe7ee")))
-        p.drawText(QRectF(face.left() + 5, y - 9, 34, 18), Qt.AlignLeft | Qt.AlignVCenter, pin.name)
-    room = face.adjusted(38, 10, -8, -10)
-    {"oled": _draw_oled, "digits": _draw_digits, "bars": _draw_bars}[screen](p, comp, room, shown)
+        p.drawText(QRectF(face.left() + 5 if x < 0 else face.right() - 39, y - 9, 34, 18),
+                   (Qt.AlignLeft if x < 0 else Qt.AlignRight) | Qt.AlignVCenter, pin.name)
+    room = face.adjusted(38, 10, -38 if part_of(comp.kind).reach else -8, -10)
+    {"oled": _draw_oled, "digits": _draw_digits, "bars": _draw_bars, "pixels": _draw_pixels, "leds": _draw_leds}[screen](p, comp, room, shown)
 
 
 def _face(comp: ComponentInstance) -> QRectF:
     ys = [pin.rel[1] * GRID for pin in comp.pins]
-    return _FACE.united(QRectF(_FACE.left(), min(ys) - 14, _FACE.width(), max(ys) - min(ys) + 28))
+    part, wide, high = part_of(comp.kind), _FACE.width(), _FACE.height()
+    if part.glass:
+        wide, high = 38 + part.glass[0] + (38 if part.reach else 8), max(high, part.glass[1] + 20)
+    elif part.screen == "leds":
+        wide, columns, rows = 92 + 156, *_strip(comp)
+        high = max(high, 20 + 172 / columns * rows)
+    return QRectF(_FACE.left(), -high / 2, wide, high).united(QRectF(_FACE.left(), min(ys) - 14, wide, max(ys) - min(ys) + 28))
+
+
+def _strip(comp: ComponentInstance) -> tuple[int, int]:
+    """Columns and rows of the drawing of an LED strip."""
+    count, columns = (max(1, min(256, int(parse_spice_value(comp.params[name])))) for name in ("count", "columns"))
+    columns = min(columns, count)
+    return columns, -(-count // columns)
+
+
+def _draw_pixels(p: QPainter, comp: ComponentInstance, room: QRectF, shown: tuple | None) -> None:
+    wide, high, dark = part_of(comp.kind).glass
+    glass = QRectF(room.left(), -high / 2, wide, high)
+    if shown is None:
+        p.fillRect(glass, QColor(dark))
+        return
+    columns, rows, rgb = shown[1:]
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawImage(glass, QImage(rgb, columns, rows, 3 * columns, QImage.Format_RGB888))
+
+
+def _draw_leds(p: QPainter, comp: ComponentInstance, room: QRectF, shown: tuple | None) -> None:
+    columns, rows = _strip(comp)
+    count = min(columns * rows, max(1, min(256, int(parse_spice_value(comp.params["count"])))))
+    colours = shown[1] if shown else bytes(3 * count)
+    pitch = min(172 / columns, 44.0)
+    left, top = room.center().x() - pitch * columns / 2, -pitch * rows / 2
+    for n in range(min(count, len(colours) // 3)):
+        r, g, b = (round(255 * (value / 255) ** 0.45) for value in colours[3 * n:3 * n + 3])      # as the eye sees the current
+        cell = QRectF(left + n % columns * pitch, top + n // columns * pitch, pitch, pitch)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(QColor("#dfe3e6")))
+        p.drawRect(cell.adjusted(0.1 * pitch, 0.1 * pitch, -0.1 * pitch, -0.1 * pitch))
+        p.setBrush(QBrush(QColor(r, g, b) if r or g or b else QColor("#4a4f55")))
+        p.drawEllipse(cell.center(), 0.32 * pitch, 0.32 * pitch)
 
 
 def _draw_box(p: QPainter, comp: ComponentInstance, col: QColor, name: str = "") -> None:

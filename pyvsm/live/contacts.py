@@ -12,7 +12,7 @@ import math
 
 from ..model import ComponentKind as K
 
-MOMENTARY = {K.PUSHBUTTON: "pressed", K.KEYPAD_4X4: "pressed_key"}
+MOMENTARY = {K.PUSHBUTTON: "pressed", K.KEYPAD_4X4: "pressed_key", K.ROTARY_ENCODER: "pressed", K.JOYSTICK: "pressed"}
 HOLD_S = 0.05           # firmware that debounces wants to see a contact closed for 5 to 30 ms
 QUEUE = 20              # positions that may wait; more means that the simulation cannot follow
 

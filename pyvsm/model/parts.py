@@ -22,8 +22,10 @@ class Part:
     load: float = 10e3                          # resistance that stands for the supply current
     category: str = "Data Converters"
     prefix: str = "U"
-    screen: str = ""                            # draws its contents: oled, text, digits, bars
+    screen: str = ""                            # draws its contents: oled, text, digits, bars, pixels, leds
     below: str = ""                             # pin names along the lower edge
+    glass: tuple[int, int, str] | None = None   # of a display with pixels: size on the sheet, colour while it is dark
+    reach: int = 0                              # distance of the pins on the right, if the symbol is wide
 
     def pins(self) -> tuple[Pin, ...]:
         if self.below:
@@ -33,7 +35,7 @@ class Part:
         top = 1 - max(len(left), len(right))
         x = 6 if self.screen else 4
         return (*(Pin(name, (-x, top + 2 * i)) for i, name in enumerate(left)),
-                *(Pin(name, (x, top + 2 * i)) for i, name in enumerate(right)))
+                *(Pin(name, (self.reach or x, top + 2 * i)) for i, name in enumerate(right)))
 
 
 def _address(default: int, first: int, last: int) -> tuple:
@@ -48,6 +50,7 @@ def _number(name: str, default: str, label: str, positive: bool = False) -> tupl
 EEPROM_SIZES = {"24C01": (128, 8, 1), "24C02": (256, 8, 1), "24C04": (512, 16, 1), "24C08": (1024, 16, 1), "24C16": (2048, 16, 1),
                 "24C32": (4096, 32, 2), "24C64": (8192, 32, 2), "24C128": (16384, 64, 2), "24C256": (32768, 64, 2),
                 "24C512": (65536, 128, 2)}
+SPI_EEPROMS = ("25LC010", "25LC020", "25LC040", "25LC080", "25LC160", "25LC320", "25LC640", "25LC128", "25LC256", "25LC512", "25LC1024")
 _TEMP = _number("temp_c", "25", "Temperature (C)")
 _HUMIDITY = _number("humidity", "50", "Relative humidity (%)")
 _PRESSURE = _number("pressure_hpa", "1013.25", "Pressure (hPa)", True)
@@ -130,6 +133,50 @@ PARTS: dict[K, Part] = {
                    (_number("first", "1", "First channel shown (1..505)", True),), (3.0, 5.5), 1000, _COMMS, "DMX", "bars"),
     K.MCP2515: Part("MCP2515", "MCP2515 CAN controller with transceiver (SPI)", "VCC GND CS SCK SI SO INT", "CANH CANL",
                     (("osc_hz", "16e6", "number", "Crystal (Hz)", (), True),), (2.7, 5.5), 500, _COMMS),
+    # Graphic displays
+    K.KS0108: Part("KS0108", "KS0108 128x64 graphic LCD (parallel)", "VCC GND RS RW E CS1 CS2 RST", "D0 D1 D2 D3 D4 D5 D6 D7",
+                   (("select", "high", "choice", "CS1 and CS2 are active", ("high", "low")),), (4.5, 5.5), 1000, _DISPLAY, "LCD", "pixels",
+                   glass=(192, 96, "#5f7a33"), reach=10),
+    K.PCD8544: Part("PCD8544", "PCD8544 84x48 LCD, Nokia 5110 (SPI)", "VCC GND RST CE DC DIN CLK", "", (), (2.7, 3.6), 10e3, _DISPLAY, "LCD", "pixels",
+                    glass=(189, 108, "#8b998b")),
+    K.ST7735: Part("ST7735", "ST7735 128x160 colour TFT display (SPI)", "VCC GND CS RST DC SDA SCK", "",
+                   (("offset", "0,0", "choice", "First column and line of the glass in the memory", ("0,0", "2,1")),), (2.7, 5.5), 100, _DISPLAY, "TFT", "pixels",
+                   glass=(192, 240, "#0a0a0c")),
+    K.ILI9341: Part("ILI9341", "ILI9341 240x320 colour TFT display (SPI)", "VCC GND CS RST DC SDI SCK SDO", "", (), (2.7, 5.5), 60, _DISPLAY, "TFT", "pixels",
+                    glass=(240, 320, "#0a0a0c")),
+    K.WS2812: Part("WS2812B", "WS2812B addressable RGB LEDs (NeoPixel), strip or matrix", "VCC GND DIN", "DOUT",
+                   (_number("count", "8", "Number of LEDs (1..256)", True), _number("columns", "8", "LEDs in a row of the drawing", True)),
+                   (3.5, 5.5), 1000, _DISPLAY, "LED", "leds", reach=9),
+    # More memories, clocks and I/O
+    K.MCP23S17: Part("MCP23S17", "MCP23S17 16-bit I/O expander (SPI)", "VCC GND CS SCK SI SO INTA INTB " + " ".join(f"GPB{i}" for i in range(8)),
+                     " ".join(f"GPA{i}" for i in range(8)), (("hardware_address", "0", "choice", "Address pins A2..A0", tuple("01234567")),),
+                     (1.8, 5.5), category=_BUS),
+    K.MCP23008: Part("MCP23008", "MCP23008 8-bit I/O expander (I2C)", "VCC GND SCL SDA INT", " ".join(f"GP{i}" for i in range(8)),
+                     (_address(0x20, 0x20, 0x27),), (1.8, 5.5), category=_BUS),
+    K.PCF8575: Part("PCF8575", "PCF8575 16-bit I/O expander (I2C)", "VCC GND SCL SDA INT " + " ".join(f"P1{i}" for i in range(8)),
+                    " ".join(f"P0{i}" for i in range(8)), (_address(0x20, 0x20, 0x27),), (2.5, 5.5), category=_BUS),
+    K.EEPROM_25LC: Part("25LC256", "25LCxx EEPROM (SPI)", "VCC GND CS SCK SI SO", "", (("chip", "25LC256", "choice", "Chip", SPI_EEPROMS), _IMAGE),
+                        (2.5, 5.5), category=_BUS),
+    K.SRAM_23LC1024: Part("23LC1024", "23LC1024 128 KB RAM (SPI)", "VCC GND CS SCK SI SO", "", (), (2.5, 5.5), category=_BUS),
+    K.DS1302: Part("DS1302", "DS1302 real-time clock (three wires)", "VCC GND CE SCLK IO", "", (_START,), (2.0, 5.5), 50e3, category=_BUS),
+    K.PCF8591: Part("PCF8591", "PCF8591 8-bit 4-channel ADC and DAC (I2C)", _I2C + " VREF AGND", "AIN0 AIN1 AIN2 AIN3 AOUT",
+                    (_address(0x48, 0x48, 0x4F),), (2.5, 6.0)),
+    # More sensors and controls
+    K.TMP102: Part("TMP102", "TMP102 temperature sensor (I2C)", _I2C, "ALERT", (_address(0x48, 0x48, 0x4B), _TEMP), (1.4, 3.6), 300e3, category=_SENSOR),
+    K.BH1750: Part("BH1750", "BH1750 light sensor (I2C)", _I2C, "", (_address(0x23, 0x23, 0x23)[:4] + (("0x23", "0x5C"),), _number("lux", "100", "Light (lux)")),
+                   (2.4, 3.6), 25e3, category=_SENSOR),
+    K.MPU6050: Part("MPU6050", "MPU-6050 accelerometer and gyroscope (I2C)", _I2C, "INT",
+                    (_address(0x68, 0x68, 0x69), _number("ax", "0", "Acceleration X (g)"), _number("ay", "0", "Acceleration Y (g)"),
+                     _number("az", "1", "Acceleration Z (g)"), _number("gx", "0", "Rotation X (degrees/s)"), _number("gy", "0", "Rotation Y (degrees/s)"),
+                     _number("gz", "0", "Rotation Z (degrees/s)"), _TEMP), (2.3, 3.5), 900, category=_SENSOR),
+    K.PIR_SENSOR: Part("HC-SR501", "HC-SR501 motion sensor (PIR)", "VCC OUT GND", "",
+                       (("motion", False, "bool", "Something moves"), _number("hold_s", "2.5", "Output stays on for (s)", True)), (4.5, 20.0), 100e3, category=_SENSOR),
+    K.ROTARY_ENCODER: Part("ENCODER", "Rotary encoder with push button (KY-040)", "CLK DT SW VCC GND", "",
+                           (_number("position", "0", "Position (detents, clockwise positive)"), ("pressed", False, "bool", "Pressed"),
+                            _number("speed", "20", "Speed of turning (detents/s)", True)), (2.0, 5.5), 100e3, category="Passives", prefix="RE"),
+    K.JOYSTICK: Part("JOYSTICK", "Joystick, two axes and push button (KY-023)", "GND VCC VRX VRY SW", "",
+                     (_number("x", "0", "X (-100..100 %)"), _number("y", "0", "Y (-100..100 %)"), ("pressed", False, "bool", "Pressed")),
+                     (2.0, 5.5), 5e3, category="Passives", prefix="JS"),
 }
 # The graphic OLED existed as a drawing before it had a model; it keeps its place in the catalog.
 OLED = Part("SSD1306", "SSD1306 128x64 graphic OLED display (I2C)", "SCL SDA VCC GND", "", (_address(0x3C, 0x3C, 0x3D),), (3.0, 5.5), 250, _DISPLAY, "OLED", "oled")

@@ -1549,5 +1549,9 @@ PART_CLASSES = {
 }
 
 
+from .more_devices import MORE_PARTS  # noqa: E402  they are built on the classes above
+PART_CLASSES |= MORE_PARTS
+
+
 def make_device(comp, base_dir: Path = Path(".")) -> Device:
     return PART_CLASSES[comp.kind](comp, base_dir)

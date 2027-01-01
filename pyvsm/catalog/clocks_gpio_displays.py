@@ -212,20 +212,27 @@ class MCP23017(I2CDevice):
             return
         self.ptr = self._address(data[0]) % 0x16
         for b in data[1:]:
-            group = self.ptr & ~1
-            if group == self.IOCON:
-                self.regs[self.IOCON] = self.regs[self.IOCON + 1] = b & 0xFE
-            elif group in (self.GPIO, self.OLAT):
-                self.regs[self.OLAT + (self.ptr & 1)] = b
-            elif group not in (self.INTF, self.INTCAP):
-                self.regs[self.ptr] = b
-            self._next()
+            self._put(b)
+
+    def _put(self, b: int) -> None:
+        group = self.ptr & ~1
+        if group == self.IOCON:
+            self.regs[self.IOCON] = self.regs[self.IOCON + 1] = b & 0xFE
+        elif group in (self.GPIO, self.OLAT):
+            self.regs[self.OLAT + (self.ptr & 1)] = b
+        elif group not in (self.INTF, self.INTCAP):
+            self.regs[self.ptr] = b
+        self._next()
+
+    def _peek(self) -> int:
+        group, n = self.ptr & ~1, self.ptr & 1
+        return self.port(n) ^ self.regs[self.IPOL + n] if group == self.GPIO else self.regs[self.ptr]
 
     def i2c_read(self, count: int) -> bytes:
         out = bytearray()
         for _ in range(count):
             group, n = self.ptr & ~1, self.ptr & 1
-            out.append(self.port(n) ^ self.regs[self.IPOL + n] if group == self.GPIO else self.regs[self.ptr])
+            out.append(self._peek())
             if group in (self.GPIO, self.INTCAP):
                 self.regs[self.INTF + n] = 0
                 self.set_external(n, self.ext[n])           # a level compared with DEFVAL asks again
