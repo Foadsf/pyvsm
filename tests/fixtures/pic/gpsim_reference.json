@@ -1,0 +1,329 @@
+{
+ "source": "gpsim 0.32.1, recorded by scripts/compare_gpsim.py --record",
+ "programs": [
+  {
+   "family": "mid",
+   "seed": 0,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 4182388128,
+   "states": 2634337411,
+   "memory": 3340027357
+  },
+  {
+   "family": "mid",
+   "seed": 1,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 871058556,
+   "states": 2286555148,
+   "memory": 2533647446
+  },
+  {
+   "family": "mid",
+   "seed": 2,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 4111752801,
+   "states": 1614415393,
+   "memory": 2146252915
+  },
+  {
+   "family": "mid",
+   "seed": 3,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 4111131513,
+   "states": 176882018,
+   "memory": 2826645662
+  },
+  {
+   "family": "mid",
+   "seed": 4,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 3548581052,
+   "states": 2071833391,
+   "memory": 249694826
+  },
+  {
+   "family": "mid",
+   "seed": 5,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 1476452111,
+   "states": 2496550334,
+   "memory": 2031431150
+  },
+  {
+   "family": "mid",
+   "seed": 6,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 2240196520,
+   "states": 748101241,
+   "memory": 160394215
+  },
+  {
+   "family": "mid",
+   "seed": 7,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 3896673490,
+   "states": 853547747,
+   "memory": 1763158368
+  },
+  {
+   "family": "mid",
+   "seed": 8,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 2136424938,
+   "states": 2513269064,
+   "memory": 449431519
+  },
+  {
+   "family": "mid",
+   "seed": 9,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 915790792,
+   "states": 1709358003,
+   "memory": 3545953973
+  },
+  {
+   "family": "mid",
+   "seed": 10,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 208240318,
+   "states": 2723403867,
+   "memory": 1737539172
+  },
+  {
+   "family": "mid",
+   "seed": 11,
+   "chip": "PIC16F877A",
+   "steps": 1500,
+   "hex": 2544707592,
+   "states": 2694516854,
+   "memory": 3494945393
+  },
+  {
+   "family": "enhanced",
+   "seed": 0,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 2953777220,
+   "states": 179252762,
+   "memory": 520083787
+  },
+  {
+   "family": "enhanced",
+   "seed": 1,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 3518814564,
+   "states": 11265963,
+   "memory": 2070917703
+  },
+  {
+   "family": "enhanced",
+   "seed": 2,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 1805687911,
+   "states": 4278143008,
+   "memory": 3181132324
+  },
+  {
+   "family": "enhanced",
+   "seed": 3,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 4075460086,
+   "states": 2420341625,
+   "memory": 3229478837
+  },
+  {
+   "family": "enhanced",
+   "seed": 4,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 3657191488,
+   "states": 3652017151,
+   "memory": 914202311
+  },
+  {
+   "family": "enhanced",
+   "seed": 5,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 4022408653,
+   "states": 3043358693,
+   "memory": 2150449345
+  },
+  {
+   "family": "enhanced",
+   "seed": 6,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 1068871691,
+   "states": 1024376405,
+   "memory": 3312703090
+  },
+  {
+   "family": "enhanced",
+   "seed": 7,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 908229792,
+   "states": 1006694284,
+   "memory": 2135796451
+  },
+  {
+   "family": "enhanced",
+   "seed": 8,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 141529735,
+   "states": 2101544540,
+   "memory": 1338435861
+  },
+  {
+   "family": "enhanced",
+   "seed": 9,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 2218040908,
+   "states": 3643834668,
+   "memory": 1025086781
+  },
+  {
+   "family": "enhanced",
+   "seed": 10,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 2515131899,
+   "states": 174897315,
+   "memory": 2587799812
+  },
+  {
+   "family": "enhanced",
+   "seed": 11,
+   "chip": "PIC16F1847",
+   "steps": 1500,
+   "hex": 699270533,
+   "states": 550355503,
+   "memory": 2609873629
+  },
+  {
+   "family": "pic18",
+   "seed": 0,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 1585093353,
+   "states": 562595892,
+   "memory": 1562822026
+  },
+  {
+   "family": "pic18",
+   "seed": 1,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 180701530,
+   "states": 822997004,
+   "memory": 1753400518
+  },
+  {
+   "family": "pic18",
+   "seed": 2,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 3116025080,
+   "states": 545739359,
+   "memory": 896380995
+  },
+  {
+   "family": "pic18",
+   "seed": 3,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 770636739,
+   "states": 2406844892,
+   "memory": 199313715
+  },
+  {
+   "family": "pic18",
+   "seed": 4,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 1855323408,
+   "states": 3103168725,
+   "memory": 3534017282
+  },
+  {
+   "family": "pic18",
+   "seed": 5,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 4061902877,
+   "states": 4109891043,
+   "memory": 3272247801
+  },
+  {
+   "family": "pic18",
+   "seed": 6,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 606522799,
+   "states": 3354822563,
+   "memory": 2163835615
+  },
+  {
+   "family": "pic18",
+   "seed": 7,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 1992573901,
+   "states": 3832951875,
+   "memory": 2656074255
+  },
+  {
+   "family": "pic18",
+   "seed": 8,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 1220928978,
+   "states": 1498188079,
+   "memory": 1952880387
+  },
+  {
+   "family": "pic18",
+   "seed": 9,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 1195224968,
+   "states": 447042819,
+   "memory": 428485001
+  },
+  {
+   "family": "pic18",
+   "seed": 10,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 741596372,
+   "states": 270332851,
+   "memory": 3879670117
+  },
+  {
+   "family": "pic18",
+   "seed": 11,
+   "chip": "PIC18F452",
+   "steps": 1500,
+   "hex": 3338819805,
+   "states": 2353978552,
+   "memory": 93257439
+  }
+ ]
+}

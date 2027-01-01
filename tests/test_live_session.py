@@ -17,6 +17,7 @@ from pyvsm.engine.ngspice_lib import LibNgspiceEngine, _only_the_time_step
 from pyvsm.live import LiveError, LiveSession
 from pyvsm.live import session as live_session
 from pyvsm.live.cores import LOW
+from pyvsm.mcu.common import MCUError
 from pyvsm.model import CircuitGraph
 from pyvsm.model.demos import DEMOS, INSTRUMENT_DEMOS, pot_led, rc_switch, voltage_divider
 from pyvsm.model.pdf_mwes import PDF_MWES
@@ -227,7 +228,7 @@ def test_errors_are_reported():
         LiveSession(CircuitGraph())
     pic = CircuitGraph()
     pic.add_component(K.PIC12F629, (10, 10))
-    with pytest.raises(LiveError, match="batch"):
+    with pytest.raises(MCUError, match="firmware"):
         LiveSession(pic)
 
 

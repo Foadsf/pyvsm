@@ -1361,6 +1361,16 @@ class ComponentItem(QGraphicsObject):
     _draw_atmega2560 = _draw_atmega1284p
     _draw_atmega32u4 = _draw_atmega1284p
 
+    def _draw_pic16f628a(self, p, col):
+        self._draw_logic_box(p, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.save()                                            # as the large AVRs: no room for a line between the pin names
+        p.rotate(-90)
+        p.drawText(QRectF(-80, -9, 160, 18), Qt.AlignCenter, chip_name(self.comp))
+        p.restore()
+
+    _draw_pic16f676 = _draw_pic16f690 = _draw_pic16f876a = _draw_pic16f877a = _draw_pic18f2550 = _draw_pic16f628a
+
     def _draw_attiny85(self, p, col):
         self._draw_logic_box(p, col)                        # the few pins leave room above the body for the name
         p.setFont(QFont("Consolas", 8, QFont.Bold))

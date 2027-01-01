@@ -105,6 +105,9 @@ class LinkSimulation:
             raise MCUError("PIC12F629 runs inside of a batch analysis of ngspice and cannot run continuously")
         if self.comp.kind == K.ATMEGA328P and chip_name(self.comp) != "ATmega328P":
             raise MCUError(f"{self.comp.ref}: a plant for hardware in the loop runs the ATmega328P, not the {chip_name(self.comp)}")
+        if self.comp.kind in (K.PIC18F452, K.PIC16F84A) and chip_name(self.comp) != self.comp.kind.value:
+            raise MCUError(f"{self.comp.ref}: a plant for hardware in the loop runs the {self.comp.kind.value}, "
+                           f"not the {chip_name(self.comp)}")
         self._refuse_unsupported_parts()
         self.firmware = self._find_firmware(firmware)
         self.clock_hz = int(parse_spice_value(self.comp.params["clock_hz"]))

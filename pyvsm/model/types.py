@@ -38,6 +38,12 @@ class ComponentKind(str, Enum):
     ATMEGA328P = "ATMEGA328P"
     PIC18F452 = "PIC18F452"
     PIC16F84A = "PIC16F84A"
+    PIC16F628A = "PIC16F628A"               # 18 pins with RA0 to RA7; the parameter "chip" says which one, as for the next five
+    PIC16F676 = "PIC16F676"                 # 14 pins
+    PIC16F690 = "PIC16F690"                 # 20 pins
+    PIC16F876A = "PIC16F876A"               # 28 pins
+    PIC16F877A = "PIC16F877A"               # 40 pins
+    PIC18F2550 = "PIC18F2550"               # 28 pins
     OSCILLOSCOPE = "OSCILLOSCOPE"
     LOGIC_ANALYSER = "LOGIC_ANALYSER"
     VIRTUAL_TERMINAL = "VIRTUAL_TERMINAL"
@@ -200,7 +206,13 @@ MCU_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.ATMEGA328P,
 BUILT_IN_MCUS = frozenset((ComponentKind.AT89C51, ComponentKind.STM32F407, ComponentKind.MSP430G2553, ComponentKind.PYBOARD,
                            ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85, ComponentKind.ATTINY84,
                            ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4, ComponentKind.AT89S52,
-                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051))
+                           ComponentKind.STM32F103, ComponentKind.STM32F4, ComponentKind.MSP430G2, ComponentKind.AT89C2051,
+                           ComponentKind.PIC16F628A, ComponentKind.PIC16F676, ComponentKind.PIC16F690,
+                           ComponentKind.PIC16F876A, ComponentKind.PIC16F877A, ComponentKind.PIC18F2550))
+# The PIC parts, all on the built-in core (those of PIC16F84A and PIC18F452 can also use gpsim).
+PIC_KINDS = frozenset((ComponentKind.PIC12F629, ComponentKind.PIC16F84A, ComponentKind.PIC18F452, ComponentKind.PIC16F628A,
+                       ComponentKind.PIC16F676, ComponentKind.PIC16F690, ComponentKind.PIC16F876A, ComponentKind.PIC16F877A,
+                       ComponentKind.PIC18F2550))
 # The AVR parts, all on the built-in core (the ATmega328P part can also use libsimavr).
 AVR_KINDS = frozenset((ComponentKind.ATMEGA328P, ComponentKind.ATMEGA1284P, ComponentKind.ATMEGA2560, ComponentKind.ATTINY85,
                        ComponentKind.ATTINY84, ComponentKind.ATTINY2313, ComponentKind.ATMEGA32U4))
