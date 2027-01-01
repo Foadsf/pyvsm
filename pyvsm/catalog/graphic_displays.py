@@ -152,6 +152,22 @@ class TFT(SPIDevice):
             self._arguments.append(value)
             self._argument()
 
+    def bytes_in(self, data: bytes) -> None:
+        form, at = self.pixels & 7, 0
+        if self.dc and self._command == 0x2C and form in (5, 6):
+            size = form - 3
+            while self._pixel and at < len(data):           # first complete the pixel that had begun
+                self._colour(data[at])
+                at += 1
+            count = (len(data) - at) // size
+            if count >= 8:
+                part = np.frombuffer(data, np.uint8, count * size, at).reshape(count, size).astype(np.uint16)
+                colours = part[:, 0] << 8 | part[:, 1] if form == 5 else (part[:, 0] & 0xF8) << 8 | (part[:, 1] & 0xFC) << 3 | part[:, 2] >> 3
+                if self._put_all(colours):
+                    at += count * size
+        for value in data[at:]:
+            self.byte_in(value)
+
     answering = False       # the byte that is shifted out next belongs to an answer
 
     def next_byte(self) -> int:
@@ -237,6 +253,27 @@ class TFT(SPIDevice):
         else:
             self.x = self._window_x[0]
             self.y = y + 1 if y < self._window_y[1] else self._window_y[0]
+
+    def _put_all(self, colours: np.ndarray) -> bool:
+        """`_put` with each of them. False, and nothing done, if the writing position is outside of the window."""
+        (left, right), (top, bottom), control = self._window_x, self._window_y, self.madctl
+        if not (left <= self.x <= right and top <= self.y <= bottom):
+            return False
+        width, size = right - left + 1, (right - left + 1) * (bottom - top + 1)
+        first = (self.y - top) * width + self.x - left
+        end = first + len(colours)
+        last = colours[-size:]                              # what is overwritten again does not count
+        places = np.arange(end - len(last), end) % size
+        x, y = left + places % width, top + places // width
+        column, row = (y, x) if control & 0x20 else (x, y)
+        if control & 0x40:
+            column = self.COLUMNS - 1 - column
+        if control & 0x80:
+            row = self.ROWS - 1 - row
+        inside = (column >= 0) & (column < self.COLUMNS) & (row >= 0) & (row < self.ROWS)
+        np.frombuffer(self.ram, np.uint16)[(row * self.COLUMNS + column)[inside]] = last[inside]
+        self.x, self.y = left + end % size % width, top + end % size // width
+        return True
 
     # The glass --------------------------------------------------------------------
     @property

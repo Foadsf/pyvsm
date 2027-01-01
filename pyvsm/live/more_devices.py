@@ -136,6 +136,21 @@ class SpiDisplayPart(_Picture, SPIPart):
         self._answer(time)
         return None
 
+    def only_listens(self):
+        model = self.model
+        return not model._count and (not self.data_out or self.level[self.command] and not model.answering and not model._reply)
+
+    def bytes_shifted(self, data, when):
+        if not self.level[self.command]:
+            return super().bytes_shifted(data, when)
+        if self._awake():
+            model, self.now = self.model, when(len(data) - 1)
+            model.now = self.now
+            model.bytes_in(data)
+            model._out = model.next_byte()
+            self._drawn = None
+            self._answer(self.now)
+
 
 class NokiaLcdPart(SpiDisplayPart):
     select, digital = "CE", "RST CE DC DIN CLK"

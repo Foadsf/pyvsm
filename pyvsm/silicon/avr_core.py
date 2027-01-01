@@ -326,6 +326,7 @@ class AvrCore:
         self._capture_temp = 0
         self._spi_out = {}
         self._spi_in = 0xFF
+        self._streaming, self._deliver = False, None
         self._twi_state, self._twi_free = 0xF8, 0              # status after the action; end of a stop condition
         self._twi_out: dict[int, int] = {}
         self._twi = I2CController(self._emit_twi, self._sample, *self.chip.twi, self._bus) if self.chip.twi else None
@@ -1113,6 +1114,7 @@ class AvrCore:
                                         direct=self._spi_direct)
             m[status] &= 0x3F
             self._spi_done = self.now + 16 * half
+            self._streaming = True                          # worth asking whether the next ones can go together
             return
         if m[address] != value:
             m[address] = value
@@ -1522,6 +1524,8 @@ class AvrCore:
                 writers[a], masks[a] = accelerated.SAME, chip.extra.get(a, 0xFF)
         for a, kind in ((SPL, accelerated.STACK_LOW), (SPH, accelerated.STACK_HIGH), (SREG, accelerated.STATUS)):
             readers[a] = writers[a] = kind
+        if self._spdr >= 0:
+            readers[self._spdr] = writers[self._spdr] = accelerated.SPI_DATA
         return readers, writers, masks
 
     def run_native(self, context, limit: int, first: bool) -> None:
@@ -1533,8 +1537,13 @@ class AvrCore:
         if state[DIRTY]:                                    # events are waiting: one instruction, as the interpreter does
             limit = min(limit, self.cycles + 1)
         context.store(self, limit, first)
+        self._stream(context)
         while True:
             why = go()
+            if self._deliver is not None and why != accelerated.DECODE:
+                limit = self._streamed(context, limit, why)
+                if why == accelerated.QUEUE and not state[DIRTY]:
+                    continue
             if why == accelerated.STORE or why == accelerated.LOAD:
                 effects, value = self.effects, 0
                 self.cycles = context.cycles()
@@ -1556,7 +1565,7 @@ class AvrCore:
                 context.decode(self)
             else:
                 context.load(self)
-                if why == accelerated.LIMIT:
+                if why == accelerated.LIMIT or why == accelerated.QUEUE:
                     return
                 if why == accelerated.BREAK:
                     self.stopped_at = self.pc * 2
@@ -1565,6 +1574,31 @@ class AvrCore:
                 if state[DIRTY] or self.sleeping or self.cycles >= limit:
                     return
                 context.store(self, limit, False)
+
+    def _stream(self, context) -> None:
+        """Let the library queue the bytes of the SPI, if the devices that get them only listen."""
+        if not self._streaming or self._spi_done != NEVER:
+            return
+        m, offer = self.mem, getattr(self.link, "spi_stream", None)
+        control = m[self._spcr]
+        found = offer and control & 0xF0 == 0x50 and offer(self.chip.spi, control >> 3 & 1, control >> 2 & 1)
+        self._streaming = bool(found)
+        if found:
+            self._spi_in, self._deliver = found
+            context.stream(self, 16 * ((2, 8, 32, 64)[control & 3] // (2 if m[self._spsr] & 1 else 1)), self._spi_in)
+
+    def _streamed(self, context, limit: int, why: int) -> int:
+        """Hand over what was queued, before anything else happens. Returns the limit of the run."""
+        data, begin = context.queued()
+        if data:
+            self.cycles = self.now = context.cycles()
+            self._deliver(data, begin)
+        if why != accelerated.QUEUE or self.state[DIRTY]:
+            self._deliver = None
+            self._spi_done = context.end_stream(limit)
+            self.due = min(self.due, self._spi_done)
+            limit = min(limit, self._spi_done)
+        return limit
 
     def step(self) -> int:
         """Execute one instruction or enter one interrupt; returns the cycles it took."""

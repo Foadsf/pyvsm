@@ -386,3 +386,23 @@ def test_mcp23s17_counts_its_address_pins_only_with_haen():
     assert chip.regs[0] == 0x22
     transfer(chip, 0x46, 0x00, 0x44)
     assert chip.regs[0] == 0x44
+
+
+@pytest.mark.parametrize("model", [ST7735, ILI9341])
+def test_pixels_taken_together_land_where_single_ones_do(model):
+    rng = np.random.default_rng(5)
+    for form in (0x55, 0x66, 0x33):
+        for control in range(0, 256, 32):
+            one, many = awake(model()), awake(model())
+            left, top = (int(v) for v in rng.integers(0, 100, 2))
+            right, bottom = left + int(rng.integers(0, 60)), top + int(rng.integers(0, 90))
+            pieces = [rng.integers(0, 256, int(n), np.uint8).tobytes() for n in (1, 40, 3001, 7, 20000, 2)]
+            for screen in (one, many):
+                send(screen, 0x3A, form), send(screen, 0x36, control)
+                send(screen, 0x2A, 0, left, 0, right), send(screen, 0x2B, 0, top, 0, bottom), send(screen, 0x2C)
+                screen.dc = True
+            for piece in pieces:
+                for value in piece:
+                    one.byte_in(value)
+                many.bytes_in(piece)
+                assert one.ram == many.ram and (one.x, one.y, one._pixel) == (many.x, many.y, many._pixel)

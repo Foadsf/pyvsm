@@ -769,6 +769,15 @@ class SPIPart(Device):
     def bus_pins(self) -> tuple[str, str, str]:
         return self.clock, self.data_in, self.data_out
 
+    def only_listens(self) -> bool:
+        """Whether the next bytes get no answer and may come late, many at once, until another pin changes."""
+        return False
+
+    def bytes_shifted(self, data: bytes, when) -> None:
+        """Bytes for a selected device that only listens; `when(k)` is the time of byte k."""
+        for k, value in enumerate(data):
+            self.word_shifted(value, 8, when(k))
+
     def word_shifted(self, value: int, bits: int, time: float) -> int | None:
         """Exchange a word, highest bit first. None: not selected."""
         if not self.selected or not self.powered:

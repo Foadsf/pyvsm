@@ -1004,6 +1004,22 @@ class Port:
             out &= answer
         return out
 
+    def spi_stream(self, pins: tuple[str, str, str], polarity: int, phase: int):
+        """(what every byte receives, function that takes many bytes and their cycles), or None if a device answers."""
+        from .devices import SPIPart
+        parts = self.unit.board.partners(self.unit, SPIPart, *pins)
+        if parts is None or any(part.always for part in parts):
+            return None
+        listening = [part for part in parts if part.selected and part.powered]
+        if any((part.model.clock_mode == 0) != (polarity == phase) or not part.only_listens() for part in listening):
+            return None
+
+        def deliver(data: bytes, begin) -> None:
+            when = lambda k: self.unit.time_of(begin[k])
+            for part in listening:
+                part.bytes_shifted(data, when)
+        return 0xFF if self.level(pins[2]) else 0, deliver
+
     def poll(self, cycle: int) -> float:
         """Do what devices have planned up to `cycle`; returns the cycle of their next plan."""
         unit = self.unit

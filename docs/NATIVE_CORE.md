@@ -17,6 +17,7 @@ The AVR part, `avr.c`, works in the same way with these differences:
 
 - there is no second decoder. When the library meets an instruction for the first time it asks Python, whose decoder fills in the entry;
 - Python tells it for every address of the I/O space whether a read is plain memory, whether a write changes anything, or whether a peripheral has to be asked. A port that is written with the value it has already, and a pin that no timer drives, need no Python;
+- bytes for the SPI are queued with their cycles, up to 4096, while every selected device only listens, as a display does that gets its picture. The library then sets SPIF itself. Python hands the queue over before anything else happens: another access to a peripheral, an event, the end of a run. So a chip select or a data/command pin still changes between the right bytes;
 - SPM, SLEEP, BREAK, accesses beyond the SRAM and a stack that leaves the SRAM go to the interpreter.
 
 Without a library (not built, another platform, sources newer than the library) everything works as before with the Python cores. `PYVSM_NATIVE=0` switches the library off, `PYVSM_NATIVE_LIB` names another one. `python -m pyvsm --check-backends` and `python -m pyvsm.selftest` say which is used.
@@ -47,7 +48,7 @@ Firmware is untrusted input. Each access of the library is checked against the l
 - floating point with ties, denormals, infinities and NaN payloads in every rounding mode;
 - deliberate errors: copies of the source with one mistake (a carry, a cycle of a branch, the rounding of a fused multiply-add, a write-back, a loop that is skipped although memory changes) are built, and the comparison has to fail.
 
-`tests/test_native_avr.py` does the same for the AVR: any operation code with registers that point anywhere on each of the 24 chips, random programs, programs with timer interrupts and critical sections, the example firmware, breakpoints, waiting loops, and deliberate errors.
+`tests/test_native_avr.py` does the same for the AVR: any operation code with registers that point anywhere on each of the 24 chips, random programs, programs with timer interrupts and critical sections, the example firmware, breakpoints, waiting loops, and deliberate errors. Random programs that send by SPI, with and without waiting, with interrupts and pin changes in between, compare the queue, single bytes and the interpreter: the same state, and the same bytes at the same cycles.
 
 `PYVSM_FUZZ=20` makes the random tests twenty times as long. CI builds the library with warnings as errors, runs all tests with it, and runs the comparison again with AddressSanitizer and UndefinedBehaviorSanitizer.
 

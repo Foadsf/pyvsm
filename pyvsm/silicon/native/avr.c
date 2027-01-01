@@ -17,16 +17,30 @@
 #define NAME(name) #name " "
 enum { OPERATIONS(NUMBER) OP_COUNT };
 
-enum { PV_DECODE = 5 };         /* Python has to fill in the entry at the program counter */
+enum {
+    PV_DECODE = 5,      /* Python has to fill in the entry at the program counter */
+    PV_QUEUE = 6        /* the queue of the SPI is full */
+};
 
 /* What a register of the I/O space is for a read and for a write. */
-enum { TO_PYTHON = 0, MEMORY = 1, STACK_LOW = 2, STACK_HIGH = 3, STATUS = 4, PIN = 5, IGNORED = 6, SAME = 7 };
+enum { TO_PYTHON = 0, MEMORY = 1, STACK_LOW = 2, STACK_HIGH = 3, STATUS = 4, PIN = 5, IGNORED = 6, SAME = 7, SPI_DATA = 8 };
 
 enum { FC = 0x01, FZ = 0x02, FN = 0x04, FV = 0x08, FS = 0x10, FH = 0x20, FT = 0x40, FI = 0x80 };
 #define ZNVS (FZ | FN | FV | FS)
 
 #define NOWHERE 0xFFFFFFFFu
 #define IO_SPACE 0x200u
+#define NEVER ((int64_t)1 << 62)
+#define QUEUE 4096u
+
+/* Bytes that the SPI sends to devices that only listen: Python hands them over together before anything else happens. */
+typedef struct {
+    int64_t done, length;       /* end of the byte on its way or NEVER; cycles of a byte */
+    uint32_t armed, incoming, queued, data, status;     /* incoming: what every byte receives; then two addresses */
+    uint32_t unused;
+    int64_t begin[QUEUE];
+    uint8_t bytes[QUEUE];
+} Stream;
 
 typedef struct {
     uint8_t op, a, b, words;    /* words 0: not decoded yet */
@@ -51,11 +65,17 @@ typedef struct {
     int64_t seen_cycles;
     uint64_t count, take, changes, seen_changes;
     uint32_t seen_pc, seen_sreg, seen_sp;
+    Stream spi;
 } Avr;
 
 PV_API size_t pv_avr_size(void)
 {
     return sizeof(Avr);
+}
+
+PV_API size_t pv_avr_stream_offset(void)
+{
+    return offsetof(Avr, spi);
 }
 
 PV_API size_t pv_avr_entry_size(void)
@@ -103,7 +123,8 @@ PV_API int pv_avr_run(Avr *s)
     const uint8_t *const flash = s->flash;
     const uint8_t *const marks = s->marks;
     const uint32_t word_mask = s->word_mask, ram_start = s->ram_start, ram_end = s->ram_end;
-    int64_t cycles = s->cycles, limit = s->limit;
+    Stream *const spi = &s->spi;
+    int64_t cycles = s->cycles, limit = s->limit, stop = spi->armed && spi->done < limit ? spi->done : limit;
     uint32_t pc = s->pc, sreg = s->sreg, sp = s->sp, first = s->first, jumped = s->jumped;
     uint32_t address, value, x, y, t, r, d, ready = s->ready;
     uint64_t changes = s->changes;
@@ -140,6 +161,14 @@ PV_API int pv_avr_run(Avr *s)
             case STACK_LOW: value = sp & 0xFF; break; \
             case STACK_HIGH: value = sp >> 8; break; \
             case STATUS: value = sreg; break; \
+            case SPI_DATA: \
+                if (spi->armed) { \
+                    value = m[address]; \
+                    m[spi->status] &= 0x3F; \
+                    s->seen_pc = NOWHERE; \
+                    break; \
+                } \
+                /* fall through */ \
             default: \
                 if (ready) { \
                     ready = 0; \
@@ -155,6 +184,20 @@ PV_API int pv_avr_run(Avr *s)
         } \
     } while (0)
 
+/* A byte for the SPI; one that is still on its way makes it a collision. */
+#define SEND(cost) do { \
+        if (spi->done != NEVER) { \
+            m[spi->status] |= 0x40; \
+        } else { \
+            m[spi->status] &= 0x3F; \
+            spi->begin[spi->queued] = cycles + (cost); \
+            spi->bytes[spi->queued++] = (uint8_t)value; \
+            spi->done = cycles + (cost) + spi->length; \
+            stop = spi->queued == QUEUE ? cycles : spi->done < limit ? spi->done : limit; \
+        } \
+        s->seen_pc = NOWHERE; \
+    } while (0)
+
 /* the byte at `address` = value */
 #define WRITE(cost) do { \
         if (address >= ram_start) { \
@@ -168,6 +211,12 @@ PV_API int pv_avr_run(Avr *s)
             case STACK_HIGH: sp = (sp & 0xFF) | (value & s->stack_mask) << 8; break; \
             case STATUS: SET_STATUS(value); break; \
             case IGNORED: break; \
+            case SPI_DATA: \
+                if (spi->armed) { \
+                    SEND(cost); \
+                    break; \
+                } \
+                /* fall through */ \
             default: \
                 if (ready) { \
                     ready = 0; \
@@ -186,7 +235,7 @@ PV_API int pv_avr_run(Avr *s)
         uint32_t new_ = (to); \
         if ((new_ & ~sreg & FI) && s->irq) { \
             s->raised = 1; \
-            limit = cycles; \
+            limit = stop = cycles; \
         } \
         sreg = new_; \
     } while (0)
@@ -241,7 +290,8 @@ PV_API int pv_avr_run(Avr *s)
     } while (0)
 #define SIGNED(at) ((int32_t)(int8_t)m[at])
 
-    while (cycles < limit) {
+  for (;;) {
+    while (cycles < stop) {
         const Entry *e = &s->entries[pc];
         if (!e->words)
             LEAVE(PV_DECODE);
@@ -251,14 +301,14 @@ PV_API int pv_avr_run(Avr *s)
                 if (pc == s->seen_pc && sreg == s->seen_sreg && sp == s->seen_sp && !memcmp(m, s->seen, ram_start)
                     && (changes == s->seen_changes || !memcmp(m + ram_start, s->seen + ram_start, ram_end + 1 - ram_start))) {
                     int64_t period = cycles - s->seen_cycles;
-                    int64_t repeats = period > 0 ? (limit - cycles) / period : 0;
+                    int64_t repeats = period > 0 ? (stop - cycles) / period : 0;
                     if (repeats > 0) {
                         if (s->wdt_from >= s->seen_cycles)
                             s->wdt_from += repeats * period;
                         cycles += repeats * period;
                     }
                     s->seen_pc = NOWHERE;
-                    if (cycles >= limit)
+                    if (cycles >= stop)
                         break;
                 }
                 if (++s->count == s->take) {
@@ -462,6 +512,18 @@ PV_API int pv_avr_run(Avr *s)
         default: LEAVE(PV_BAIL);
         }
     }
+    if (spi->armed && cycles >= spi->done) {
+        spi->done = NEVER;
+        m[spi->data] = (uint8_t)spi->incoming;
+        m[spi->status] |= 0x80;
+        s->seen_pc = NOWHERE;
+    }
+    stop = spi->armed && spi->done < limit ? spi->done : limit;
+    if (spi->queued == QUEUE)
+        LEAVE(PV_QUEUE);
+    if (cycles >= limit)
+        break;
+  }
 out:
     s->cycles = cycles;
     s->pc = pc;

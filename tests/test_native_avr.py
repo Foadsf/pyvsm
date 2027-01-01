@@ -243,6 +243,95 @@ def test_waiting_loops_are_skipped():
     same(cores)
 
 
+# ------------------------------------------------------------------ bytes that the library queues for the SPI
+SPCR, SPSR, SPDR = 0x4C, 0x4D, 0x4E
+
+
+class Listeners:
+    """Stands for a bus with devices that only listen. Notes every byte and every change of a pin in their order."""
+
+    def __init__(self, together: bool) -> None:
+        self.log, self.idle, self.batches = [], True, []
+        if together:
+            self.spi_stream = lambda pins, polarity, phase: (0xFF if self.idle else 0, self.take)
+
+    def take(self, data, begin):
+        self.batches.append(len(data))
+        self.log += [(value, cycle) for value, cycle in zip(data, begin, strict=True)]
+
+    def spi(self, pins, value, bits, polarity, phase, cycle):
+        self.log.append((value, cycle))
+        return 0xFF if self.idle else 0
+
+    def drive(self, pin, code, cycle):
+        self.log.append((pin, code, cycle))
+
+    def level(self, pin):
+        return self.idle
+
+    def i2c(self, scl, sda):
+        return None
+
+    def poll(self, cycle):
+        return float("inf")
+
+
+def _sending(rng: random.Random) -> bytes:
+    """Writes to the SPI with and without waiting, with commands by a port pin, an interrupt and changes of the clock."""
+    code = [("RJMP", "main"), 28, ("JMP", "tick"), 0x100, "tick:", ("PUSH", 16), ("IN", 16, 0x5F), ("PUSH", 16), ("SBI", 0x29, 7),
+            ("LDS", 16, 0x140), ("INC", 16), ("STS", 0x140, 16), *([("OUT", SPDR, 16)] if rng.random() < 0.3 else []),
+            ("POP", 16), ("OUT", 0x5F, 16), ("POP", 16), ("RETI",),
+            "main:", ("LDI", 16, 0x2F), ("OUT", 0x24, 16), ("LDI", 16, 0xFF), ("OUT", 0x2A, 16),
+            ("LDI", 16, 0x50 | rng.randrange(3)), ("OUT", SPCR, 16), ("LDI", 16, rng.randrange(2)), ("OUT", SPSR, 16),
+            ("LDI", 16, 2), ("OUT", TCCR0A, 16), ("LDI", 16, rng.randrange(60, 250)), ("OUT", OCR0A, 16), ("LDI", 16, 2), ("OUT", TCCR0B, 16),
+            *([("LDI", 16, 2), ("STS", TIMSK0, 16), ("SEI",)] if rng.random() < 0.6 else []), "again:"]
+    for k in range(rng.randrange(3, 9)):
+        wait = [f"wait{k}:", ("IN", 18, SPSR), ("SBRS", 18, 7), ("RJMP", f"wait{k}")]
+        code += rng.choice((
+            [("LDI", 24, rng.randrange(2, 60)), f"send{k}:", ("OUT", SPDR, 24), *wait, *rng.choice(([], [("IN", 19, SPDR)])), ("DEC", 24),
+             ("BRNE", f"send{k}")],
+            [("OUT", SPDR, 20), *wait, ("IN", 20, SPDR), ("INC", 20)],
+            [("OUT", SPDR, 20), *[("NOP",)] * rng.randrange(20), ("OUT", SPDR, 20), ("IN", 21, SPSR), ("IN", 22, SPDR), ("IN", 23, SPSR)],
+            [("CBI", 0x2B, rng.randrange(8)), ("SBI", 0x2B, rng.randrange(8))],
+            [("LDI", 19, rng.choice((0x50, 0x51, 0x5C, 0x70, 0x10, 0x40))), ("OUT", SPCR, 19), ("IN", 19, SPDR)],
+            [("IN", 19, TCNT0), ("IN", 17, 0x23)],
+            [("LDI", 24, rng.randrange(1, 80)), f"pause{k}:", ("DEC", 24), ("BRNE", f"pause{k}")]))
+    return assemble(*code, ("RJMP", "again"))
+
+
+@pytest.mark.parametrize("seed", range(40 * FUZZ))
+def test_queued_bytes_are_the_same_as_single_ones(seed):
+    rng = random.Random(seed)
+    code = _sending(rng)
+    cores, at = (*pair(code), pair(code)[1]), 0
+    for core, together in zip(cores, (False, False, True)):
+        core.link, core.linked = Listeners(together), frozenset(range(len(core.names)))
+    for _ in range(40):
+        at += rng.choice((1, 3, 50, 700, 4000, 20000))
+        idle = rng.random() < 0.5
+        for core in cores:
+            core.link.idle = idle
+            core.run_until(at)
+        for other in cores[1:]:
+            same((cores[0], other))
+            assert other.link.log == cores[0].link.log and (other._spi_done, other._spi_done < 1 << 62 and other._spi_in) == (
+                cores[0]._spi_done, cores[0]._spi_done < 1 << 62 and cores[0]._spi_in)
+    assert cores[0].link.log
+
+
+def test_a_long_transfer_is_handed_over_in_few_pieces():
+    code = assemble(("LDI", 16, 0x2C), ("OUT", 0x24, 16), ("LDI", 16, 0x50), ("OUT", SPCR, 16), ("LDI", 16, 1), ("OUT", SPSR, 16),
+                    "next:", ("OUT", SPDR, 20), ("INC", 20), "wait:", ("IN", 18, SPSR), ("SBRS", 18, 7), ("RJMP", "wait"), ("RJMP", "next"))
+    cores = pair(code)
+    for core, together in zip(cores, (False, True)):
+        core.link = Listeners(together)
+        core.run_until(400_000)
+    same(cores)
+    assert cores[0].link.log == cores[1].link.log
+    batches = cores[1].link.batches
+    assert sum(batches) > 15_000 and max(batches) == 4096 and len(batches) < 8          # a full queue is no end of the run
+
+
 # ------------------------------------------------------------------ the comparisons notice a deliberate error
 # A copy of the C source with one small mistake is built and loaded instead of the library.
 MISTAKES = {
@@ -250,7 +339,10 @@ MISTAKES = {
                                   "((x ^ t) << 1 & FH) | sign_and_zero(r, ((x ^ t) & (y ^ t)) >> 7 & 1)"),
     "zero flag of a chained comparison": ("if (chained && !(old & FZ))", "if (0 && chained && !(old & FZ))"),
     "cycle of a skip": ("cycles += 1 + n_;", "cycles += 1;"),
-    "an interrupt right after SEI": ("            limit = cycles; \\\n", "\\\n"),
+    "an interrupt right after SEI": ("            limit = stop = cycles; \\\n", "\\\n"),
+    "end of a queued byte": ("spi->done = cycles + (cost) + spi->length;", "spi->done = cycles + spi->length;"),
+    "collision on the SPI": ("m[spi->status] |= 0x40;", "m[spi->status] |= 0;"),
+    "what a queued byte receives": ("m[spi->data] = (uint8_t)spi->incoming;", ""),
     "repetition that ignores memory": ("changes += *p_ != new_;", "changes += 0;"),
 }
 
@@ -276,6 +368,9 @@ def test_a_deliberate_error_in_the_library_is_noticed(mistake, tmp_path, monkeyp
     with pytest.raises(AssertionError):
         if mistake == "repetition that ignores memory":
             test_waiting_loops_are_skipped()
+        elif "queued" in mistake or "SPI" in mistake:
+            for seed in range(40):
+                test_queued_bytes_are_the_same_as_single_ones(seed)
         else:
             test_one_instruction_with_any_state("ATmega328P")
             for seed in range(30):
