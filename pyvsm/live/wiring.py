@@ -7,7 +7,9 @@ in the circuit as long as only pins, resistors, capacitors and instruments are o
 anything else on it, the released level is the one that ngspice found last.
 
 Capacitances are ignored here: a bus with slow edges still works, although its waveform shows them.
-With several controllers, a device may hear one of them up to one coupling interval early.
+With several controllers, a device may hear one of them up to one coupling interval early. While one of them is an
+I2C or SPI target, `LiveSession` runs them in turns of `session.TURN`, so that the target`s program is never further
+from the edges it hears than that.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ _INSTRUMENTS = {K.OSCILLOSCOPE, K.LOGIC_ANALYSER, K.VIRTUAL_TERMINAL, K.COUNTER_
 
 class Net:
     """One digital net: the nodes of the circuit that belong to it, the pins on it and its level."""
-    __slots__ = ("nodes", "pins", "states", "pulls", "pull_g", "pull_i", "pure", "quiet", "unseen", "idle", "volts", "heard", "g", "i", "groups")
+    __slots__ = ("nodes", "pins", "states", "pulls", "pull_g", "pull_i", "pure", "quiet", "unseen", "idle", "volts", "heard", "g", "i", "groups",
+                 "freed")
 
     def __init__(self) -> None:
         self.nodes: set[str] = set()
@@ -41,6 +44,7 @@ class Net:
         self.heard: dict[tuple[str, str], bool] = {}
         self.g = self.i = 0.0
         self.groups: list[list] = []                        # [threshold, last level, [(unit, pin)]] of the listeners
+        self.freed = 0.0                                    # when a pin last let the net go again
 
     def prepare(self) -> None:
         """Sum up what pulls at the net; `change` keeps the sums while the supplies stand still."""
@@ -168,7 +172,9 @@ class Board:
                     if comp.kind not in _INSTRUMENTS:
                         net.pure = False
         nets = list({id(net): net for net in at.values()}.values())
-        self.nets = [net for net in nets if any(listens for _, _, listens in net.pins)] + list(fixed.values())
+        # A net with a device, or one that joins two controllers: a target answers its controller at once.
+        self.nets = [net for net in nets if any(listens for _, _, listens in net.pins)
+                     or len({unit.ref for unit, _, _ in net.pins}) > 1] + list(fixed.values())
         self.net_of = {(unit.ref, pin): net for net in self.nets for unit, pin, _ in net.pins}
         for net in self.nets:
             net.idle = next((idle[node] for node in net.nodes if idle.get(node) is not None), None)
@@ -243,12 +249,24 @@ class Board:
             return
         net.states[unit.ref, pin] = state
         net.change(unit, old, state)
+        if old.__class__ is state.__class__ and getattr(old, "low", 1e9) < 1e3 < getattr(state, "low", 0):
+            net.freed = time
         self._queue.append(net)
         if not self._busy:
             self._settle(time)
 
+    now = 0.0               # the time of the change that is being handed on
+
+    def held(self, unit, pin: str) -> tuple[bool, float]:
+        """Whether another pin on the net holds it low, and when it was last let go."""
+        net = self.net_of.get((unit.ref, pin))
+        if net is None:
+            return False, 0.0
+        low = any(getattr(state, "low", 1e9) < 1e3 for (ref, _), state in net.states.items() if ref != unit.ref)
+        return low, net.freed
+
     def _settle(self, time: float) -> None:
-        self._busy = True
+        self._busy, self.now = True, time
         queue = self._queue
         try:
             while queue:

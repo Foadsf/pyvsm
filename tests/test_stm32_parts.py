@@ -195,16 +195,16 @@ def test_timers_count_at_twice_the_clock_of_a_divided_bus():
 
 def test_what_the_chip_has_and_lacks_is_said():
     core = stopped()
-    core.write32(0x40020000, 1)                  # DMA1
+    core.write32(0x40006400, 1)                  # CAN
     core.write32(0x40015000, 1)                  # nothing of the F103
     core.write32(0x40000C00, 1)                  # TIM5
     text = "\n".join(core.warnings)
-    assert "DMA1 is not simulated" in text and "has no TIM5" in text and "0x40015000" in text
+    assert "CAN is not simulated" in text and "has no TIM5" in text and "0x40015000" in text
     assert core.read32(0x40000C00) == 0
-    core.write32(TIM2 + 0x08, 3)                 # encoder mode
-    core.write32(USART1 + 0x14, 0x80)
+    core.write32(TIM2 + 0x08, 0x4000)            # the external clock input ETR
+    core.write32(USART1 + 0x14, 0x08)
     text = "\n".join(core.warnings)
-    assert "TIM2: slave, encoder and external clock modes" in text and "USART1: DMA requests" in text
+    assert "TIM2: the external clock input ETR" in text and "USART1: the half duplex mode" in text
     assert core.read(0x1FFFF7E0, 2) == 64
 
 
