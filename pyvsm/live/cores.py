@@ -750,7 +750,18 @@ class AvrLive(_CycleCore):
         old = cpu.external[base]
         level = volts - self.vss > (0.4 if old >> bit & 1 else 0.6) * (self.vdd - self.vss)
         if level != old >> bit & 1:
-            cpu.set_input(pin[1], old ^ 1 << bit)
+            cpu.edge_cycle = self.port.edge_cycle()
+            try:
+                cpu.set_input(pin[1], old ^ 1 << bit)
+            finally:
+                cpu.edge_cycle = None
+
+    def targets(self):
+        return any(pin in self.port.linked for pin in self.cpu.target_pins())
+
+    def drain(self):
+        """What the target has answered since the last `advance`, while its controller ran."""
+        return [(self.time_of(cycle), {self.names[pin]: self.state_of(code)}) for cycle, pin, code in self.cpu.take_events()]
 
     def wake(self):
         self.cpu.state[1] = 1
