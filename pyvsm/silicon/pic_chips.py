@@ -47,6 +47,8 @@ class Chip:
     open_drain: str = ""                        # port pin with an N-channel output only
     pull_ups: str = "B"                         # how weak pull-ups are switched: "B", "WPUA", "WPU"
     changes: str = "B"                          # interrupt on change: "B", "IOC" (mask registers) or "edges"
+    masks: dict[str, int] = field(default_factory=dict)         # register: its implemented bits, where not all are
+    cleared: tuple[str, ...] = ()               # registers that every reset clears, unlike on the other chips
     notes: tuple[str, ...] = ()
 
     @property
@@ -136,7 +138,7 @@ _add("PIC16F690", family="mid", flash=4096, eeprom=256, regs=_F690, ram=((0x20, 
      pins=_pins("INT:A2 T0CKI:A2 T1CKI:A5 MCLR:A3 CCP1:C5 RX:B5 TX:B7 SCK:B6 SDI:B4 SDO:C7 SS:C6 SCL:B6 SDA:B4 C1P:A0 COUT:A2"),
      analog=_an("A0 A1 A2 A4 C0 C1 C2 C3 C6 C7 B4 B5"), adc="f690", comparator="cm0",
      flags=_flags("TMR1:0 TMR2:1 CCP1:2 SSP:3 TX:4 RC:5 AD:6", "EE:4 C1:5 C2:6"), config="f683", timers=(0, 1, 2),
-     ccp=1, usart=True, mssp=True, pull_ups="AB", changes="IOC")
+     ccp=1, usart=True, mssp=True, i2c_master=False, pull_ups="AB", changes="IOC")
 
 # ------------------------------------------------------------------ 18 pins
 _add("PIC16F84A", family="mid", flash=1024, eeprom=64,
@@ -173,7 +175,7 @@ _add("PIC16F819", family="mid", flash=2048, eeprom=256, regs=_F819, ram=((0x20, 
      ports={"A": 0xFF, "B": 0xFF},
      pins=_pins("INT:B0 T0CKI:A4 T1CKI:B6 MCLR:A5 CCP1:B2 SCK:B4 SDI:B1 SDO:B2 SS:B5 SCL:B4 SDA:B1"),
      analog=_an("A0 A1 A2 A3 A4"), adc="f877", flags=_flags("TMR1:0 TMR2:1 CCP1:2 SSP:3 AD:6", "EE:4"), config="f628",
-     timers=(0, 1, 2), ccp=1, mssp=True)
+     timers=(0, 1, 2), ccp=1, mssp=True, i2c_master=False)    # an SSP, no I2C master
 _add("PIC16F88", family="mid", flash=4096, eeprom=256,
      regs={**_F819, **_regs("18 RCSTA TXREG RCREG\n98 TXSTA SPBRG - ANSEL CMCON VRCON\n105 WDTCON")},
      ram=((0x20, 0x7F), (0xA0, 0xEF), (0x110, 0x16F), (0x190, 0x1EF)), ports={"A": 0xFF, "B": 0xFF},
@@ -181,7 +183,7 @@ _add("PIC16F88", family="mid", flash=4096, eeprom=256,
                 "C1P:A2 COUT:A3 C2OUT:A4"),
      analog=_an("A0 A1 A2 A3 A4 B6 B7"), adc="f88", comparator="cm3",
      flags=_flags("TMR1:0 TMR2:1 CCP1:2 SSP:3 TX:4 RC:5 AD:6", "EE:4 CM:6"), config="f628", timers=(0, 1, 2),
-     ccp=1, usart=True, mssp=True)
+     ccp=1, usart=True, mssp=True, i2c_master=False)
 
 # ------------------------------------------------------------------ 28 and 40 pins, mid-range
 _F877 = {**_CORE14, **_regs("""
@@ -279,7 +281,7 @@ _add("PIC16F1823", family="enhanced", flash=2048, eeprom=256, regs=_E14, ram=_li
      analog=_an("A0 A1 A2 A4 C0 C1 C2 C3"), adc="f1840", comparator="cme", flags=_EFLAGS, config="enhanced",
      timers=(0, 1, 2), ccp=1, usart=True, mssp=True, pull_ups="WPU", changes="edges",
      notes=("the second comparator is not simulated",))
-_E25 = {**_E14, **_regs("13 PIR3\n93 PIE3\n298 CCPR2L CCPR2H CCP2CON\n415 TMR4 PR4 T4CON\n41C TMR6 PR6 T6CON")}
+_E25 = {**_E14, **_regs("13 PIR3\n93 PIE3\n298 CCPR2L CCPR2H CCP2CON\n29E CCPTMRS\n415 TMR4 PR4 T4CON\n41C TMR6 PR6 T6CON")}
 _EFLAGS2 = _flags("TMR1:0 TMR2:1 CCP1:2 SSP:3 TX:4 RC:5 AD:6", "CCP2:0 BCL:3 EE:4 C1:5", "TMR4:1 TMR6:3")
 _variant("PIC16F1825", "PIC16F1823", flash=8192, regs=_E25, ram=_linear(1024), flags=_EFLAGS2, timers=(0, 1, 2, 4, 6), ccp=2,
          pins=CHIPS["PIC16F1823"].pins | {"CCP2": "C3"})
@@ -287,7 +289,7 @@ _add("PIC16F1847", family="enhanced", flash=8192, eeprom=256,
      regs={**_E25, **{k: v for k, v in _regs("0D PORTB\n8D TRISB\n10D LATB\n18D ANSELB\n20D WPUB\n394 IOCBP IOCBN IOCBF").items()}},
      ram=_linear(1024), ports={"A": 0xFF, "B": 0xFF},
      pins=_pins("INT:B0 T0CKI:A4 T1CKI:B6 MCLR:A5 CCP1:B3 CCP2:B6 TX:B2 RX:B1 SCK:B4 SCL:B4 SDI:B1 SDA:B1 SDO:B2 SS:B5 C1P:A3 COUT:A3"),
-     analog=_an("A0 A1 A2 A3 A4 B7 B6 B5 B4 B3 B2 B1"), adc="f1840", comparator="cme", flags=_EFLAGS2, config="enhanced",
+     analog=_an("A0 A1 A2 A3 A4 B6 B7 B5 B4 B3 B2 B1"), adc="f1840", comparator="cme", flags=_EFLAGS2, config="enhanced",
      timers=(0, 1, 2, 4, 6), ccp=2, usart=True, mssp=True, pull_ups="WPU", changes="edges",
      notes=("the second comparator, the second MSSP and CCP3/CCP4 are not simulated",))
 for _name in ("IOCAP", "IOCAN", "IOCAF", "PORTC", "TRISC", "LATC", "ANSELC", "WPUC"):
@@ -332,6 +334,42 @@ _variant("PIC18F4550", "PIC18F4520", ram=((0, 0x7FF),), config="f2550", notes=_U
          pins=CHIPS["PIC18F4520"].pins | {"SCK": "B1", "SCL": "B1", "SDI": "B0", "SDA": "B0", "SDO": "C7"})
 _variant("PIC18F2550", "PIC18F4550", ports={"A": 0x7F, "B": 0xFF, "C": 0xF7, "E": 0x08},
          analog=_an("A0 A1 A2 A3 A5 - - - B2 B3 B1 B4 B0"))
+
+# ------------------------------------------------------------------ unimplemented bits
+# From the register and reset tables of the data sheets named; only the chips of the sheets that were compared.
+def _masks(names: str, cleared: str = "", **groups: str) -> None:
+    """`groups`: m3F="T1CON CCP1CON" says that these registers have the bits 0x3F."""
+    masks = {name: int(key[1:], 16) for key, text in groups.items() for name in text.split()}
+    for name in names.split():
+        _variant(name, name, masks=masks, cleared=tuple(cleared.split()))
+
+
+# DS39582 tables 2-1 and 14-6.
+_masks("PIC16F877A PIC16F876A PIC16F874A PIC16F873A", mFD="ADCON0", mCF="ADCON1", m3F="CCP1CON CCP2CON T1CON TRISA",
+       m8F="EECON1", m03="PCON", m59="PIE2 PIR2", m7F="T2CON", mF7="TRISE TXSTA", mEF="VRCON")
+# DS40044 tables 4-3 to 4-6 and 14-7.
+_masks("PIC16F627A PIC16F628A PIC16F648A", m3F="CCP1CON T1CON", m0F="EECON1", m0B="PCON", mF7="PIE1 PIR1 TXSTA", m7F="T2CON",
+       mEF="VRCON")
+# DS35007 tables 2-1 and 6-4.
+_masks("PIC16F84A", m1F="TRISA EECON1")
+# DS41190 tables 2-1 and 9-7.
+_masks("PIC12F629", "EEADR EEDATA", m5F="CMCON", m7F="EEADR T1CON", m0F="EECON1", mFC="OSCCAL", m03="PCON", mC9="PIE1 PIR1",
+       mAF="VRCON", m3F="TRISA", m37="WPUA")
+_masks("PIC12F675", "EEADR EEDATA", m5F="CMCON", m7F="EEADR T1CON ANSEL", m0F="EECON1", mFC="OSCCAL", m03="PCON",
+       mC9="PIE1 PIR1", mAF="VRCON", m3F="TRISA", m37="WPUA", mCF="ADCON0")
+# DS39564 tables 3-3 and 4-2.
+_masks("PIC18F452 PIC18F442 PIC18F252 PIC18F242", "EEADR EEDATA", mFD="ADCON0", mCF="ADCON1", m3F="CCP1CON CCP2CON LVDCON TBLPTRU",
+       mDF="EECON1", mF5="INTCON2", mDB="INTCON3", m1F="IPR2 PIE2 PIR2 PCLATU", m01="OSCCON WDTCON", m9F="RCON", mBF="T1CON",
+       m7F="T2CON TRISA", mF7="TRISE TXSTA")
+# DS39631 tables 4-4 and 5-2.
+_P18_MASKS = dict(m3F="ADCON0 ADCON1 CCP2CON TBLPTRU", mBF="ADCON2 LVDCON", mFB="BAUDCON", mDF="EECON1 IPR2 PIE2 PIR2 OSCTUNE RCON",
+                  mF5="INTCON2", mDB="INTCON3", m1F="PCLATU", m7F="T2CON", mF7="TRISE", m07="LATE", m01="WDTCON")
+_masks("PIC18F4520", "EEADR EEDATA FSR0H FSR1H FSR2H", **_P18_MASKS)
+_masks("PIC18F2520", "EEADR EEDATA FSR0H FSR1H FSR2H", **{**_P18_MASKS, "m3F": _P18_MASKS["m3F"] + " CCP1CON"})
+# DS41453 table 3-8.
+_masks("PIC16F1847", "EEADR EEADRH FSR0H FSR1H", m7F="ADCON0 EEADRH T2CON T4CON T6CON", mF7="ADCON1 CM1CON0 CM2CON0",
+       m1F="ANSELA DACCON1", mFE="ANSELB", mDB="BAUDCON", m81="BORCON", mF3="CM1CON1 CM2CON1", mED="DACCON0", m3F="EEDATH OSCTUNE WDTCON",
+       mDF="LATA", mFB="OSCCON", mCF="PCON", mF9="PIE2 PIR2", m3A="PIE3 PIR3", mFD="T1CON", m20="WPUA")
 
 # A port that the package does not have has no registers.
 for _chip in list(CHIPS):
