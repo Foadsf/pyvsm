@@ -1,0 +1,77 @@
+"""DMA of the STM32 parts: firmware that moves everything by DMA, and the registers one by one (RM0008, RM0090)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+
+import pytest
+
+from board import Bench, run_until
+from pyvsm.live.session import LiveSession
+from pyvsm.model import ComponentKind as K
+
+FIRMWARE = Path(__file__).parent / "fixtures" / "stm32dma"
+
+live = pytest.mark.skipif(not (shutil.which("ngspice") or shutil.which("ngspice_con") or __import__("os").environ.get("PYVSM_BACKEND_ROOT")),
+                          reason="no ngspice")
+
+
+def app(chip: str) -> tuple[Bench, dict]:
+    b = Bench()
+    b.supply(3.3)
+    b.supply(5, "V5")                                   # the MAX7219 needs 4 V
+    family = "f1" if chip.startswith("STM32F1") else "f4"
+    refs = {"mcu": b.part(K.STM32F103 if family == "f1" else K.STM32F4,
+                          {"VDD": "VCC", "VSS": "GND", "PA0": "AIN0", "PA1": "AIN1", "PA4": "CS", "PA5": "SCK", "PA7": "MOSI", "PB6": "SCL",
+                           "PB7": "SDA", "PB0": "WAVE"}, chip=chip, firmware=str(FIRMWARE / f"dma_app_{family}.elf"),
+                          clock_hz="8meg" if family == "f1" else "16meg")}
+    refs["source"] = b.part(K.V_SOURCE, {"+": "AIN0", "-": "GND"}, dc="1.0")
+    b.resistor("VCC", "AIN1", "10k")
+    b.resistor("AIN1", "GND", "30k")
+    b.resistor("SCL", "VCC", "2.2k")
+    b.resistor("SDA", "VCC", "2.2k")
+    refs["matrix"] = b.part(K.MAX7219, {"VCC": "V5", "GND": "GND", "CS": "CS", "CLK": "SCK", "DIN": "MOSI"}, display="matrix")
+    b.part(K.LM75, {"VCC": "VCC", "GND": "GND", "SCL": "SCL", "SDA": "SDA"}, address="0x49", temp_c="19.5")
+    refs["oled"] = b.part(K.OLED_128X64, {"VCC": "VCC", "GND": "GND", "SCL": "SCL", "SDA": "SDA"})
+    b.resistor("WAVE", "GND", "100k")
+    return b, refs
+
+
+@live
+@pytest.mark.parametrize("chip", ["STM32F103C8", "STM32F405RG"])
+def test_firmware_moves_everything_by_dma(chip):
+    b, r = app(chip)
+    with b.session(only_connected=True) as s:
+        mcu, core = r["mcu"], s.cores[r["mcu"]]
+        text = run_until(s, mcu, b"errors 0\n", 0.4, 5e-3)
+        assert "lm75 13 80\n" in text
+        counts = round(1.0 / 3.3 * 4095)
+        line = text.split("adc ")[1].split("\n")[0].split()
+        assert int(line[0]) == pytest.approx(counts, abs=2) and int(line[1]) == pytest.approx(4095 * 3 / 4, abs=3) and line[3] == "0"
+        # The voltage changes while the circular transfer goes on.
+        s.circuit.components[r["source"]].params["dc"] = "2.5"
+        s.update(s.circuit)
+        core.uart_out.clear()
+        s.advance(0.05)
+        core.uart_out.clear()
+        text = run_until(s, mcu, b"errors", 0.4, 5e-3)
+        assert int(text.split("adc ")[1].split()[0]) == pytest.approx(2.5 / 3.3 * 4095, abs=2)
+        # A line to the receiver: its end is found by the idle line.
+        core.uart_out.clear()
+        core.send_uart(b"hello, DMA")
+        assert "rx 10 hello, DMA\n" in run_until(s, mcu, b"DMA\n", 0.2, 1e-3)
+        core.uart_out.clear()
+        core.send_uart(b"0123456789" * 4 + b"!")        # longer than the ring of 32 bytes
+        assert f"rx 41 {'0123456789' * 4}!\n" in run_until(s, mcu, b"!\n", 0.2, 1e-3)
+        assert s.devices[r["matrix"]].model.segments() == bytes(1 << row for row in range(8))
+        oled = s.devices[r["oled"]].model
+        assert oled.display_on and oled.fb[:16] == bytes([0xFF, 0] * 4 + [0xAA, 0x55] * 4) and s.devices[r["oled"]].messages() == []
+        # TIM update requests write the port: a square wave of 1 kHz without any instruction.
+        s.samples()
+        s.advance(4e-3)
+        t, v, _ = s.samples()
+        wave = v[s.ext.pin_to_node[f"{mcu}.PB0"]]
+        rising = [t1 for t1, x, y in zip(t[1:], wave, wave[1:]) if x < 1.65 <= y]
+        assert len(rising) in (3, 4, 5) and (rising[-1] - rising[0]) / (len(rising) - 1) == pytest.approx(1e-3, rel=0.02)
+        assert core.messages() == []

@@ -299,6 +299,10 @@ class I2cUnit(_Unit):
         return [(port, bit, role) for role in ("SCL", "SDA") for port, bit in self.pins(role)]
 
     def edge(self, role: str, level: int, cycle: int) -> None:
+        if self.wire.active or self.cr1 & 0x300:            # its own controller: only the levels count
+            self.target.idle()
+            setattr(self.target, role.lower(), level)
+            return
         self.target.edge(self, role.lower(), level, cycle)
         if self.later.queue:
             self.end = self.later.end

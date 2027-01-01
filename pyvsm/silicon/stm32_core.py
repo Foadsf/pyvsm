@@ -440,7 +440,7 @@ class _ChipCore(CortexMCore):
         dac = self.serial.get("DAC")
         if dac is None or port_name != "GPIOA" or bit not in (4, 5):
             return None
-        return dac.level(bit - 4)
+        return dac.output(bit - 4)
 
     # Pins ----------------------------------------------------------------------
     def receiving(self, port_name: str, bit: int) -> str | None:

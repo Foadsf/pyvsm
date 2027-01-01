@@ -511,7 +511,7 @@ class Dac(_Plain):
             self.out[ch] = self.hold[ch]
             self.core.pins_changed()
 
-    def level(self, ch: int) -> tuple[float, bool] | None:
+    def output(self, ch: int) -> tuple[float, bool] | None:
         """(fraction of VDDA, buffered) while the channel is on."""
         control = self.cr >> 16 * ch
         return (self.out[ch] / 4095, not control & 2) if control & 1 else None
